@@ -500,13 +500,16 @@ def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``t
     logErrorAt ((place.map (·.2)).getD x) (readable text)
   if problems.isEmpty then add item
 
-/-- Another prefix for what belongs to a library, and `instead` for what it uses. Lean types stay as they are. -/
-def Item.copy (own : List String) (old new : String) (instead : List (String × String)) : Item → Item :=
+/-- Another prefix for what belongs to a library, and `instead` for what it uses. Lean types stay as they are, also those of a library that
+another one takes the place of, unless that has one of the same name: `lean` are all that there are. -/
+def Item.copy (lean own : List String) (old new : String) (instead : List (String × String)) : Item → Item :=
   let move (s : String) := if own.contains s then new ++ (s.drop old.length).toString else
     match instead.find? fun (a, _) => s == a || s.startsWith (a ++ ".") with
     | some (a, b) => b ++ (s.drop a.length).toString
     | none => s
-  let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with | [x, t] => s!"{x}: {move t}" | _ => v)
+  let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with
+    | [x, t] => s!"{x}: {if lean.contains t && !lean.contains (move t) then t else move t}"
+    | _ => v)
   let outs (l : Named') := l.map fun (o, c) => (o, types c)
   fun
   | .type n => .type n
@@ -535,7 +538,7 @@ def Item.copy (own : List String) (old new : String) (instead : List (String × 
       | none, _ => return (← typeName a, ← typeName b)
     | _ => throwUnsupportedSyntax
   for i in mine do
-    let i := i.copy (mine.map (·.name)) lib name instead
+    let i := i.copy (l.filterMap fun | .type n => some n | _ => none) (mine.map (·.name)) lib name instead
     -- With other things in their place, it may not fit any more.
     if let .part n needs exits entry nodes := i then unless instead.isEmpty do
       let l ← known

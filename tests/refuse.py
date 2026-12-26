@@ -84,6 +84,29 @@ GOOD = [
  ("outcomes on a deeper line", 'tsu part f (n : nat) -> done\n  atMost number=n most=2\n    | no => atMost number=n most=5\n        | no | yes => return done\n    | yes =>\n      print text="y"\n  return done'),
  ("comparing constructors", "inductive R (t : Type) : Nat → Type | a : R t 0 | b (x : t) (n : Nat) : R t n | c : R t 1\ntsu function f (n : nat) -> ok (m : nat) := ok (R.ctorIdx (if n = 0 then .b true 1 else .c : R Bool 1))"),
  ("a limit of steps", "tsu function f (n : nat) -> ok (m : nat) | no steps 100 := do\n  Work.spend n\n  if n = 0 then return no else return ok n\ntsu part g (n : nat) -> done\n  f\n    | tooLong | no => return done\n  return done"),
+ ("a Lean type of a library that another one replaces", """namespace one
+structure Told where n : Nat
+tsu function tell_ (n : nat) -> ok (told : Told) := ok ⟨n⟩
+tsu part say (told : Told) -> done
+  return done
+end one
+namespace two
+tsu function tell_ (n : nat) -> ok (told : one.Told) := ok ⟨n + 1⟩
+tsu part say (told : one.Told) -> done
+  return done
+end two
+namespace user
+tsu part pass (told : one.Told) -> ok (told : one.Told)
+  one.say
+  one.tell_ n=1
+  return ok
+end user
+tsu use user as other with one as two
+tsu part both -> ok (told : one.Told)
+  one.tell_ n=1
+  other.pass
+  user.pass
+  return ok"""),
  ("a library with two states", "tsu use counts as a\ntsu use counts as b\ntsu main\n  a.load name=\".a\"\n    | failed => exit status=1\n  b.load name=\".b\"\n    | failed => exit status=1\n  exit status=0"),
 ]
 env = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
