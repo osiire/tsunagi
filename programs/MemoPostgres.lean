@@ -124,10 +124,10 @@ tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | co
 
 /-- A page can have `perPage` memos, and each up to a million bytes. -/
 tsu function serverOf (outside : outside, where_ : text, user : text, database : text, password : text) -> ok (server_ : postgres.Server) | bad (text : text) :=
-  let server (place : Sum Place Address) : postgres.Server := { place, user, database, password, most := 10, answer := 60000000 }
+  let server (place : postgres.Where) : postgres.Server := { place, user, database, password, most := 10, answer := 60000000 }
   match Address.read where_, Place.of outside where_.toUTF8 with
-  | some a, _ => ok (server (.inr a))
-  | none, some p => if where_.startsWith "/" then ok (server (.inl p)) else bad "memo cannot start: DATABASE is neither a socket nor an address\n"
+  | some a, _ => ok (server (.here a))
+  | none, some p => if where_.startsWith "/" then ok (server (.socket p)) else bad "memo cannot start: DATABASE is neither a socket nor an address\n"
   | none, none => bad "memo cannot start: DATABASE is neither a socket nor an address\n"
 tsu function noText -> ok (password : text) := ok ""
 tsu function unset -> ok (text : text) := ok "memo cannot start: DATABASE, PGUSER and PGDATABASE must be set\n"

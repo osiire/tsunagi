@@ -21,6 +21,7 @@ tsu function no (problem : postgres.Problem) -> ok (text : text) := ok s!"refuse
 tsu function end_ (why : text) -> ok (text : text) := ok s!"lost {why}\n"
 tsu function unsure (why : text) -> ok (text : text) := ok s!"unknown {why}\n"
 
+namespace asker
 /-- in a transaction, up to its end -/
 tsu part inside (conn : postgres.begun, seconds : nat) -> ok (conn : postgres.ready) | lost
   repeat
@@ -47,6 +48,28 @@ tsu part inside (conn : postgres.begun, seconds : nat) -> ok (conn : postgres.re
             print text="undone\n"
             return ok
 
+/-- all steps -/
+tsu part all (conn : postgres.ready, seconds : nat) -> done | lost
+  repeat
+    next
+      | done => postgres.close; return done
+      | limit => postgres.limitAnswers; continue
+      | commit | rollback | undo => print text="not here\n"; continue
+      | begin =>
+        postgres.begin
+          | lost => end_; print; return lost
+        print text="begun\n"
+        inside
+          | lost => return lost
+        continue
+      | ask =>
+        postgres.query
+          | rows => rowText; print; continue
+          | refused => no; print; continue
+          | lost => end_; print; return lost
+end asker
+tsu use asker as safeAsker with postgres as postgresTls
+
 tsu function secondsIn (text : text) -> ok (seconds : nat) := ok (text.toNat?.getD 5)
 tsu function badPlace -> ok (why : text) := ok "no such place"
 tsu function hereOrThere (text : text) -> address (text : text) | file (text : text) := if text.startsWith "/" then file text else address text
@@ -67,6 +90,9 @@ tsu part open_ (outside : outside, text : text, password : text, seconds : nat) 
         | failed => return failed
       return ok
 
+tsu function trusting (pem : text) -> ok (data : bytes) := ok pem.toUTF8
+/-- NAME:PORT -/
+tsu function target (text : text) -> ok (host : text, port : nat) := let port := ((text.splitOn ":").getLast?).getD ""; ok (text.dropEnd (port.length + 1)).toString (port.toNat?.getD 0)
 tsu main (outside : outside)
   arguments
     | err => exit status=9
@@ -76,25 +102,25 @@ tsu main (outside : outside)
   secondsIn
   environment name="PASSWORD" text=password
     | missing => exit status=9
-  environment name="DATABASE"
+  environment name="DATABASE" text=there
     | missing => exit status=9
-  open_
+  environment name="TRUST" text=pem
+    | missing =>
+      open_ text=there
+        | refused => no; print; exit status=3
+        | failed => end_; print; exit status=4
+      asker.all
+        | done => exit status=0
+        | lost => exit status=5
+  trusting
+  trustIn
+    | bad => print text="no trust\n"; exit status=9
+  target text=there
+  dns.server
+    | bad => exit status=9
+  postgresTls.connect user="postgres" database="postgres"
     | refused => no; print; exit status=3
     | failed => end_; print; exit status=4
-  repeat
-    next
-      | done => postgres.close; exit status=0
-      | limit => postgres.limitAnswers; continue
-      | commit | rollback | undo => print text="not here\n"; continue
-      | begin =>
-        postgres.begin
-          | lost => end_; print; exit status=5
-        print text="begun\n"
-        inside
-          | lost => exit status=5
-        continue
-      | ask =>
-        postgres.query
-          | rows => rowText; print; continue
-          | refused => no; print; continue
-          | lost => end_; print; exit status=5
+  safeAsker.all
+    | done => exit status=0
+    | lost => exit status=5

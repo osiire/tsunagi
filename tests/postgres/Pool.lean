@@ -1,12 +1,16 @@
 /-! One letter for each connection: `q` asks, `t` makes a transaction, `b` one that is refused, `r` one that is given up. At most 3 connections to the database. -/
 tsu function serverIn (text : text) -> ok (server_ : postgres.Server) | bad :=
-  match Address.read text with | some a => ok { place := .inr a, user := "u", database := "d", most := 3 } | none => bad
+  match Address.read text with | some a => ok { place := .here a, user := "u", database := "d", most := 3 } | none => bad
+tsu function safely (text : text, trust : trust) -> ok (server_ : postgres.Server) | bad :=
+  match Address.read text with | some a => ok { place := .secure "127.0.0.1" a.port.toNat a trust, user := "u", database := "d", most := 3 } | none => bad
+tsu function bytesOf_ (pem : text) -> ok (data : bytes) := ok pem.toUTF8
 tsu function letter (data : bytes) -> ask | transaction | refused | givenUp :=
   if data[0]! == 0x71 then ask else if data[0]! == 0x74 then transaction else if data[0]! == 0x62 then refused else givenUp
 tsu function noValues -> ok (values : postgres.Values) := ok []
 tsu function say (word : text, why : text) -> ok (data : bytes) := ok s!"{word} {why}".toUTF8
 tsu function rowsText (rows : postgres.Rows) -> ok (why : text) := ok rows.tag
 tsu function codeOf (problem : postgres.Problem) -> ok (why : text) := ok problem.code
+namespace asker
 tsu part work (data : bytes) -> done (data : bytes)
   noValues
   letter
@@ -39,24 +43,49 @@ tsu part work (data : bytes) -> done (data : bytes)
       say word="given up" why=""
       return done
 
+/-- one client -/
+tsu part client (conn : connection) -> done
+  net.receiveSome seconds=5
+    | eof | failed => close it=conn; return done
+  work
+  net.sendAll seconds=5
+    | failed => close it=conn; return done
+  net.close
+  return done
+end asker
+tsu use asker as safeAsker with postgres as postgresTls
+
 tsu function portIn (text : text) -> ok (port : nat) := ok (text.toNat?.getD 0)
+tsu part listen_ -> ok (socket : listener) | failed
+  environment name="PORT"
+    | missing => return failed
+  portIn
+  net.listenOn
+    | failed => return failed
+  return ok
 tsu main
   environment name="DATABASE"
     | missing => exit status=9
-  serverIn
+  environment name="TRUST" text=pem
+    | missing =>
+      serverIn
+        | bad => exit status=9
+      postgres.setUpPool
+      listen_
+        | failed => exit status=9
+      serve most=100
+        | err => close it=socket; exit status=9
+      asker.client
+      finish
+  bytesOf_
+  trustIn
     | bad => exit status=9
-  postgres.setUpPool
-  environment name="PORT"
-    | missing => exit status=9
-  portIn
-  net.listenOn
+  safely
+    | bad => exit status=9
+  postgresTls.setUpPool
+  listen_
     | failed => exit status=9
   serve most=100
     | err => close it=socket; exit status=9
-  net.receiveSome seconds=5
-    | eof | failed => close it=conn; finish
-  work
-  net.sendAll seconds=5
-    | failed => close it=conn; finish
-  net.close
+  safeAsker.client
   finish

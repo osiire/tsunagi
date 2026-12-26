@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""postgres.py PORT: PostgreSQL, against a server that is made here, and that lies, breaks off, or is slow where it is told to.
+"""postgres.py PORT [tls]: PostgreSQL, against a server that is made here, and that lies, breaks off, or is slow where it is told to.
 `tests/postgres/real.py` does the same with the real one."""
-import base64, build, concurrent.futures, hashlib, hmac, os, random, socket, struct, subprocess, sys, tempfile, threading, time
-PORT = int(sys.argv[1]); failed = 0; PASSWORD = "pen cil,=x"
-HEAD = "module\npublic import Tsunagi public import TsunagiPostgres\npublic section\nopen Tsunagi\n"
+import base64, build, concurrent.futures, hashlib, hmac, os, random, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; failed = 0; PASSWORD = "pen cil,=x"
+HEAD = "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500])
 def msg(kind, body=b""): return kind.encode() + struct.pack("!I", len(body) + 4) + body
@@ -16,6 +16,20 @@ def done(tag, status="I"): return msg("C", tag.encode() + b"\0") + msg("Z", stat
 BOUND = msg("1") + msg("2"); NONE = BOUND + msg("n"); READY = msg("S", b"a\0b\0") + msg("K", b"12345678") + msg("Z", b"I")
 
 class Gone(Exception): pass
+ASKS = struct.pack("!II", 8, 80877103); trust = {}
+def certificate(d, name, by=None, says="IP:127.0.0.1,DNS:localhost", days="9"):
+    """d/NAME.pem and its key; signed by itself, or by another one."""
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", f"/CN={name}", "-days", days, "-addext", f"subjectAltName={says}", *(["-CA", f"{d}/{by}.pem", "-CAkey", f"{d}/{by}.key", "-addext", "basicConstraints=critical,CA:FALSE"] if by else []), "-keyout", f"{d}/{name}.key", "-out", f"{d}/{name}.pem"], check=True, capture_output=True)
+def shows(d, name): c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(f"{d}/{name}.pem", f"{d}/{name}.key"); return c
+def safe(c, context=None):
+    """What a server does first, if it does TLS."""
+    if not TLS: return c
+    b = b""
+    while len(b) < 8:
+        x = c.recv(8 - len(b))
+        if not x: raise OSError("gone")
+        b += x
+    assert b == ASKS, b; c.sendall(b"S"); return (context or trust["context"]).wrap_socket(c, server_side=True, suppress_ragged_eofs=True)
 class Server:
     """For one client. `login` and `answer` can be replaced; `cut`: after so many bytes it closes; `slices`: one byte at a time."""
     def __init__(self, port, login=None, answer=None, cut=None, slices=False, change=None, rounds=4096):
@@ -51,7 +65,7 @@ class Server:
         self.put(last or auth(12, b"v=" + base64.b64encode(sha(sha(salted, b"Server Key"), every))) + auth(0) + READY)
     def run(self):
         try:
-            self.s, _ = self.l.accept(); self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.s.settimeout(20)
+            self.s, _ = self.l.accept(); self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.s.settimeout(20); self.s = safe(self.s)
             n = struct.unpack("!I", self.read(4))[0]; self.hello = self.read(n - 4)
             (self.login or (lambda s: s.put(auth(0) + READY)))(self); self.marks.append(self.sent)
             while True:
@@ -75,7 +89,7 @@ def good(sql):
     return BOUND + names("a", "b") + row(b"1", None) + row("ü".encode(), b"") + done("SELECT 2")
 def ask(d, port, *steps, seconds=5, password=PASSWORD, database=None, limit=20):
     t = time.time()
-    try: r = subprocess.run([f"{d}/ask", *steps], env={"SECONDS": str(seconds), "PASSWORD": password, "DATABASE": database or f"127.0.0.1:{port}"}, capture_output=True, text=True, timeout=limit)
+    try: r = subprocess.run([f"{d}/ask", *steps], env={**({"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1"} if TLS else {}), "SECONDS": str(seconds), "PASSWORD": password, "DATABASE": database or f"127.0.0.1:{port}"}, capture_output=True, text=True, timeout=limit)
     except subprocess.TimeoutExpired: return "it hangs", -1, time.time() - t
     return r.stdout + r.stderr, r.returncode, time.time() - t
 def once(d, *steps, port=PORT, seconds=5, password=PASSWORD, **how):
@@ -83,14 +97,16 @@ def once(d, *steps, port=PORT, seconds=5, password=PASSWORD, **how):
 q = lambda sql, *v: "\t".join(["q", sql, *v])
 
 with tempfile.TemporaryDirectory() as d:
-    # The calculations, compared with Python.
-    rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
-    lean = lambda b: '(at_ "' + b.hex() + '")'
-    ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (postgres.hex b)\n"
-        + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.hash {lean(b)})}} {{hex (postgres.sha256.mac {lean(b)} {lean(b[::-1])})}} {{postgres.scram.encode64 {lean(b)}}} {{(postgres.scram.decode64 (postgres.scram.encode64 {lean(b)})).map hex}}\"\n" for b in datas)
-        + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
-        + "".join(f"#eval IO.println s!\"= {{(postgres.scram.decode64 \"{t}\").isSome}}\"\n" for t in ["", "QQ==", "QR==", "QQ=", "QQ", "Q", "QQ==QQ==", "Q Q=", "QUJD", "QUJ-", "===="])
-        + """open postgres in
+    if TLS: certificate(d, "ca"); certificate(d, "leaf", "ca"); trust.update(context=shows(d, "leaf"), pem=open(d + "/ca.pem").read())
+    if not TLS:
+        # The calculations, compared with Python.
+        rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
+        lean = lambda b: '(at_ "' + b.hex() + '")'
+        ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (postgres.hex b)\n"
+            + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.hash {lean(b)})}} {{hex (postgres.sha256.mac {lean(b)} {lean(b[::-1])})}} {{postgres.scram.encode64 {lean(b)}}} {{(postgres.scram.decode64 (postgres.scram.encode64 {lean(b)})).map hex}}\"\n" for b in datas)
+            + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
+            + "".join(f"#eval IO.println s!\"= {{(postgres.scram.decode64 \"{t}\").isSome}}\"\n" for t in ["", "QQ==", "QR==", "QQ=", "QQ", "Q", "QQ==QQ==", "Q Q=", "QUJD", "QUJ-", "===="])
+            + """open postgres in
 #eval IO.println s!"= {[Column.read (α := Nat) (Value.nat 12).written, Column.read (Value.nat 0).written, Column.read (Value.int (-1)).written, Column.read (Value.text "").written, Column.read none]}"
 open postgres in
 #eval IO.println s!"= {[Column.read (α := Int) (Value.int (-12)).written, Column.read (Value.nat 3).written, Column.read (Value.text "1.5").written]} {[Column.read (α := Bool) (Value.bool true).written, Column.read (Value.bool false).written, Column.read (Value.text "true").written]}"
@@ -99,17 +115,17 @@ open postgres in
 open postgres in
 #eval IO.println s!"= {[Column.read (α := ByteArray) (some "\\\\x0".toUTF8), Column.read (some "\\\\xAB".toUTF8), Column.read (some "00".toUTF8), Column.read (some "\\\\x".toUTF8)].map (·.map (·.size))} {Column.read (α := String) (some ⟨#[0xff]⟩)}"
 #print axioms Tsunagi.postgres.take_message
-""", HEAD.replace("import TsunagiPostgres", "import TsunagiPostgres public meta import TsunagiPostgres"))
-    got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
-    want = [f"{hashlib.sha256(b).hexdigest()} {sha(b, b[::-1]).hex()} {base64.b64encode(b).decode()} (some {b.hex()})" for b in datas]
-    want += [hashlib.pbkdf2_hmac("sha256", p, s, n).hex() for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)]]
-    want += [str(b).lower() for b in [True, True, False, False, False, False, False, False, True, False, False]]
-    want += ["[(some 12), (some 0), none, none, none]", "[(some -12), (some 3), none] [(some true), (some false), none]", "((some none), ((some (some 1)), (none, none)))", "[none, none, none, (some 0)] none"]
-    check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
-    check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
+""", HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
+        got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
+        want = [f"{hashlib.sha256(b).hexdigest()} {sha(b, b[::-1]).hex()} {base64.b64encode(b).decode()} (some {b.hex()})" for b in datas]
+        want += [hashlib.pbkdf2_hmac("sha256", p, s, n).hex() for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)]]
+        want += [str(b).lower() for b in [True, True, False, False, False, False, False, False, True, False, False]]
+        want += ["[(some 12), (some 0), none, none, none]", "[(some -12), (some 3), none] [(some true), (some false), none]", "((some none), ((some (some 1)), (none, none)))", "[none, none, none, (some 0)] none"]
+        check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
+        check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
 
-    # What must not build.
-    PART = """tsu part save (conn : postgres.ready, sql : text, values : postgres.Values) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
+        # What must not build.
+        PART = """tsu part save (conn : postgres.ready, sql : text, values : postgres.Values) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
   postgres.begin seconds=5
     | lost => return lost
   postgres.queryIn seconds=5
@@ -123,17 +139,17 @@ open postgres in
     | unknown => return unknown
   return saved
 """
-    ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
-    for n, a, b, words in [
-        ("commit is forgotten", "  postgres.commit seconds=5\n    | refused => return not\n    | unknown => return unknown\n", "", "postgres.begun"),
-        ("nobody asks what `unknown` means", "    | unknown => return unknown\n", "", "unknown"),
-        ("commit after something was refused", "      postgres.undo seconds=5\n        | lost => return lost\n", "      postgres.commit seconds=5\n        | refused => return not\n        | unknown => return unknown\n", "postgres.spoilt"),
-        ("closed in a transaction", "  postgres.commit", "  postgres.close\n  postgres.commit", "postgres.begun"),
-        ("the connection itself is closed", "  postgres.commit", "  close it=conn\n  postgres.commit", "handle"),
-        ("query in a transaction", "queryIn", "query", "postgres.begun"),
-        ("the state is opened outside", "  postgres.begin", "  postgres.ready.open it=conn\n  postgres.begin", "postgres.ready"),
-        ("two transactions at once", "  postgres.queryIn", "  postgres.begin seconds=5\n    | lost => return lost\n  postgres.queryIn", "postgres.begun")]:
-        assert a in PART; ok, out = build.check(d, "wrong", PART.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
+        ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
+        for n, a, b, words in [
+            ("commit is forgotten", "  postgres.commit seconds=5\n    | refused => return not\n    | unknown => return unknown\n", "", "postgres.begun"),
+            ("nobody asks what `unknown` means", "    | unknown => return unknown\n", "", "unknown"),
+            ("commit after something was refused", "      postgres.undo seconds=5\n        | lost => return lost\n", "      postgres.commit seconds=5\n        | refused => return not\n        | unknown => return unknown\n", "postgres.spoilt"),
+            ("closed in a transaction", "  postgres.commit", "  postgres.close\n  postgres.commit", "postgres.begun"),
+            ("the connection itself is closed", "  postgres.commit", "  close it=conn\n  postgres.commit", "handle"),
+            ("query in a transaction", "queryIn", "query", "postgres.begun"),
+            ("the state is opened outside", "  postgres.begin", "  postgres.ready.open it=conn\n  postgres.begin", "postgres.ready"),
+            ("two transactions at once", "  postgres.queryIn", "  postgres.begin seconds=5\n    | lost => return lost\n  postgres.queryIn", "postgres.begun")]:
+            assert a in PART; ok, out = build.check(d, "wrong", PART.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
 
     ok, out = build.build(d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Ask.lean").read(), HEAD); check("the program", ok, out)
     if not ok: sys.exit(1)
@@ -150,8 +166,7 @@ open postgres in
     (out, code, _), s = once(d, login=Server.scram, password="other"); check("a wrong password", code == 3 and "28P01" in out, out)
     for p, n in [("", "no password"), ("ü", "a password that is not ASCII")]:
         (out, code, _), s = once(d, login=Server.scram, password=p); check(n, code == 4 and "ASCII" in out, out)
-    out, code, _ = ask(d, 0, database="192.0.2.1:5432"); check("another computer is refused", code == 4 and "no TLS" in out, out)
-    out, code, _ = ask(d, 0, database="[2001:db8::1]:5432"); check("another computer is refused, IPv6", code == 4 and "no TLS" in out, out)
+    for a in [] if TLS else ["192.0.2.1:5432", "[2001:db8::1]:5432"]: out, code, _ = ask(d, 0, database=a); check(f"not without TLS: {a}", code == 4 and "needs TLS" in out, out)
     out, code, _ = ask(d, PORT); check("nobody is there", code == 4, out)
 
     # Servers that do not know the password, or want to get it. None of them may be believed.
@@ -221,12 +236,12 @@ open postgres in
             while True:
                 try: c, _ = self.l.accept()
                 except OSError: return
-                self.all.append(c); threading.Thread(target=self.one, args=(c,), daemon=True).start()
+                threading.Thread(target=self.one, args=(c,), daemon=True).start()
         def one(self, c):
             with self.lock: self.now += 1; self.most = max(self.most, self.now)
-            f = c.makefile("rb")
+            f = None
             try:
-                f.read(struct.unpack("!I", f.read(4))[0] - 4); c.sendall(auth(0) + READY)
+                c = safe(c); self.all.append(c); f = c.makefile("rb"); f.read(struct.unpack("!I", f.read(4))[0] - 4); c.sendall(auth(0) + READY)
                 while k := f.read(1):
                     b = f.read(struct.unpack("!I", f.read(4))[0] - 4)
                     if k == b"P": sql = b.split(b"\0")[1].decode()
@@ -234,9 +249,9 @@ open postgres in
                         a = self.answer(c, sql)
                         if a is None: break
                         c.sendall(a)
-            except (OSError, struct.error): pass
+            except (OSError, struct.error, ValueError): pass
             with self.lock: self.now -= 1
-            f.close(); hang(c)
+            hang(c)
         def stop(self): hang(self.l); self.l.close(); self.t.join(5); self.close_idle()
         def close_idle(self, words=b""):
             for c in self.all:
@@ -246,7 +261,7 @@ open postgres in
     def hang(c):
         try: c.shutdown(socket.SHUT_RDWR)
         except OSError: pass
-    base = Many(PORT); p = subprocess.Popen([f"{d}/pool"], env={"DATABASE": f"127.0.0.1:{PORT}", "PORT": str(PORT + 1)})
+    base = Many(PORT); p = subprocess.Popen([f"{d}/pool"], env={**({"TRUST": trust["pem"]} if TLS else {}), "DATABASE": f"127.0.0.1:{PORT}", "PORT": str(PORT + 1)})
     def say(x):
         with socket.create_connection(("127.0.0.1", PORT + 1), 20) as s:
             s.sendall(x.encode()); back = b""
@@ -307,4 +322,30 @@ open postgres in
         return bad
     with concurrent.futures.ThreadPoolExecutor(3) as pool: wrong = sum(pool.map(lane, range(3)), [])
     check(f"changed at {last} places", last > 150 and not wrong, wrong)
+    if TLS:
+        # What comes before TLS is not hidden, so anybody could have written it.
+        def door(says, then=None):
+            """A server that is asked for TLS, and says something else. Gives what the program said, and what it sent."""
+            l = socket.create_server(("127.0.0.1", PORT)); got = []
+            def run():
+                c, _ = l.accept(); c.settimeout(3); b = c.recv(100); got.append(b)
+                try:
+                    if says: c.sendall(says)
+                    if then: then(c)
+                    while b := c.recv(65536): got.append(b)
+                except OSError: pass
+                c.close()
+            t = threading.Thread(target=run, daemon=True); t.start(); r = ask(d, PORT, q("select"), seconds=1); t.join(8); l.close(); return r, b"".join(got)
+        for n, says, words in [("the server does not do TLS", b"N", "does not do TLS"), ("an error in place of TLS", problem("0A000", "forged"), "does not speak"), ("nonsense", b"x", "does not speak"), ("ready, without TLS", auth(0) + READY, "does not speak"),
+                               ("silent", b"", "in time"), ("silent in the agreement", b"S", "too long"), ("something is put in before TLS", b"S" + auth(0) + READY, "TLS does not work"), ("N, and then as if nothing were", b"N" + auth(0) + READY, "does not do TLS")]:
+            (out, code, t), got = door(says); check(n, code == 4 and words in out and got.startswith(ASKS) and b"postgres" not in got and t < 5, (out, code, t, got))
+        certificate(d, "other"); certificate(d, "name", "ca", "DNS:db.example.com"); certificate(d, "forged", "other"); certificate(d, "alone")
+        for n, name, words in [("a certificate for another name", "name", "another name"), ("a certificate from somebody else", "forged", "nobody that we trust"), ("a certificate from nobody", "alone", "nobody that we trust")]:
+            c = shows(d, name); seen = []
+            def then(s):
+                try: s = c.wrap_socket(s, server_side=True); seen.append(s.recv(100))
+                except OSError: pass
+            (out, code, t), _ = door(b"S", then); check(n, code == 4 and words in out and not any(seen), (out, code, seen))
+        c = shows(d, "leaf"); c.maximum_version = ssl.TLSVersion.TLSv1_2; good_ = trust["context"]; trust["context"] = c; (out, code, _), s = once(d, *ALL, login=Server.scram); check("TLS 1.2", (out, code) == (WANT, 0), out); trust["context"] = good_
+        r = subprocess.run([f"{d}/ask", q("select")], env={"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1", "SECONDS": "1", "PASSWORD": "", "DATABASE": "name.invalid:5432"}, capture_output=True, text=True, timeout=20); check("a name that nobody knows", r.returncode == 4 and "no answer" in r.stderr, r)
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

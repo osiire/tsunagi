@@ -4,7 +4,7 @@ Not part of `tests/all.sh`. The server can only be reached from this computer, a
 import concurrent.futures, os, random, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/.."); import build
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "postgres:18"; NAME = f"tsunagi-postgres-{os.getpid()}"; PASSWORD = "pen cil,=x"; failed = 0
-HEAD = "module\npublic import Tsunagi public import TsunagiPostgres\npublic section\nopen Tsunagi\n"
+HEAD = "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500])
 def docker(*l, **k): return subprocess.run(["docker", *l], capture_output=True, text=True, **k)
@@ -54,6 +54,30 @@ with tempfile.TemporaryDirectory() as d:
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             f = pool.submit(ask, q("select 'me', pg_sleep(20)"), seconds=30); time.sleep(.5)
             sql("select pg_terminate_backend(pid) from pg_stat_activity where query like '%me%' and pid <> pg_backend_pid()"); out, code = f.result(); check("thrown out", code == 5 and "57P01" in out, out)
+
+        # Over TLS, to the address that Docker gives the server: for us that is another computer.
+        there_ = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", NAME).stdout.strip()
+        def certificate(name, by=None, says=f"IP:{there_},IP:127.0.0.1"):
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", f"/CN={name}", "-days", "9", "-addext", f"subjectAltName={says}", *(["-CA", f"{d}/{by}.pem", "-CAkey", f"{d}/{by}.key", "-addext", "basicConstraints=critical,CA:FALSE"] if by else []), "-keyout", f"{d}/{name}.key", "-out", f"{d}/{name}.pem"], check=True, capture_output=True)
+        certificate("ca"); certificate("leaf", "ca"); certificate("other"); certificate("name", "ca", "DNS:db.example.com")
+        def show(name):
+            for a in ("pem", "key"): docker("cp", f"{d}/{name}.{a}", f"{NAME}:/tmp/server.{a}")
+            docker("exec", NAME, "sh", "-c", "cd /tmp && cp server.pem server.key /var/lib/postgresql/ && cd /var/lib/postgresql && chown postgres server.pem server.key && chmod 600 server.key")
+            for x in ("ssl_cert_file = '/var/lib/postgresql/server.pem'", "ssl_key_file = '/var/lib/postgresql/server.key'", "ssl = on"): sql("alter system set " + x)
+            sql("select pg_reload_conf()"); time.sleep(.3)
+        def safe(*steps, ca="ca", database=f"{there_}:5432", password=PASSWORD):
+            r = subprocess.run([d + "/ask", *steps], env={"SECONDS": "10", "PASSWORD": password, "DATABASE": database, "TRUST": open(f"{d}/{ca}.pem").read(), "DNS_SERVER": "127.0.0.1:1"}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr, r.returncode
+        out, code = safe(q("select 5")); check("TLS: it does none yet", code == 4 and "does not do TLS" in out, out)
+        out, code = ask(q("select 5"), database=f"{there_}:5432"); check("the same address without TLS is refused by us", code == 4 and "needs TLS" in out, out)
+        show("leaf"); out, code = safe(q("select version, ssl from pg_stat_ssl where pid = pg_backend_pid()"), "begin", q("create table s (a int)"), q("insert into s values (1), (2)"), "commit", q("select count(*) from s"), q("select repeat('x', 9000000)"), q("select generate_series(1, 200000)"))
+        check("TLS", code == 0 and out.startswith("rows TLSv1.3|t [SELECT 1]\nbegun\n") and "kept\nrows 2 [SELECT 1]\nrows 9000000 bytes" in out and "200000 rows" in out, out[:600])
+        out, code = safe(password="wrong"); check("TLS: a wrong password", code == 3 and "28P01" in out, out)
+        out, code = safe(ca="other"); check("TLS: somebody whom we do not trust", code == 4 and "nobody that we trust" in out, out)
+        docker("exec", NAME, "sh", "-c", "sed -i 's/^host all all all/hostssl all all all/' $PGDATA/pg_hba.conf"); sql("select pg_reload_conf()"); time.sleep(.3)
+        out, code = ask(q("select 5")); check("without TLS, where the server wants it", code == 3 and "28000" in out, out); check("with it", safe(q("select 5")) == ("rows 5 [SELECT 1]\n", 0))
+        show("name"); out, code = safe(); check("TLS: a certificate for another name", code == 4 and "another name" in out, out); show("leaf")
+        r = subprocess.run([d + "/ledger", "list"], env={"DATABASE": f"{there_}:5432", "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": PASSWORD, "PGSSLROOTCERT": d + "/ca.pem"}, capture_output=True, text=True, timeout=60); check("TLS: the ledger", (r.returncode, r.stdout + r.stderr) == (0, ""), r)
+        docker("exec", NAME, "sh", "-c", "sed -i 's/^hostssl all all all/host all all all/' $PGDATA/pg_hba.conf"); sql("select pg_reload_conf()"); time.sleep(.3)
 
         # The ledger: many at once, then the server dies again and again. Nothing may get lost, and what is said must be true.
         def ledger(*l): r = subprocess.run([d + "/ledger", *l], env={"DATABASE": there, "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": PASSWORD}, capture_output=True, text=True, timeout=60); return r.returncode, r.stdout + r.stderr

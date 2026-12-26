@@ -1,9 +1,9 @@
 """Tests programs/Memo.lean like a browser would use it, and with what a browser would not send.
-usage: MADE=DIRECTORY python3 -B tests/memo.py PORT [tls] (see all.sh)
-With `postgres` in place of `tls` it is programs/MemoPostgres.lean: `tests/postgres/memo.py` makes the server for it."""
+usage: MADE=DIRECTORY python3 -B tests/memo.py PORT [tls] [postgres] (see all.sh)
+With `postgres` it is programs/MemoPostgres.lean: `tests/postgres/memo.py` makes the server for it."""
 import datetime, html, http.client, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlencode
-PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; TABLE = sys.argv[2:] == ["postgres"]; SCHEME = "https" if TLS else "http"
+PORT = int(sys.argv[1]); TLS = "tls" in sys.argv[2:]; TABLE = "postgres" in sys.argv[2:]; SCHEME = "https" if TLS else "http"
 d = tempfile.mkdtemp()
 bad = 0
 def check(name, good, got=""):
@@ -27,7 +27,7 @@ def sql(text, where="postgres"):
 databases = {}
 def database(where):
     """Each directory has a database of its own."""
-    if where not in databases: databases[where] = f"memo{len(databases)}"; sql(f"create database {databases[where]}")
+    if where not in databases: databases[where] = f"memo{os.environ['PREFIX']}{len(databases)}"; sql(f"create database {databases[where]}")
     return databases[where]
 def env(where): return {**os.environ, "PGDATABASE": database(where)} if TABLE else None
 def saved(where):

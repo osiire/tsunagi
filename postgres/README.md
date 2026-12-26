@@ -1,6 +1,6 @@
 # PostgreSQL for Tsunagi
 
-Asks a PostgreSQL on this computer. A transaction that was begun must be ended, or the program does not build. It speaks with the server itself, without `libpq`, so all that is open is known to Tsunagi.
+Asks a PostgreSQL, on this computer or, over TLS, on another one. A transaction that was begun must be ended, or the program does not build. It speaks with the server itself, without `libpq`, so all that is open is known to Tsunagi.
 
 ```toml
 [[require]]
@@ -86,7 +86,7 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
       | none => ...
       | lost => ...
 
-`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .inr address, user := "app", database := "app", password, most := 10 }`, or `.inl place` for a socket.
+`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system.
 
 - `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
 - `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.
@@ -104,13 +104,34 @@ They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `va
 
 ## Connecting
 
-- `postgres.connect` goes over TCP, only to this computer (`127.x.x.x`, `::1`). There is no TLS yet, so another one is refused.
+- `postgres.connect` goes over TCP, only to this computer (`127.x.x.x`, `::1`). Nothing is hidden on the way, so another one is refused: that needs TLS, see below.
 - `postgres.connectLocal` takes a `place`, most often `/run/postgresql/.s.PGSQL.5432`. There the server can know from Linux who we are, and needs no password.
 - If the server asks for a password, then with `scram-sha-256`, the usual way since PostgreSQL 14. The password is not sent, and the server has to show that it knows it too. A server that wants it in the clear or as MD5 gets nothing. If the server does not ask, it has not shown anything.
 - The password can have only the letters, digits, signs and spaces of ASCII. To work it out takes about 30 ms for each new connection, and all other tasks wait for so long.
 
+## Over TLS
+
+`public import TsunagiPostgres.Tls` brings `postgresTls`. It has all that `postgres` has, also the pool, for connections over TLS:
+
+    loadFile path=file              -- certificates to trust, such as the one that the provider of the database gives
+      | missing | err => ...
+    trustIn
+      | bad => ...
+    dns.server
+      | bad => ...
+    postgresTls.connect host="db.example.com" port=5432 user="app" database="app" seconds=10
+      | refused => ...
+      | failed => ...
+    postgresTls.query ...
+
+- The server must have a certificate for `host`, from somebody in `trust`. There is no way to leave that out. In the words of `libpq` this is always `sslmode=verify-full`. If the server does not do TLS, there is no connection, and nothing goes out in the clear.
+- `Values`, `Rows`, `Problem` and `Server` are the same, and are called `postgres.Rows` here too. For the pool, `place` is `.secure host port dns trust`.
+- Parts of a program that take a `postgres.ready` can be had for the other kind with one line, `tsu use bank as safeBank with postgres as postgresTls`, as in `../programs/Ledger.lean`.
+- Whether the certificate was called back is not asked. Who wants that takes `postgresTlsDoor.go`, then `revocation.check` of `tsunagi-http`, then `postgresTls.agree`.
+- To agree takes some milliseconds for each new connection, besides the 30 ms for the password, and all other tasks wait for so long.
+
 ## What is proved, and what is not
 
-What `../README.md` says holds here too, since this is made of the same words. Also, a message that was written is read as the same again, whatever stands before and behind it (`take_message`). That the messages are those that PostgreSQL means, and that SHA-256 is right, is not proved. `../tests/postgres.py` tries it with a server that lies, breaks off after each byte, and is slow, and `../tests/postgres/real.py` and `memo.py` there with the real one (18.7).
+What `../README.md` says holds here too, since this is made of the same words. Also, a message that was written is read as the same again, whatever stands before and behind it (`take_message`). That the messages are those that PostgreSQL means, and that SHA-256 is right, is not proved. `../tests/postgres.py` tries it, with and without TLS, with a server that lies, breaks off after each byte, and is slow, and `../tests/postgres/real.py` and `memo.py` there with the real one (18.7).
 
 What is missing is in `../LIMITS.md`.

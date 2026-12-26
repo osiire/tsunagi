@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """memo.py PORT: programs/MemoPostgres.lean with a real PostgreSQL in Docker, which must have `postgres:18` already. First all that
-`tests/memo.py` asks of the other memo program, then what only a database can do to it. Not part of `tests/all.sh`. PORT and the next three must be free."""
+`tests/memo.py` asks of the other memo program, then what only a database can do to it. Not part of `tests/all.sh`. PORT and the next four must be free."""
 import concurrent.futures, html, http.client, os, re, shutil, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlencode, quote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/.."); import build
@@ -28,7 +28,7 @@ def ask(method, path, body=None, port=None):
 def add(text): return ask("POST", "/add", {"text": text})
 def texts(page): return [html.unescape(re.sub("<[^>]*>", "", t)) for t in re.findall(r'<div class="text">(.*?)</div><footer>', page, re.S)]
 with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(70) as pool:
-    servers = []; both = [pool.submit(make, d, PORT + i) for i in (0, 1)]
+    servers = []; both = [pool.submit(make, d, PORT + i) for i in (0, 1, 4)]
     try:
         # The port is fixed, so that it is the same after a new start.
         for i, n in enumerate(NAMES):
@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         for _, ok, out in both: check("the program", ok, out[-3000:])
         if failed: sys.exit(1)
         for n in NAMES: check("the server", wait(n))
-        same = pool.submit(subprocess.run, [sys.executable, "-B", build.ROOT + "/tests/memo.py", str(PORT), "postgres"], env={**env(NAMES[0]), "SERVER": NAMES[0], "MADE": both[0][0]}, capture_output=True, text=True)
+        # Also as HTTPS. Each has databases of its own.
+        same = [pool.submit(subprocess.run, [sys.executable, "-B", build.ROOT + "/tests/memo.py", str(port), "postgres", *more], env={**env(NAMES[0]), "SERVER": NAMES[0], "MADE": made, "PREFIX": prefix}, capture_output=True, text=True) for port, made, prefix, more in [(PORT, both[0][0], "a", []), (PORT + 4, both[2][0], "b", ["tls"])]]
 
         def start(): servers.append(subprocess.Popen([both[1][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stderr=subprocess.PIPE)); return servers[-1].stderr.readline()
         check("it starts", b"memos:" in start())
@@ -79,7 +80,7 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         for k in range(50): add(big)
         t = time.time(); s, page = ask("GET", "/"); check(f"a page of 50 MB ({time.time() - t:.1f} s)", s == 200 and page.count(big) == 50, s)
         # Two programs may run on the same memos.
-        r = same.result(); print("--- tests/memo.py"); print("\n".join(l for l in r.stdout.splitlines() if not l.startswith("ok ")) + r.stderr[-2000:]); check("the same as with the file", r.returncode == 0)
+        for f, n in zip(same, ("", ", over https")): r = f.result(); print("--- tests/memo.py"); print("\n".join(l for l in r.stdout.splitlines() if not l.startswith("ok ")) + r.stderr[-2000:]); check("the same as with the file" + n, r.returncode == 0)
         p = subprocess.Popen([both[0][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stderr=subprocess.PIPE); servers.append(p); p.stderr.readline()
         l = list(pool.map(lambda k: ask("POST", "/save", {"id": 1, "rev": 1, "text": f"two-{k}"}, PORT + k % 2)[0], range(8))); check("two programs, one memo", sorted(l) == [303] + [409] * 7, l)
     finally:

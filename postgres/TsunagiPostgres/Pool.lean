@@ -1,5 +1,6 @@
 module
-public import TsunagiPostgres.Connect
+public import TsunagiPostgres.Client
+public import TsunagiPostgres.Door
 /-! Connections that are used again. To make one takes time, and PostgreSQL allows only some (100, if nothing else is said). So a server with
 many clients calls `setUpPool` once, and then asks with `poolQuery` and `poolBegin`: they take a connection, and give it back themselves. Nobody
 gets one into their hands, so nobody can forget to give it back, also not after an error.
@@ -11,8 +12,7 @@ namespace Tsunagi.postgres
 
 /-- Where the server is, and who we are there. -/
 structure Server where
-  /-- The socket, such as `/run/postgresql/.s.PGSQL.5432`, or the address. -/
-  place : Sum Place Address
+  place : Where
   user : String
   database : String
   password : String := ""
@@ -33,13 +33,10 @@ tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server
 /-- Who waits for a connection is told with this number. If somebody else takes the same, the one or the other is only woken for nothing. -/
 def bell : Nat := 5432_5432
 tsu function theBell -> ok (key : nat) := ok bell
-tsu function oneMore -> socket (path : place, user : text, database : text, password : text, most : nat)
-    | address (address : address, user : text, database : text, password : text, most : nat) | full | bad (why : text) reads server writes connections :=
+tsu function oneMore -> ok (place : Where, user : text, database : text, password : text, most : nat) | full | bad (why : text) reads server writes connections :=
   match server with
   | none => bad "postgres.setUpPool was not called" connections
-  | some s => if connections ≥ min s.most 100 then full connections else match s.place with
-    | .inl p => socket p s.user s.database s.password s.answer (connections + 1)
-    | .inr a => address a s.user s.database s.password s.answer (connections + 1)
+  | some s => if connections ≥ min s.most 100 then full connections else ok s.place s.user s.database s.password s.answer (connections + 1)
 tsu function oneLess -> ok writes connections := ok (connections - 1)
 tsu function noneFree -> ok (why : text) := ok "all connections to the database are in use"
 
@@ -81,14 +78,11 @@ tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : te
               | yes => noneFree; return none
             waitTold
               | told | timeout => continue
-          | socket =>
-            postgres.connectLocal seconds=wait
-              | refused => poolLess; whyOf; return none
-              | failed => poolLess; return none
-          | address =>
-            postgres.connect seconds=wait
-              | refused => poolLess; whyOf; return none
-              | failed => poolLess; return none
+        postgresDoor.go seconds=wait
+          | failed => poolLess; return none
+        agree seconds=wait
+          | refused => poolLess; whyOf; return none
+          | failed => poolLess; return none
         postgres.limitAnswers
         justMade
         return ok

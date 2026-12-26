@@ -39,7 +39,7 @@ tsu function textOf (why : reason) -> ok (why : text) := ok why.text
 tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
 tsu function tooSlow -> ok (why : text) := ok "the server has not answered in time"
 
-/-- says who we are on a new connection. **It does not ask where the connection goes**, and nothing is hidden on it, so better take `connect` or
+/-- says who we are on a new connection. **It does not ask where the connection goes**, so better take `connect` or
 `connectLocal`. `seconds` is for all of it -/
 tsu part agree (conn : connection, user : text, database : text, password : text, seconds : nat)
     -> ok (conn : ready) | refused (problem : Problem) | failed (why : text)
@@ -90,6 +90,8 @@ tsu function answerIn (answer : Answer, data : bytes)
 /-- The last that the server has said may tell why it went away. -/
 tsu function lastWords (answer : Answer) -> ok (why : text) :=
   ok (match answer.problem with | some p => s!"the server has ended the connection: {p.text}" | none => "the server has ended the connection")
+tsu function lastWordsOr (answer : Answer, why : reason) -> ok (why : text) :=
+  ok (match answer.problem with | some p => s!"the server has ended the connection: {p.text}" | none => why.text)
 
 /-- one question, which is in `data`, and its whole answer; `lost`: the connection is closed -/
 tsu part exchange (conn : connection, session : Session, data : bytes, seconds : nat)
@@ -113,7 +115,7 @@ tsu part exchange (conn : connection, session : Session, data : bytes, seconds :
           | got => continue
           | eof => close it=conn; lastWords; return lost
           | late => close it=conn; tooSlow; return lost
-          | failed => close it=conn; textOf; return lost
+          | failed => close it=conn; lastWordsOr; return lost
 
 tsu function outOfStep -> ok (why : text) := ok "a transaction was begun or ended with a question; there is `begin`, `commit` and `rollback` for that"
 tsu function whyOf (problem : Problem) -> ok (why : text) := ok problem.text
