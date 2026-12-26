@@ -195,6 +195,30 @@ tsu part limitAnswers (conn : ready, most : nat) -> ok (conn : ready)
   ready.make it=conn
   return ok
 
+/-- What came unasked: `bad` if the server has said that it goes away, or if it is no end of it. -/
+def quiet (b : ByteArray) : Bool :=
+  let rec go : Nat → Nat → Bool
+    | 0, _ => false
+    | fuel + 1, i => match take b i 65536 with
+      | .part => true
+      | .message kind _ next => (kind == 0x4e || kind == 0x53 || kind == 0x41) && go fuel next
+      | _ => false
+  b.size < 262144 && go (b.size / 5 + 1) 0
+tsu function unasked (session : Session, data : bytes) -> ok (session : Session) | bad :=
+  let rest := session.rest ++ data; if quiet rest then ok { session with rest } else bad
+/-- whether a connection that was not used for a while is still there. It asks nothing, but looks whether the server has ended it: so it costs no time,
+and it can still break at the next moment. `gone`: it is closed -/
+tsu part look (conn : ready) -> ok (conn : ready) | gone
+  ready.open it=conn
+  after seconds=0
+  repeat
+    net.receiveBy most=65536
+      | late => ready.make it=conn; return ok
+      | eof | failed => close it=conn; return gone
+      | got => unasked
+          | bad => close it=conn; return gone
+          | ok => continue
+
 tsu function goodbye -> ok (data : bytes) := ok (message 0x58 .empty)
 /-- says goodbye, and closes -/
 tsu part close (conn : ready) -> closed

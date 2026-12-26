@@ -212,6 +212,77 @@ open postgres in
         while time.time() < end: s.put(b)
     (out, code, t), s = once(d, q("select"), login=flood, seconds=1); check("a flood", code == 5 and t < 4, (out, t))
 
+    # The pool: a database that takes many connections, and a program with many clients that may have 3 of them.
+    ok, out = build.build(d, "pool", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Pool.lean").read(), HEAD); check("the program with a pool", ok, out)
+    class Many:
+        """Each connection has a thread. `answer(connection, sql)` gives bytes, or None to break off."""
+        def __init__(self, port): self.l = socket.create_server(("127.0.0.1", port), backlog=200); self.all = []; self.now = self.most = 0; self.lock = threading.Lock(); self.answer = lambda c, sql: good(sql); self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+        def run(self):
+            while True:
+                try: c, _ = self.l.accept()
+                except OSError: return
+                self.all.append(c); threading.Thread(target=self.one, args=(c,), daemon=True).start()
+        def one(self, c):
+            with self.lock: self.now += 1; self.most = max(self.most, self.now)
+            f = c.makefile("rb")
+            try:
+                f.read(struct.unpack("!I", f.read(4))[0] - 4); c.sendall(auth(0) + READY)
+                while k := f.read(1):
+                    b = f.read(struct.unpack("!I", f.read(4))[0] - 4)
+                    if k == b"P": sql = b.split(b"\0")[1].decode()
+                    if k == b"S":
+                        a = self.answer(c, sql)
+                        if a is None: break
+                        c.sendall(a)
+            except (OSError, struct.error): pass
+            with self.lock: self.now -= 1
+            f.close(); hang(c)
+        def stop(self): hang(self.l); self.l.close(); self.t.join(5); self.close_idle()
+        def close_idle(self, words=b""):
+            for c in self.all:
+                try: c.sendall(words) if words else None; hang(c)
+                except OSError: pass
+            time.sleep(.1)
+    def hang(c):
+        try: c.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+    base = Many(PORT); p = subprocess.Popen([f"{d}/pool"], env={"DATABASE": f"127.0.0.1:{PORT}", "PORT": str(PORT + 1)})
+    def say(x):
+        with socket.create_connection(("127.0.0.1", PORT + 1), 20) as s:
+            s.sendall(x.encode()); back = b""
+            while y := s.recv(4096): back += y
+            return back.decode()
+    try:
+        for _ in range(200):
+            try: socket.create_connection(("127.0.0.1", PORT + 1)).close(); break
+            except OSError: time.sleep(.01)
+        check("one after the other", [say(x) for x in "qtbrqq"] == ["rows SELECT 2", "kept ", "refused 23505", "given up ", "rows SELECT 2", "rows SELECT 2"]); check("all on one connection", len(base.all) == 1, len(base.all))
+        with concurrent.futures.ThreadPoolExecutor(60) as many:
+            base.answer = lambda c, sql: time.sleep(.01) or good(sql)
+            l = list(many.map(say, "qtbr" * 30)); check("120 at once", all(x.split()[0] in ("rows", "kept", "refused", "given") for x in l), l); check("never more than 3 connections", base.most == 3, base.most)
+            base.answer = lambda c, sql: time.sleep(1.2) or good(sql); t = time.time(); l = list(many.map(say, "q" * 9)); t = time.time() - t
+            check("who waits too long is told that nothing was done", l.count("rows SELECT 2") >= 3 and any("in use" in x for x in l) and all(x.startswith("rows") or "in use" in x or "in time" in x for x in l) and t < 6, (l, t))
+        base.answer = lambda c, sql: None
+        l = [say("q") for _ in range(8)]; check("broken off 8 times", all(x.startswith("lost") for x in l), l)
+        l = [say("t") for _ in range(8)]; check("nothing was begun 8 times", all(x.startswith("none") for x in l), l)
+        for sql, want in [("in", "lost"), ("COMMIT", "unknown")]:
+            base.answer = lambda c, x: None if x == sql else good(x); l = [say("t") for _ in range(5)]; check(f"broken off at {sql}", all(x.startswith(want) for x in l), l)
+        base.answer = lambda c, x: None if x == "ROLLBACK" else good(x); l = [say(x) for x in "brbrbr"]; check("broken off at the end of what is not kept", l == ["refused 23505", "given up "] * 3, l)
+        base.answer = lambda c, x: problem("23505", "late") + msg("Z", b"I") if x == "COMMIT" else good(x); l = [say("t") for _ in range(5)]; check("COMMIT is refused 5 times", l == ["refused 23505"] * 5, l)
+        # Would one be forgotten each time, then there would be none left by now.
+        base.answer = lambda c, sql: time.sleep(.02) or good(sql); base.most = base.now
+        with concurrent.futures.ThreadPoolExecutor(30) as many: l = list(many.map(say, "q" * 60)); check("none was forgotten", all(x == "rows SELECT 2" for x in l) and base.most == 3, (l, base.most))
+        base.answer = lambda c, sql: good(sql)
+        for n, words in [("closed while idle", b""), ("thrown out while idle", problem("57P01", "going away"))]:
+            base.close_idle(words); l = [say(x) for x in "qtq"]; check(n + ": nobody notices", l == ["rows SELECT 2", "kept ", "rows SELECT 2"], l)
+        n = len(base.all); base.all[-1].sendall(msg("N", b"Shello\0\0") + msg("S", b"a\0b\0")); time.sleep(.05); l = [say(x) for x in "qq"]; check("something was said while idle", l == ["rows SELECT 2"] * 2 and len(base.all) == n, l)
+        base.all[-1].sendall(problem("57P01", "going away")); time.sleep(.05); l = [say(x) for x in "qq"]; check("it says that it goes, and has not gone yet", l == ["rows SELECT 2"] * 2 and len(base.all) == n + 1, (l, len(base.all) - n))
+        # It breaks just when it is used again. For `begin` another one is taken, since nothing was asked yet.
+        old = set(base.all); base.answer = lambda c, sql: None if c in old else good(sql); check("broken at `begin`", say("t") == "kept ")
+        base.stop(); l = [say("q"), say("t")]; check("the database is gone", all(x.startswith("none") for x in l), l)
+        base = Many(PORT); check("and there again", [say("q"), say("t")] == ["rows SELECT 2", "kept "])
+    finally: base.stop(); p.kill(); p.wait()
+
     # Broken off after every single byte. What `commit` says must be true.
     STEPS = ["begin", q("in"), "commit"]
     (out, code, _), s = once(d, *STEPS); start, a, b, end = s.marks; assert code == 0, out

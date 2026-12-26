@@ -30,7 +30,7 @@
 
 - Only with a server on the same computer: there is no TLS for it yet. It was tried with 18.7 alone.
 - No `COPY`, no `LISTEN`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
-- Connections are not kept for the next who needs one. A program can do that itself, with `tsu pool idle of postgres.ready most 50`; there is no example yet, and nothing looks whether an old one still works.
+- A connection of the pool that breaks just when it is used again makes a `poolQuery` `lost`, though the server may never have got it. Connections that nobody uses stay open. There is one pool for each program.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
 - Passwords are for `scram-sha-256` and in ASCII. Dates and numbers with a point are texts.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.

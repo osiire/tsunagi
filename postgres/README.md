@@ -75,6 +75,27 @@ tsu main
 - An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
 - Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger.lean` shows how to.
 
+## Many at once: the pool
+
+To connect takes time, and PostgreSQL allows only some connections. So a server calls `setUpPool` once at its beginning, and then never has a connection in its hands:
+
+    postgres.setUpPool
+    ...
+    postgres.poolQuery seconds=5
+      | refused => ...
+      | none => ...
+      | lost => ...
+
+`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .inr address, user := "app", database := "app", password, most := 10 }`, or `.inl place` for a socket.
+
+- `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
+- `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.
+- There are never more than `most` connections, and at most 100. Who wants one more waits. In a transaction, do not ask for a second one: if all do that, all wait for each other until the time is over.
+- Before one is used again, it is looked whether the server has ended it. So after a new start of PostgreSQL the program simply goes on.
+- What `set`, `listen` or a temporary table leaves behind in a connection, the next one finds there.
+
+`../programs/MemoPostgres.lean` is an example.
+
 ## Values
 
 They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. All else, such as a date or `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::date`. One must not put the SQL text together from what others have sent; nothing here prevents that.
@@ -90,6 +111,6 @@ They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `va
 
 ## What is proved, and what is not
 
-What `../README.md` says holds here too, since this is made of the same words. Also, a message that was written is read as the same again, whatever stands before and behind it (`take_message`). That the messages are those that PostgreSQL means, and that SHA-256 is right, is not proved. `../tests/postgres.py` tries it with a server that lies, breaks off after each byte, and is slow, and `../tests/postgres/real.py` with the real one (18.7).
+What `../README.md` says holds here too, since this is made of the same words. Also, a message that was written is read as the same again, whatever stands before and behind it (`take_message`). That the messages are those that PostgreSQL means, and that SHA-256 is right, is not proved. `../tests/postgres.py` tries it with a server that lies, breaks off after each byte, and is slow, and `../tests/postgres/real.py` and `memo.py` there with the real one (18.7).
 
 What is missing is in `../LIMITS.md`.

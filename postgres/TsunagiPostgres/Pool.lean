@@ -1,0 +1,165 @@
+module
+public import TsunagiPostgres.Connect
+/-! Connections that are used again. To make one takes time, and PostgreSQL allows only some (100, if nothing else is said). So a server with
+many clients calls `setUpPool` once, and then asks with `poolQuery` and `poolBegin`: they take a connection, and give it back themselves. Nobody
+gets one into their hands, so nobody can forget to give it back, also not after an error.
+
+`none` is new here: there was no connection, so **nothing was done**, and one may ask again. After `lost` and `unknown` nobody knows. -/
+
+@[expose] public section
+namespace Tsunagi.postgres
+
+/-- Where the server is, and who we are there. -/
+structure Server where
+  /-- The socket, such as `/run/postgresql/.s.PGSQL.5432`, or the address. -/
+  place : Sum Place Address
+  user : String
+  database : String
+  password : String := ""
+  /-- How many connections there may be at once, at most 100. Who wants one more waits. -/
+  most : Nat := 10
+  /-- How many bytes an answer may have, see `postgres.limitAnswers`. -/
+  answer : Nat := 16777216
+
+abbrev MaybeServer := Option Server
+tsu cell server : MaybeServer := none
+/-- How many there are, idle ones and used ones, and those that are just being made. -/
+tsu cell connections : nat := 0
+tsu pool idle of ready most 100
+
+/-- before all else, and once. It does not connect yet -/
+tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server_)
+
+/-- Who waits for a connection is told with this number. If somebody else takes the same, the one or the other is only woken for nothing. -/
+def bell : Nat := 5432_5432
+tsu function theBell -> ok (key : nat) := ok bell
+tsu function oneMore -> socket (path : place, user : text, database : text, password : text, most : nat)
+    | address (address : address, user : text, database : text, password : text, most : nat) | full | bad (why : text) reads server writes connections :=
+  match server with
+  | none => bad "postgres.setUpPool was not called" connections
+  | some s => if connections ≥ min s.most 100 then full connections else match s.place with
+    | .inl p => socket p s.user s.database s.password s.answer (connections + 1)
+    | .inr a => address a s.user s.database s.password s.answer (connections + 1)
+tsu function oneLess -> ok writes connections := ok (connections - 1)
+tsu function noneFree -> ok (why : text) := ok "all connections to the database are in use"
+
+/-! The next three are for the parts below, and not for programs. -/
+
+/-- one is closed, so another may be made -/
+tsu part poolLess -> done
+  oneLess
+  theBell
+  tell
+  return done
+tsu part poolGive (conn : ready) -> done
+  theBell
+  idle.put it=conn
+    | full =>
+      postgres.close
+      poolLess
+      return done
+  tell
+  return done
+
+tsu function usedBefore -> ok (old : Bool) := ok true
+tsu function justMade -> ok (old : Bool) := ok false
+tsu function wasOld (old : Bool) -> yes | no := if old then yes else no
+/-- `old`: it was used before, so it may have broken without anybody knowing -/
+tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : text)
+  after seconds=wait
+  theBell
+  repeat
+    idle.take it=conn
+      | ok => postgres.look
+          | gone => poolLess; continue
+          | ok => usedBefore; return ok
+      | none =>
+        oneMore
+          | bad => return none
+          | full =>
+            isOver
+              | yes => noneFree; return none
+            waitTold
+              | told | timeout => continue
+          | socket =>
+            postgres.connectLocal seconds=wait
+              | refused => poolLess; whyOf; return none
+              | failed => poolLess; return none
+          | address =>
+            postgres.connect seconds=wait
+              | refused => poolLess; whyOf; return none
+              | failed => poolLess; return none
+        postgres.limitAnswers
+        justMade
+        return ok
+
+/-- asks one thing outside of a transaction, see `postgres.query`. `seconds` is also for waiting until a connection is free, and for connecting -/
+tsu part poolQuery (sql : text, values : Values, seconds : nat) -> rows (rows : Rows) | refused (problem : Problem) | none (why : text) | lost (why : text)
+  poolTake wait=seconds
+    | none => return none
+  postgres.query
+    | lost => poolLess; return lost
+    | refused => poolGive; return refused
+  poolGive
+  return rows
+
+/-- In a transaction. The connection goes back when it ends. -/
+tsu state pooled of connection with session : Session
+/-- In a transaction in which something was refused, so there is only `poolUndo`. -/
+tsu state pooledSpoilt of connection with session : Session
+
+/-- begins a transaction. If a connection from before turns out to be broken, it takes another: nothing was asked yet. `seconds` is as in `query` -/
+tsu part poolBegin (seconds : nat) -> ok (conn : pooled) | none (why : text)
+  after
+  repeat
+    poolTake wait=seconds
+      | none => return none
+    postgres.begin
+      | ok => begun.open it=conn; pooled.make it=conn; return ok
+      | lost =>
+        poolLess
+        wasOld
+          | no => return none
+        isOver
+          | yes => return none
+          | no => continue
+
+/-- asks one thing in a transaction, see `postgres.queryIn` -/
+tsu part poolQueryIn (conn : pooled, sql : text, values : Values, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | lost (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.queryIn
+    | lost => poolLess; return lost
+    | refused => spoilt.open it=conn; pooledSpoilt.make it=conn; return refused
+  begun.open it=conn
+  pooled.make it=conn
+  return rows
+
+/-- keeps all of the transaction, see `postgres.commit`. `unknown`: nobody knows whether it is kept -/
+tsu part poolCommit (conn : pooled, seconds : nat) -> ok | refused (problem : Problem) | unknown (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.commit
+    | unknown => poolLess; return unknown
+    | refused => poolGive; return refused
+  poolGive
+  return ok
+
+/-- keeps nothing of the transaction. That is so in any case, so there is no other outcome -/
+tsu part poolRollback (conn : pooled, seconds : nat) -> done
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.rollback
+    | lost => poolLess; return done
+  poolGive
+  return done
+/-- the same for a transaction in which something was refused -/
+tsu part poolUndo (conn : pooledSpoilt, seconds : nat) -> done
+  pooledSpoilt.open it=conn
+  spoilt.make it=conn
+  postgres.undo
+    | lost => poolLess; return done
+  poolGive
+  return done
+
+end Tsunagi.postgres
