@@ -38,7 +38,7 @@ Take the package in `lakefile.toml`, with an executable whose root is this file.
 [[require]]
 name = "tsunagi"
 git = "https://github.com/osiire/tsunagi"
-rev = "v0.3.0"
+rev = "v0.4.0"
 
 [[lean_exe]]
 name = "hello"

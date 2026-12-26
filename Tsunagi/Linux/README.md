@@ -14,7 +14,7 @@ Write this in `lakefile.toml`. It needs Linux 7.0 or later, `cc` and the headers
 [[require]]
 name = "tsunagi"
 git = "https://github.com/osiire/tsunagi"
-rev = "v0.3.0"
+rev = "v0.4.0"
 ```
 
 ```lean

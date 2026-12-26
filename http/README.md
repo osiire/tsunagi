@@ -7,7 +7,7 @@ What a small web server needs, and no more: it reads one request, answers it, an
 name = "tsunagi-http"
 git = "https://github.com/osiire/tsunagi"
 subDir = "http"
-rev = "v0.3.0"
+rev = "v0.4.0"
 ```
 
 This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program, and begins with a server.

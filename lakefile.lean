@@ -2,7 +2,7 @@ import Lake
 open Lake DSL System
 
 package tsunagi where
-  version := v!"0.3.0"
+  version := v!"0.4.0"
   description := "Programs for Linux whose dealings with the kernel are checked: nothing open is forgotten, and every answer is handled"
   keywords := #["linux", "networking", "verification", "dsl"]
   license := "Apache-2.0"

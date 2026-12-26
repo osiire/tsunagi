@@ -7,7 +7,7 @@ Asks a PostgreSQL on this computer. A transaction that was begun must be ended, 
 name = "tsunagi-postgres"
 git = "https://github.com/osiire/tsunagi"
 subDir = "postgres"
-rev = "v0.3.0"
+rev = "v0.4.0"
 ```
 
 This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program. A whole one:
