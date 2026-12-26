@@ -180,6 +180,12 @@ open postgres in
      "COPY in": msg("G", b"\0\0\0"), "COPY out": msg("H", b"\0\0\0"), "a password": auth(3), "more than there may be": names("a") + row(b"x" * 9000000) * 2 + done("X")}
     for n, b in BAD.items():
         (out, code, t), s = once(d, q("select"), q("select"), answer=lambda *_: b); check("lost: " + n, code == 5 and out.startswith("lost") and len(s.asked) == 1 and t < 3, (out, code, t))
+    # Just so many bytes, and one more. The limit goes with the connection through a transaction.
+    size = len(good("select"))
+    for less in (0, 1):
+        for n, l in [("at once", [f"limit\t{size - less}", q("select")]), ("after a transaction", [f"limit\t{size - less}", "begin", q("in"), "commit", "begin", q("bad"), q("select")])]:
+            (out, code, _), s = once(d, *l); check(f"a limit of {size - less}, {n}", (code == 0 and "SELECT 2" in out) if less == 0 else (code == 5 and f"longer than {size - 1} bytes" in out and "SELECT 2" not in out), out)
+    (out, code, _), s = once(d, "limit\t20000000", q("select"), answer=lambda *_: BAD["more than there may be"]); check("a higher limit", code == 0 and "9000000 bytes" in out, out[:300])
     (out, code, _), s = once(d, "begin", q("in"), q("in"), answer=lambda sql, n: good(sql) if n < 2 else NONE + done("ROLLBACK", "I")); check("lost: the transaction is gone", code == 5 and "begun or ended" in out, out)
     (out, code, _), s = once(d, "begin", "commit", q("select"), answer=lambda sql, n: NONE + done("ROLLBACK") if sql == "COMMIT" else good(sql)); check("COMMIT that was none", code == 0 and "refused" in out and "kept" not in out and "SELECT 2" in out, out)
     (out, code, _), s = once(d, "begin", "commit", q("select"), answer=lambda sql, n: problem("23505", "late") + msg("Z", b"I") if sql == "COMMIT" else good(sql)); check("COMMIT is refused", code == 0 and "refused 23505" in out and "kept" not in out and "SELECT 2" in out, out)

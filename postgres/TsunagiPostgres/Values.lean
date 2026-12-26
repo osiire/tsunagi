@@ -83,16 +83,25 @@ def question (sql : String) (values : Values) : Except Problem ByteArray :=
 
 /-! ## Its answer, which can come in pieces of any size -/
 
-/-- More than that is not kept: a server could else use up all memory. -/
-def most : Nat := 16777216
+/-- What belongs to a connection between two questions. -/
+structure Session where
+  /-- What the server has said unasked. -/
+  rest : ByteArray := .empty
+  /-- How many bytes an answer may have. All of it is kept in memory, so there must be an end. -/
+  most : Nat := 16777216
 
 /-- How it stands with the transaction after an answer. -/
 inductive Status | idle | inside | failed
   deriving DecidableEq, Repr
 
 structure Answer where
-  /-- The beginning of a message whose end is not here yet. -/
-  rest : ByteArray := .empty
+  most : Nat
+  /-- The beginning of a message whose end is not here yet, in pieces, the last one first. They are put together only once it is
+  whole: with each piece again, a long value would take very long. -/
+  pieces : List ByteArray := []
+  held : Nat := 0
+  /-- How long this message is, as far as one knows. -/
+  need : Nat := 0
   size : Nat := 0
   names : Array String := #[]
   /-- In pieces, the last one first, so that nothing long is copied each time. -/
@@ -131,32 +140,37 @@ def Answer.whole (a : Answer) (status : UInt8) (rest : ByteArray) : Read :=
 
 /-- Reads the messages that are whole. `new` are the rows of this piece. -/
 def Answer.read (a : Answer) (data : ByteArray) : Read :=
-  let b := a.rest ++ data
-  let rec go : Nat → Nat → Answer → Array Row → Read
+  let rec go (b : ByteArray) : Nat → Nat → Answer → Array Row → Read
     | 0, _, _, _ => .bad "this cannot be"
-    | fuel + 1, i, a, new => match take b i most with
+    | fuel + 1, i, a, new => match take b i a.most with
       | .bad => .bad "the server does not speak as PostgreSQL does"
-      | .tooLong => .bad s!"the answer is longer than {most} bytes"
-      | .part => .more { a with rest := b.extract i b.size, rows := if new.isEmpty then a.rows else new :: a.rows }
+      | .tooLong => .bad s!"the answer is longer than {a.most} bytes"
+      | .part => .more { a with
+          pieces := [b.extract i b.size], held := b.size - i, need := if b.size < i + 5 then 0 else 1 + number4At b (i + 1)
+          rows := if new.isEmpty then a.rows else new :: a.rows }
       | .message kind body next => match kind with
         -- What can come at any time, and what only says that all is well.
-        | 0x4e | 0x53 | 0x41 | 0x31 | 0x32 | 0x6e => go fuel next a new
+        | 0x4e | 0x53 | 0x41 | 0x31 | 0x32 | 0x6e => go b fuel next a new
         | 0x54 => match namesIn body with
-          | some names => go fuel next { a with names } new
+          | some names => go b fuel next { a with names } new
           | none => .bad "the names of the columns make no sense"
         | 0x44 => match rowIn body with
-          | some row => if row.size == a.names.size then go fuel next a (new.push row) else .bad "a row is not as long as the others"
+          | some row => if row.size == a.names.size then go b fuel next a (new.push row) else .bad "a row is not as long as the others"
           | none => .bad "a row makes no sense"
         | 0x43 => match endedAt body 0 with
-          | some (tag, _) => go fuel next { a with tag := some (String.fromUTF8Lossy tag) } new
+          | some (tag, _) => go b fuel next { a with tag := some (String.fromUTF8Lossy tag) } new
           | none => .bad "the end of the rows makes no sense"
-        | 0x49 => go fuel next { a with tag := some "" } new
-        | 0x45 => go fuel next { a with problem := a.problem <|> some (problemIn body) } new
+        | 0x49 => go b fuel next { a with tag := some "" } new
+        | 0x45 => go b fuel next { a with problem := a.problem <|> some (problemIn body) } new
         | 0x5a => if body.size != 1 then .bad "the end of the answer makes no sense" else
           { a with rows := if new.isEmpty then a.rows else new :: a.rows }.whole body[0]! (b.extract next b.size)
         | 0x47 | 0x48 | 0x57 => .bad "COPY is not for this library"
         | _ => .bad "the server does not speak as PostgreSQL does"
   let size := a.size + data.size
-  if size > most then .bad s!"the answer is longer than {most} bytes" else go (b.size / 5 + 1) 0 { a with size } #[]
+  if size > a.most then .bad s!"the answer is longer than {a.most} bytes" else
+  let held := a.held + data.size; let pieces := data :: a.pieces
+  if held < a.need then .more { a with size, held, pieces } else
+  let b := pieces.reverse.foldl (· ++ ·) (.emptyWithCapacity held)
+  go b (b.size / 5 + 1) 0 { a with size } #[]
 
 end Tsunagi.postgres

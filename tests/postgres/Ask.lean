@@ -6,11 +6,12 @@ def valueIn (s : String) : postgres.Value :=
   let rest := (s.drop 1).toString
   if s.startsWith "s" then .text rest else if s.startsWith "n" then .nat rest.toNat! else if s.startsWith "i" then .int rest.toInt!
   else if s.startsWith "b" then .bool (rest == "t") else if s.startsWith "x" then .bytes ((postgres.bytesIn ("\\x" ++ rest).toUTF8).getD .empty) else .null
-tsu function next -> ask (sql : text, values : postgres.Values) | begin | commit | rollback | undo | done writes steps :=
+tsu function next -> limit (most : nat) | ask (sql : text, values : postgres.Values) | begin | commit | rollback | undo | done writes steps :=
   match steps with
   | [] => done []
   | s :: rest => match s.splitOn "\t" with
     | "q" :: sql :: values => ask sql (values.map valueIn) rest
+    | ["limit", n] => limit n.toNat! rest
     | ["begin"] => begin rest | ["commit"] => commit rest | ["rollback"] => rollback rest | _ => undo rest
 def shown (r : postgres.Rows) : String :=
   let row (r : postgres.Row) := "|".intercalate (r.toList.map fun | none => "NULL" | some b => if b.size > 2000 then s!"{b.size} bytes" else String.fromUTF8Lossy b)
@@ -29,7 +30,7 @@ tsu part inside (conn : postgres.begun, seconds : nat) -> ok (conn : postgres.re
           | lost => end_; print; return lost
         print text="rolled back\n"
         return ok
-      | begin | undo => print text="not here\n"; continue
+      | begin | undo | limit => print text="not here\n"; continue
       | commit =>
         postgres.commit
           | ok => print text="kept\n"; return ok
@@ -83,6 +84,7 @@ tsu main (outside : outside)
   repeat
     next
       | done => postgres.close; exit status=0
+      | limit => postgres.limitAnswers; continue
       | commit | rollback | undo => print text="not here\n"; continue
       | begin =>
         postgres.begin

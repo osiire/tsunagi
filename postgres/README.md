@@ -63,7 +63,7 @@ tsu main
 
 | It is | when | and then there is |
 |---|---|---|
-| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `close` |
+| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `limitAnswers`, `close` |
 | `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback` |
 | `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo` |
 
@@ -72,6 +72,7 @@ tsu main
 - `unknown` is the same for `commit`: it may be kept, or not. To do it again could do it twice. Give what you save a key of its own, and look whether it is there.
 - `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too.
 - What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
+- An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
 - Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger.lean` shows how to.
 
 ## Values

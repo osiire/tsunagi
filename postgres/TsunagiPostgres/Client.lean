@@ -15,12 +15,12 @@ All goes through `net`, and how a connection is made is in `Connect.lean`. -/
 @[expose] public section
 namespace Tsunagi.postgres
 
-/-- It can be asked; there is no transaction. `rest` is what the server has said unasked. -/
-tsu state ready of connection with rest : bytes
+/-- It can be asked; there is no transaction. -/
+tsu state ready of connection with session : Session
 /-- In a transaction, which only `commit` and `rollback` end. -/
-tsu state begun of connection with rest : bytes
+tsu state begun of connection with session : Session
 /-- In a transaction in which something was refused. PostgreSQL does nothing more in it, so there is only `undo`. -/
-tsu state spoilt of connection with rest : bytes
+tsu state spoilt of connection with session : Session
 
 tsu function helloOf (user : text, database : text) -> ok (data : bytes, login : Login) | bad (why : text) :=
   match hello user database with | some b => ok b {} | none => bad "a user and a database need a name, without a zero in it"
@@ -33,6 +33,7 @@ tsu function stepOf (login : Login, password : text, nonce : text, data : bytes)
   | .ready b => done b
   | .refused p => refused p
   | .bad s => bad s
+tsu function newSession (rest : bytes) -> ok (session : Session) := ok { rest }
 tsu function nothing -> ok (data : bytes) := ok .empty
 tsu function textOf (why : reason) -> ok (why : text) := ok why.text
 tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
@@ -53,7 +54,7 @@ tsu part agree (conn : connection, user : text, database : text, password : text
   nothing
   repeat
     stepOf
-      | done => ready.make it=conn; return ok
+      | done => newSession; ready.make it=conn; return ok
       | refused => close it=conn; return refused
       | bad => close it=conn; return failed
       | say =>
@@ -73,17 +74,17 @@ tsu part agree (conn : connection, user : text, database : text, password : text
 tsu function questionOf (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
   match question sql values with | .ok b => ok b | .error p => bad p
 tsu function word (sql : text) -> ok (data : bytes) := match question sql [] with | .ok b => ok b | .error _ => ok .empty
-tsu function noAnswer (rest : bytes) -> ok (answer : Answer, data : bytes) := ok {} rest
+tsu function noAnswer (session : Session) -> ok (answer : Answer, data : bytes) := ok { most := session.most } session.rest
 /-- `idle` and `inside`: whether there is a transaction now -/
 tsu function answerIn (answer : Answer, data : bytes)
-    -> more (answer : Answer) | idle (rest : bytes, rows : Rows) | inside (rest : bytes, rows : Rows) | refused (rest : bytes, problem : Problem)
-    | spoilt (rest : bytes, problem : Problem) | bad (why : text) :=
+    -> more (answer : Answer) | idle (session : Session, rows : Rows) | inside (session : Session, rows : Rows) | refused (session : Session, problem : Problem)
+    | spoilt (session : Session, problem : Problem) | bad (why : text) :=
   match answer.read data with
   | .more a => more a
-  | .whole rest .idle (.ok rows) => idle rest rows
-  | .whole rest .inside (.ok rows) => inside rest rows
-  | .whole rest .idle (.error p) => refused rest p
-  | .whole rest .failed (.error p) => spoilt rest p
+  | .whole rest .idle (.ok rows) => idle ⟨rest, answer.most⟩ rows
+  | .whole rest .inside (.ok rows) => inside ⟨rest, answer.most⟩ rows
+  | .whole rest .idle (.error p) => refused ⟨rest, answer.most⟩ p
+  | .whole rest .failed (.error p) => spoilt ⟨rest, answer.most⟩ p
   | .whole _ _ _ => bad "the server does not say rightly how it stands with the transaction"
   | .bad why => bad why
 /-- The last that the server has said may tell why it went away. -/
@@ -91,9 +92,9 @@ tsu function lastWords (answer : Answer) -> ok (why : text) :=
   ok (match answer.problem with | some p => s!"the server has ended the connection: {p.text}" | none => "the server has ended the connection")
 
 /-- one question, which is in `data`, and its whole answer; `lost`: the connection is closed -/
-tsu part exchange (conn : connection, rest : bytes, data : bytes, seconds : nat)
-    -> idle (conn : connection, rest : bytes, rows : Rows) | inside (conn : connection, rest : bytes, rows : Rows)
-    | refused (conn : connection, rest : bytes, problem : Problem) | spoilt (conn : connection, rest : bytes, problem : Problem) | lost (why : text)
+tsu part exchange (conn : connection, session : Session, data : bytes, seconds : nat)
+    -> idle (conn : connection, session : Session, rows : Rows) | inside (conn : connection, session : Session, rows : Rows)
+    | refused (conn : connection, session : Session, problem : Problem) | spoilt (conn : connection, session : Session, problem : Problem) | lost (why : text)
   net.sendAll
     | failed => close it=conn; textOf; return lost
   after
@@ -166,7 +167,7 @@ tsu part commit (conn : begun, seconds : nat) -> ok (conn : ready) | refused (co
     | no => return refused
   return ok
 
-tsu part goBack (conn : connection, rest : bytes, seconds : nat) -> ok (conn : ready) | lost (why : text)
+tsu part goBack (conn : connection, session : Session, seconds : nat) -> ok (conn : ready) | lost (why : text)
   word sql="ROLLBACK"
   exchange
     | lost => return lost
@@ -184,6 +185,14 @@ tsu part undo (conn : spoilt, seconds : nat) -> ok (conn : ready) | lost (why : 
   spoilt.open it=conn
   goBack
     | lost => return lost
+  return ok
+
+tsu function limited (session : Session, most : nat) -> ok (session : Session) := ok { session with most }
+/-- from now on, an answer on this connection may have `most` bytes, counted as the server sends it; at first it is 16777216 (16 MB). With a longer one the connection is `lost`. All of an answer is kept in memory -/
+tsu part limitAnswers (conn : ready, most : nat) -> ok (conn : ready)
+  ready.open it=conn
+  limited
+  ready.make it=conn
   return ok
 
 tsu function goodbye -> ok (data : bytes) := ok (message 0x58 .empty)
