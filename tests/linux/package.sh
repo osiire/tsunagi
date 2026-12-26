@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http` in another. Needs cc and git. Needs curl. Ports 18208 and 18209 must be free.
+# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http` and `tsunagi-postgres` in others. Needs cc and git. Needs curl. Ports 18208 and 18209 must be free.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=3
@@ -36,4 +36,8 @@ $low lake build hello > hello.log 2>&1; check "a server from the guide" $? hello
 hello, number 2" ]; check "it answers" $? a
 # OpenSSL and a solver are in every program of Lean since 4.37: its runtime names them. The compiler must not be.
 [ "$(stat -c %s .lake/build/bin/hello)" -lt 14000000 ]; check "without Lean in it" $?
+mkdir "$d/data"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/postgres/README.md" > "$d/data/Guest.lean"; cp lean-toolchain "$d/data"; cd "$d/data" || exit 1
+printf 'name = "data"\n[[require]]\nname = "tsunagi-postgres"\ngit = "file://%s"\nsubDir = "postgres"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "guest"\nroot = "Guest"\n' "$d/pub" > lakefile.toml
+$low lake build guest > guest.log 2>&1; check "the example for PostgreSQL" $? guest.log
+[ "$(env -u PGPASSWORD .lake/build/bin/guest 2>&1)" = "PGPASSWORD is not set" ]; check "it runs" $?
 [ $bad = 0 ] && echo pass; exit $bad

@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger"]
 
 [[require]]
 name = "tsunagi"
@@ -8,6 +8,10 @@ path = ".."
 [[require]]
 name = "tsunagi-http"
 path = "../http"
+
+[[require]]
+name = "tsunagi-postgres"
+path = "../postgres"
 
 # Libraries for some of the programs.
 [[lean_lib]]
@@ -77,3 +81,7 @@ root = "Mirror"
 [[lean_exe]]
 name = "fetch"
 root = "Fetch"
+
+[[lean_exe]]
+name = "ledger"
+root = "Ledger"

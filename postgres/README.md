@@ -1,0 +1,94 @@
+# PostgreSQL for Tsunagi
+
+Asks a PostgreSQL on this computer. A transaction that was begun must be ended, or the program does not build. It speaks with the server itself, without `libpq`, so all that is open is known to Tsunagi.
+
+```toml
+[[require]]
+name = "tsunagi-postgres"
+git = "https://github.com/osiire/tsunagi"
+subDir = "postgres"
+rev = "v0.3.0"
+```
+
+This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program. A whole one:
+
+```lean
+module
+public import Tsunagi
+public import TsunagiPostgres
+public section
+open Tsunagi
+
+tsu function adding (name : text) -> ok (sql : text, values : postgres.Values) :=
+  ok "insert into guest (name) values ($1) returning id, name" [.text name]
+/-- Every column says what it should be. -/
+tsu function reading (rows : postgres.Rows) -> ok (text : text) | bad :=
+  match rows.one fun row => do let id : Nat ← row.get 0; let name : String ← row.get 1; return s!"{id}: {name}\n" with
+  | some s => ok s
+  | none => bad
+tsu function line (why : text) -> ok (text : text) := ok (why ++ "\n")
+tsu function because (problem : postgres.Problem) -> ok (text : text) := ok (problem.text ++ "\n")
+
+tsu main
+  address text="127.0.0.1:5432"
+    | bad => exit status=1
+  environment name="PGPASSWORD" text=password
+    | missing => print text="PGPASSWORD is not set\n"; exit status=1
+  postgres.connect user="postgres" database="postgres" seconds=5
+    | refused => because; print; exit status=1
+    | failed => line; print; exit status=1
+  postgres.begin seconds=5
+    | lost => line; print; exit status=1
+  adding name="Ann"
+  postgres.queryIn seconds=5
+    | refused =>
+      because
+      print
+      postgres.undo seconds=5
+        | lost => exit status=1
+      postgres.close
+      exit status=1
+    | lost => line; print; exit status=1
+  postgres.commit seconds=5
+    | refused => because; print; postgres.close; exit status=1
+    | unknown => line; print; exit status=2
+  postgres.close
+  reading
+    | bad => exit status=1
+  print
+  exit status=0
+```
+
+## What a connection can do
+
+| It is | when | and then there is |
+|---|---|---|
+| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `close` |
+| `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback` |
+| `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo` |
+
+- `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. `problem.text` is a line for people.
+- `lost`: the connection is closed. After a `query` that changes something **nobody knows whether it was done**. A transaction that was not yet at `commit` is not kept.
+- `unknown` is the same for `commit`: it may be kept, or not. To do it again could do it twice. Give what you save a key of its own, and look whether it is there.
+- `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too.
+- What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
+- Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger.lean` shows how to.
+
+## Values
+
+They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. All else, such as a date or `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::date`. One must not put the SQL text together from what others have sent; nothing here prevents that.
+
+`rows.all` reads all rows, `rows.one` the only one, and both give `none` if something is not as expected. In a row, `row.get 0` gives the first column as what is wanted there: `String`, `Nat`, `Int`, `Bool`, `ByteArray`, and an `Option` of these if it can be NULL. A `String` is whatever PostgreSQL writes. `rows.count` says how many rows were changed or found, and `rows.names` has the names of the columns.
+
+## Connecting
+
+- `postgres.connect` goes over TCP, only to this computer (`127.x.x.x`, `::1`). There is no TLS yet, so another one is refused.
+- `postgres.connectLocal` takes a `place`, most often `/run/postgresql/.s.PGSQL.5432`. There the server can know from Linux who we are, and needs no password.
+- If the server asks for a password, then with `scram-sha-256`, the usual way since PostgreSQL 14. The password is not sent, and the server has to show that it knows it too. A server that wants it in the clear or as MD5 gets nothing. If the server does not ask, it has not shown anything.
+- The password can have only the letters, digits, signs and spaces of ASCII. To work it out takes about 30 ms for each new connection, and all other tasks wait for so long.
+
+## What is proved, and what is not
+
+What `../README.md` says holds here too, since this is made of the same words. Also, a message that was written is read as the same again, whatever stands before and behind it (`take_message`). That the messages are those that PostgreSQL means, and that SHA-256 is right, is not proved. `../tests/postgres.py` tries it with a server that lies, breaks off after each byte, and is slow, and `../tests/postgres/real.py` with the real one (18.7).
+
+What is missing is in `../LIMITS.md`.

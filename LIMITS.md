@@ -26,6 +26,15 @@
 - HTTP: one answer for each connection. No keep-alive, no bodies in chunks, no HTTP/2, and `fetch` does not follow an answer that names another place.
 - To answer a request that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this.
 
+## PostgreSQL
+
+- Only with a server on the same computer: there is no TLS for it yet. It was tried with 18.7 alone.
+- No `COPY`, no `LISTEN`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole, with at most 16 MB.
+- Connections are not kept for the next who needs one. A program can do that itself, with `tsu pool idle of postgres.ready most 50`; there is no example yet, and nothing looks whether an old one still works.
+- Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
+- Passwords are for `scram-sha-256` and in ASCII. Dates and numbers with a point are texts.
+- The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
+
 ## TLS
 
 - It takes the OpenSSL of the computer, `libssl.so.4` or `libssl.so.3`. Programs with `Tsunagi.TlsInside` have the one of Lean inside, and are mended only by a new build with a newer Lean. Who can set `LD_LIBRARY_PATH` can have another one loaded, as everywhere.

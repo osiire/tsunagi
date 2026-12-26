@@ -1,13 +1,13 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18242 must be free.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18246 must be free. The real PostgreSQL has a test of its own, `tests/postgres/real.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
 low="nice -n 19 ionice -c3"
 $low lake build > "$d/log" 2>&1 || { echo "FAIL Tsunagi"; cat "$d/log"; exit 1; }
-# `tsunagi-http` and the libraries of `programs`, for the tests that only ask Lean.
-(cd programs && $low lake build tsunagi-http/TsunagiHttp shared) > "$d/log" 2>&1 || { echo "FAIL http"; cat "$d/log"; exit 1; }
+# `tsunagi-http`, `tsunagi-postgres` and the libraries of `programs`, for the tests that only ask Lean.
+(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 run() { name=$1; shift; ( t=$(date +%s); if "$@" > "$d/$name.log" 2>&1; then echo "pass $name ($(($(date +%s) - t)) s)"; else echo "FAIL $name"; grep -v "^ok" "$d/$name.log"; exit 1; fi ) & jobs="$jobs $!"; }
 # Functions that only the proofs use, but which Lean compiles: large ones make the build slow, see `perform_safe`.
@@ -50,6 +50,7 @@ run tlsinside python3 -B tests/tls.py "$MADE/fetchinside" inside
 run tlsserverinside python3 -B tests/tlsserver.py 18240 inside
 run addresses python3 -B tests/addresses.py
 run names python3 -B tests/names.py 18242
+run postgres python3 -B tests/postgres.py 18243
 run states python3 -B tests/states.py 18232
 run fuzz fuzz Files
 run fuzzpool fuzz Front

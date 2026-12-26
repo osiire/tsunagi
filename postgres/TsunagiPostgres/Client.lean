@@ -1,0 +1,199 @@
+module
+public import Tsunagi.Net
+public import TsunagiPostgres.Login
+public import TsunagiPostgres.Values
+/-! Questions, answers and transactions. A connection is `ready`, or `begun` while a transaction is open, or `spoilt` if something in it went
+wrong. What cannot be done in a state does not build, and a transaction that was begun cannot be forgotten.
+
+After `lost` the connection is closed. If it breaks, or the server does not answer in time, nobody knows whether the server has still done
+what it was asked. For `commit` this is called `unknown`.
+
+`seconds` is for sending each piece, and then once for the whole answer. If they are over, the server may still work on it for a while.
+
+All goes through `net`, and how a connection is made is in `Connect.lean`. -/
+
+@[expose] public section
+namespace Tsunagi.postgres
+
+/-- It can be asked; there is no transaction. `rest` is what the server has said unasked. -/
+tsu state ready of connection with rest : bytes
+/-- In a transaction, which only `commit` and `rollback` end. -/
+tsu state begun of connection with rest : bytes
+/-- In a transaction in which something was refused. PostgreSQL does nothing more in it, so there is only `undo`. -/
+tsu state spoilt of connection with rest : bytes
+
+tsu function helloOf (user : text, database : text) -> ok (data : bytes, login : Login) | bad (why : text) :=
+  match hello user database with | some b => ok b {} | none => bad "a user and a database need a name, without a zero in it"
+tsu function nonceOf (data : bytes) -> ok (nonce : text) := ok (scram.encode64 data)
+tsu function stepOf (login : Login, password : text, nonce : text, data : bytes)
+    -> more (login : Login) | say (login : Login, data : bytes) | done (rest : bytes) | refused (problem : Problem) | bad (why : text) :=
+  match login.step password nonce data with
+  | .more l => more l
+  | .send l b => say l b
+  | .ready b => done b
+  | .refused p => refused p
+  | .bad s => bad s
+tsu function nothing -> ok (data : bytes) := ok .empty
+tsu function textOf (why : reason) -> ok (why : text) := ok why.text
+tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
+tsu function tooSlow -> ok (why : text) := ok "the server has not answered in time"
+
+/-- says who we are on a new connection. **It does not ask where the connection goes**, and nothing is hidden on it, so better take `connect` or
+`connectLocal`. `seconds` is for all of it -/
+tsu part agree (conn : connection, user : text, database : text, password : text, seconds : nat)
+    -> ok (conn : ready) | refused (problem : Problem) | failed (why : text)
+  helloOf
+    | bad => close it=conn; return failed
+  random size=18 data=number
+    | err => close it=conn; textOf; return failed
+  nonceOf data=number
+  after
+  net.sendAll
+    | failed => close it=conn; textOf; return failed
+  nothing
+  repeat
+    stepOf
+      | done => ready.make it=conn; return ok
+      | refused => close it=conn; return refused
+      | bad => close it=conn; return failed
+      | say =>
+        net.sendAll
+          | failed => close it=conn; textOf; return failed
+        nothing
+        continue
+      | more =>
+        isOver
+          | yes => close it=conn; tooSlow; return failed
+        net.receiveBy most=65536
+          | got => continue
+          | eof => close it=conn; wentAway; return failed
+          | late => close it=conn; tooSlow; return failed
+          | failed => close it=conn; textOf; return failed
+
+tsu function questionOf (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
+  match question sql values with | .ok b => ok b | .error p => bad p
+tsu function word (sql : text) -> ok (data : bytes) := match question sql [] with | .ok b => ok b | .error _ => ok .empty
+tsu function noAnswer (rest : bytes) -> ok (answer : Answer, data : bytes) := ok {} rest
+/-- `idle` and `inside`: whether there is a transaction now -/
+tsu function answerIn (answer : Answer, data : bytes)
+    -> more (answer : Answer) | idle (rest : bytes, rows : Rows) | inside (rest : bytes, rows : Rows) | refused (rest : bytes, problem : Problem)
+    | spoilt (rest : bytes, problem : Problem) | bad (why : text) :=
+  match answer.read data with
+  | .more a => more a
+  | .whole rest .idle (.ok rows) => idle rest rows
+  | .whole rest .inside (.ok rows) => inside rest rows
+  | .whole rest .idle (.error p) => refused rest p
+  | .whole rest .failed (.error p) => spoilt rest p
+  | .whole _ _ _ => bad "the server does not say rightly how it stands with the transaction"
+  | .bad why => bad why
+/-- The last that the server has said may tell why it went away. -/
+tsu function lastWords (answer : Answer) -> ok (why : text) :=
+  ok (match answer.problem with | some p => s!"the server has ended the connection: {p.text}" | none => "the server has ended the connection")
+
+/-- one question, which is in `data`, and its whole answer; `lost`: the connection is closed -/
+tsu part exchange (conn : connection, rest : bytes, data : bytes, seconds : nat)
+    -> idle (conn : connection, rest : bytes, rows : Rows) | inside (conn : connection, rest : bytes, rows : Rows)
+    | refused (conn : connection, rest : bytes, problem : Problem) | spoilt (conn : connection, rest : bytes, problem : Problem) | lost (why : text)
+  net.sendAll
+    | failed => close it=conn; textOf; return lost
+  after
+  noAnswer
+  repeat
+    answerIn
+      | idle => return idle
+      | inside => return inside
+      | refused => return refused
+      | spoilt => return spoilt
+      | bad => close it=conn; return lost
+      | more =>
+        isOver
+          | yes => close it=conn; tooSlow; return lost
+        net.receiveBy most=65536
+          | got => continue
+          | eof => close it=conn; lastWords; return lost
+          | late => close it=conn; tooSlow; return lost
+          | failed => close it=conn; textOf; return lost
+
+tsu function outOfStep -> ok (why : text) := ok "a transaction was begun or ended with a question; there is `begin`, `commit` and `rollback` for that"
+tsu function whyOf (problem : Problem) -> ok (why : text) := ok problem.text
+
+/-- asks one thing outside of a transaction: `$1` and so on in `sql` stand for `values`. What it changes is saved at once -/
+tsu part query (conn : ready, sql : text, values : Values, seconds : nat) -> rows (conn : ready, rows : Rows) | refused (conn : ready, problem : Problem) | lost (why : text)
+  questionOf
+    | bad => return refused
+  ready.open it=conn
+  exchange
+    | lost => return lost
+    | inside | spoilt => close it=conn; outOfStep; return lost
+    | refused => ready.make it=conn; return refused
+    | idle => ready.make it=conn; return rows
+
+/-- begins a transaction -/
+tsu part begin (conn : ready, seconds : nat) -> ok (conn : begun) | lost (why : text)
+  word sql="BEGIN"
+  ready.open it=conn
+  exchange
+    | lost => return lost
+    | idle => close it=conn; outOfStep; return lost
+    | refused | spoilt => close it=conn; whyOf; return lost
+    | inside => begun.make it=conn; return ok
+
+tsu function same (problem : Problem) -> ok (problem : Problem) := ok problem
+/-- asks one thing in a transaction. After `refused` nothing of the transaction can be kept -/
+tsu part queryIn (conn : begun, sql : text, values : Values, seconds : nat) -> rows (conn : begun, rows : Rows) | refused (conn : spoilt, problem : Problem) | lost (why : text)
+  begun.open it=conn
+  questionOf
+    | bad => spoilt.make it=conn; return refused
+  exchange
+    | lost => return lost
+    | idle | refused => close it=conn; outOfStep; return lost
+    | spoilt => spoilt.make it=conn; return refused
+    | inside => begun.make it=conn; return rows
+
+/-- PostgreSQL can also answer `COMMIT` with `ROLLBACK`. -/
+tsu function kept (rows : Rows) -> yes | no (problem : Problem) :=
+  if rows.tag == "COMMIT" then yes else no { message := s!"the server has answered COMMIT with {rows.tag}" }
+/-- ends the transaction, and keeps all of it. `refused`: nothing is kept. `unknown`: the connection broke, and nobody knows which of the two it is -/
+tsu part commit (conn : begun, seconds : nat) -> ok (conn : ready) | refused (conn : ready, problem : Problem) | unknown (why : text)
+  word sql="COMMIT"
+  begun.open it=conn
+  exchange
+    | lost => return unknown
+    | inside | spoilt => close it=conn; outOfStep; return unknown
+    | refused => ready.make it=conn; return refused
+    | idle => ready.make it=conn
+  kept
+    | no => return refused
+  return ok
+
+tsu part goBack (conn : connection, rest : bytes, seconds : nat) -> ok (conn : ready) | lost (why : text)
+  word sql="ROLLBACK"
+  exchange
+    | lost => return lost
+    | inside => close it=conn; outOfStep; return lost
+    | refused | spoilt => close it=conn; whyOf; return lost
+    | idle => ready.make it=conn; return ok
+/-- ends the transaction, and keeps nothing of it. Nothing is kept after `lost` either -/
+tsu part rollback (conn : begun, seconds : nat) -> ok (conn : ready) | lost (why : text)
+  begun.open it=conn
+  goBack
+    | lost => return lost
+  return ok
+/-- the same for a transaction in which something was refused -/
+tsu part undo (conn : spoilt, seconds : nat) -> ok (conn : ready) | lost (why : text)
+  spoilt.open it=conn
+  goBack
+    | lost => return lost
+  return ok
+
+tsu function goodbye -> ok (data : bytes) := ok (message 0x58 .empty)
+/-- says goodbye, and closes -/
+tsu part close (conn : ready) -> closed
+  ready.open it=conn
+  goodbye
+  net.sendAll seconds=1
+    | failed => Tsunagi.close it=conn; return closed
+  net.close
+  return closed
+
+end Tsunagi.postgres

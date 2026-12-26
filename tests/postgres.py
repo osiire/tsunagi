@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""postgres.py PORT: PostgreSQL, against a server that is made here, and that lies, breaks off, or is slow where it is told to.
+`tests/postgres/real.py` does the same with the real one."""
+import base64, build, concurrent.futures, hashlib, hmac, os, random, socket, struct, subprocess, sys, tempfile, threading, time
+PORT = int(sys.argv[1]); failed = 0; PASSWORD = "pen cil,=x"
+HEAD = "module\npublic import Tsunagi public import TsunagiPostgres\npublic section\nopen Tsunagi\n"
+def check(n, ok, got=""):
+    global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500])
+def msg(kind, body=b""): return kind.encode() + struct.pack("!I", len(body) + 4) + body
+def auth(n, body=b""): return msg("R", struct.pack("!I", n) + body)
+def sha(k, m): return hmac.digest(k, m, "sha256")
+def problem(code, text="no", more=b""): return msg("E", b"SERROR\0C" + code.encode() + b"\0M" + text.encode() + b"\0" + more + b"\0")
+def names(*l): return msg("T", struct.pack("!H", len(l)) + b"".join(n.encode() + b"\0" + b"\0" * 18 for n in l))
+def row(*l): return msg("D", struct.pack("!H", len(l)) + b"".join(struct.pack("!i", -1) if v is None else struct.pack("!I", len(v)) + v for v in l))
+def done(tag, status="I"): return msg("C", tag.encode() + b"\0") + msg("Z", status.encode())
+BOUND = msg("1") + msg("2"); NONE = BOUND + msg("n"); READY = msg("S", b"a\0b\0") + msg("K", b"12345678") + msg("Z", b"I")
+
+class Gone(Exception): pass
+class Server:
+    """For one client. `login` and `answer` can be replaced; `cut`: after so many bytes it closes; `slices`: one byte at a time."""
+    def __init__(self, port, login=None, answer=None, cut=None, slices=False, change=None, rounds=4096):
+        self.l = socket.create_server(("127.0.0.1", port)); self.login, self.answer, self.cut, self.slices, self.change, self.rounds = login, answer, cut, slices, change, rounds
+        self.sent = 0; self.marks = []; self.got = b""; self.asked = []; self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+    def read(self, n):
+        b = b""
+        while len(b) < n:
+            x = self.s.recv(n - len(b))
+            if not x: raise Gone
+            b += x
+        self.got += b; return b
+    def message(self):
+        k = self.read(1); return k.decode(), self.read(struct.unpack("!I", self.read(4))[0] - 4)
+    def put(self, b):
+        if self.change is not None and self.sent <= self.change < self.sent + len(b): i = self.change - self.sent; b = b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
+        if self.cut is not None: b = b[:max(0, self.cut - self.sent)]
+        self.sent += len(b)
+        for x in ([b[i:i + 1] for i in range(len(b))] if self.slices else [b]):
+            self.s.sendall(x)
+            if self.slices: time.sleep(.0003)
+        if self.cut is not None and self.sent >= self.cut: raise Gone
+    def scram(self, second=None, last=None, first=None):
+        """Does what the real one does. What is given takes the place of its messages."""
+        self.put(first or auth(10, b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0")); k, b = self.message()
+        assert k == "p" and b.startswith(b"SCRAM-SHA-256\0"); bare = b[18:].removeprefix(b"n,,"); nonce = bare.split(b"r=")[1]
+        salt = b"0123456789abcdef"; r = nonce + b"+more"; said = b"r=" + r + b",s=" + base64.b64encode(salt) + b",i=%d" % self.rounds
+        self.put(second(nonce) if second else auth(11, said)); k, b = self.message(); assert k == "p"
+        ours, proof = b.rsplit(b",p=", 1); assert self.change is not None or ours == b"c=biws,r=" + r, ours
+        salted = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, self.rounds); key = sha(salted, b"Client Key"); every = bare + b"," + said + b"," + ours
+        self.knows = bytes(x ^ y for x, y in zip(base64.b64decode(proof), sha(hashlib.sha256(key).digest(), every))) == key
+        if not self.knows and self.change is None: self.put(problem("28P01", "wrong password")); raise Gone
+        self.put(last or auth(12, b"v=" + base64.b64encode(sha(sha(salted, b"Server Key"), every))) + auth(0) + READY)
+    def run(self):
+        try:
+            self.s, _ = self.l.accept(); self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.s.settimeout(20)
+            n = struct.unpack("!I", self.read(4))[0]; self.hello = self.read(n - 4)
+            (self.login or (lambda s: s.put(auth(0) + READY)))(self); self.marks.append(self.sent)
+            while True:
+                k, b = self.message()
+                if k == "X": break
+                if k == "P": sql = b.split(b"\0")[1].decode()
+                if k == "B": bound = b
+                if k == "S": self.asked.append((sql, bound)); self.put(self.answer(sql, len(self.asked)) if self.answer else good(sql)); self.marks.append(self.sent)
+        except (Gone, OSError): pass
+        except Exception as e: self.wrong = e; print("FAIL the server here:", repr(e))
+        finally:
+            try: self.s.shutdown(socket.SHUT_WR); self.s.settimeout(1); self.s.recv(65536)
+            except OSError: pass
+            self.s.close()
+    def end(self): self.l.close(); self.t.join(5)
+def good(sql):
+    if sql == "BEGIN": return NONE + done("BEGIN", "T")
+    if sql in ("COMMIT", "ROLLBACK"): return NONE + done(sql)
+    if sql.startswith("in"): return NONE + done("INSERT 0 1", "T")
+    if sql.startswith("bad"): return problem("23505", "twice", b"nt_pkey\0Dmore\0") + msg("Z", b"E")
+    return BOUND + names("a", "b") + row(b"1", None) + row("ü".encode(), b"") + done("SELECT 2")
+def ask(d, port, *steps, seconds=5, password=PASSWORD, database=None, limit=20):
+    t = time.time()
+    try: r = subprocess.run([f"{d}/ask", *steps], env={"SECONDS": str(seconds), "PASSWORD": password, "DATABASE": database or f"127.0.0.1:{port}"}, capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired: return "it hangs", -1, time.time() - t
+    return r.stdout + r.stderr, r.returncode, time.time() - t
+def once(d, *steps, port=PORT, seconds=5, password=PASSWORD, **how):
+    s = Server(port, **how); r = ask(d, port, *steps, seconds=seconds, password=password); s.end(); return r, s
+q = lambda sql, *v: "\t".join(["q", sql, *v])
+
+with tempfile.TemporaryDirectory() as d:
+    # The calculations, compared with Python.
+    rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
+    lean = lambda b: '(at_ "' + b.hex() + '")'
+    ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (postgres.hex b)\n"
+        + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.hash {lean(b)})}} {{hex (postgres.sha256.mac {lean(b)} {lean(b[::-1])})}} {{postgres.scram.encode64 {lean(b)}}} {{(postgres.scram.decode64 (postgres.scram.encode64 {lean(b)})).map hex}}\"\n" for b in datas)
+        + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
+        + "".join(f"#eval IO.println s!\"= {{(postgres.scram.decode64 \"{t}\").isSome}}\"\n" for t in ["", "QQ==", "QR==", "QQ=", "QQ", "Q", "QQ==QQ==", "Q Q=", "QUJD", "QUJ-", "===="])
+        + """open postgres in
+#eval IO.println s!"= {[Column.read (α := Nat) (Value.nat 12).written, Column.read (Value.nat 0).written, Column.read (Value.int (-1)).written, Column.read (Value.text "").written, Column.read none]}"
+open postgres in
+#eval IO.println s!"= {[Column.read (α := Int) (Value.int (-12)).written, Column.read (Value.nat 3).written, Column.read (Value.text "1.5").written]} {[Column.read (α := Bool) (Value.bool true).written, Column.read (Value.bool false).written, Column.read (Value.text "true").written]}"
+open postgres in
+#eval IO.println s!"= {(Column.read (α := Option Nat) none, Column.read (α := Option Nat) (Value.nat 1).written, Column.read (α := Option Nat) (Value.text "x").written, Column.read (α := String) none)}"
+open postgres in
+#eval IO.println s!"= {[Column.read (α := ByteArray) (some "\\\\x0".toUTF8), Column.read (some "\\\\xAB".toUTF8), Column.read (some "00".toUTF8), Column.read (some "\\\\x".toUTF8)].map (·.map (·.size))} {Column.read (α := String) (some ⟨#[0xff]⟩)}"
+#print axioms Tsunagi.postgres.take_message
+""", HEAD.replace("import TsunagiPostgres", "import TsunagiPostgres public meta import TsunagiPostgres"))
+    got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
+    want = [f"{hashlib.sha256(b).hexdigest()} {sha(b, b[::-1]).hex()} {base64.b64encode(b).decode()} (some {b.hex()})" for b in datas]
+    want += [hashlib.pbkdf2_hmac("sha256", p, s, n).hex() for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)]]
+    want += [str(b).lower() for b in [True, True, False, False, False, False, False, False, True, False, False]]
+    want += ["[(some 12), (some 0), none, none, none]", "[(some -12), (some 3), none] [(some true), (some false), none]", "((some none), ((some (some 1)), (none, none)))", "[none, none, none, (some 0)] none"]
+    check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
+    check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
+
+    # What must not build.
+    PART = """tsu part save (conn : postgres.ready, sql : text, values : postgres.Values) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
+  postgres.begin seconds=5
+    | lost => return lost
+  postgres.queryIn seconds=5
+    | refused =>
+      postgres.undo seconds=5
+        | lost => return lost
+      return not
+    | lost => return lost
+  postgres.commit seconds=5
+    | refused => return not
+    | unknown => return unknown
+  return saved
+"""
+    ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
+    for n, a, b, words in [
+        ("commit is forgotten", "  postgres.commit seconds=5\n    | refused => return not\n    | unknown => return unknown\n", "", "postgres.begun"),
+        ("nobody asks what `unknown` means", "    | unknown => return unknown\n", "", "unknown"),
+        ("commit after something was refused", "      postgres.undo seconds=5\n        | lost => return lost\n", "      postgres.commit seconds=5\n        | refused => return not\n        | unknown => return unknown\n", "postgres.spoilt"),
+        ("closed in a transaction", "  postgres.commit", "  postgres.close\n  postgres.commit", "postgres.begun"),
+        ("the connection itself is closed", "  postgres.commit", "  close it=conn\n  postgres.commit", "handle"),
+        ("query in a transaction", "queryIn", "query", "postgres.begun"),
+        ("the state is opened outside", "  postgres.begin", "  postgres.ready.open it=conn\n  postgres.begin", "postgres.ready"),
+        ("two transactions at once", "  postgres.queryIn", "  postgres.begin seconds=5\n    | lost => return lost\n  postgres.queryIn", "postgres.begun")]:
+        assert a in PART; ok, out = build.check(d, "wrong", PART.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
+
+    ok, out = build.build(d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Ask.lean").read(), HEAD); check("the program", ok, out)
+    if not ok: sys.exit(1)
+    ALL = [q("select"), "begin", q("in", "sx"), "commit", "begin", q("bad"), "begin", "rollback"]
+    WANT = "rows 1|NULL;ü| [SELECT 2]\nbegun\nrows  [INSERT 0 1]\nkept\nbegun\nrefused 23505 twice [t_pkey]\nundone\nbegun\nrolled back\n"
+    (out, code, _), s = once(d, *ALL, login=Server.scram); check("all of it", (out, code) == (WANT, 0) and s.knows and not s.t.is_alive(), out)
+    check("the password is not sent", PASSWORD.encode() not in s.got and b"database\0postgres\0" in s.hello)
+    (out, code, _), s = once(d, *ALL, login=Server.scram, slices=True); check("byte by byte", (out, code) == (WANT, 0), out)
+    seen = set()
+    for _ in range(5): _, s = once(d, login=Server.scram); seen.add(s.got.split(b"r=")[1][:24])
+    check("another number each time", len(seen) == 5, seen)
+    (out, code, _), s = once(d, q("select", "s$1'; drop", "0", "n5", "i-5", "bf", "x00ff"))
+    check("values", s.asked[0][1] == b"\0\0\0\0\0\6" + b"".join(struct.pack("!i", -1) if v is None else struct.pack("!I", len(v)) + v for v in [b"$1'; drop", None, b"5", b"-5", b"f", b"\\x00ff"]) + b"\0\0", s.asked)
+    (out, code, _), s = once(d, login=Server.scram, password="other"); check("a wrong password", code == 3 and "28P01" in out, out)
+    for p, n in [("", "no password"), ("ü", "a password that is not ASCII")]:
+        (out, code, _), s = once(d, login=Server.scram, password=p); check(n, code == 4 and "ASCII" in out, out)
+    out, code, _ = ask(d, 0, database="192.0.2.1:5432"); check("another computer is refused", code == 4 and "no TLS" in out, out)
+    out, code, _ = ask(d, 0, database="[2001:db8::1]:5432"); check("another computer is refused, IPv6", code == 4 and "no TLS" in out, out)
+    out, code, _ = ask(d, PORT); check("nobody is there", code == 4, out)
+
+    # Servers that do not know the password, or want to get it. None of them may be believed.
+    first = lambda b: lambda s: s.put(b)
+    LIES = {
+     "wants it in the clear": lambda s: (s.put(auth(3)), s.message()), "wants it as MD5": lambda s: (s.put(auth(5, b"salt")), s.message()), "wants GSS": first(auth(7)),
+     "only with TLS": first(auth(10, b"SCRAM-SHA-256-PLUS\0\0")), "says yes in the middle": lambda s: s.scram(second=lambda n: auth(0) + READY),
+     "leaves out its proof": lambda s: s.scram(last=auth(0) + READY), "a proof of nothing": lambda s: s.scram(last=auth(12, b"v=") + auth(0) + READY),
+     "a wrong proof": lambda s: s.scram(last=auth(12, b"v=" + base64.b64encode(b"\0" * 32)) + auth(0) + READY), "an error as proof": lambda s: s.scram(last=auth(12, b"e=other-error") + auth(0) + READY),
+     "a number that is not ours": lambda s: s.scram(second=lambda n: auth(11, b"r=" + b"x" * 40 + b",s=QUJD,i=4096")), "nothing added to our number": lambda s: s.scram(second=lambda n: auth(11, b"r=" + n + b",s=QUJD,i=4096")),
+     "no salt": lambda s: s.scram(second=lambda n: auth(11, b"r=" + n + b"x,s=???,i=4096")), "ready at once": first(READY), "nonsense": first(b"HTTP/1.1 400 Bad Request\r\n\r\n"),
+     "ready in a transaction": first(auth(0) + msg("Z", b"T")), "yes twice": first(auth(0) + auth(0) + READY), "talks without end": lambda s: [s.put(msg("N", b"x" * 60000)) for _ in range(10)],
+     **{f"{i} rounds": (lambda i: lambda s: s.scram(second=lambda n: auth(11, b"r=" + n + b"x,s=QUJD,i=%d" % i)))(i) for i in (0, 1, 4095, 100001, 10 ** 12)}}
+    for n, f in LIES.items():
+        (out, code, t), s = once(d, "begin", login=f); check("not believed: " + n, code == 4 and "begun" not in out and t < 3 and PASSWORD.encode() not in s.got, (out, code, t))
+        # With our proof and few rounds, it could look for the password. So it gets none unless its own message was in order.
+        if "proof" not in n: check("gets no proof: " + n, b"p=" not in s.got, s.got)
+    (out, code, t), s = once(d, login=lambda s: time.sleep(4), seconds=1); check("silent at the beginning", code == 4 and "in time" in out and t < 3, (out, t))
+    (out, code, _), s = once(d, login=first(problem("3D000", "no such database"))); check("refused at the beginning", code == 3 and "3D000" in out, out)
+
+    # Answers that make no sense: the connection must end, and nothing may look as if it were an answer.
+    BAD = {"an unknown kind": msg("?") + done("X"), "too short a length": b"C\0\0\0\3", "a very long one": b"D\x7f\xff\xff\xff", "a negative one": b"D\xff\xff\xff\xff",
+     "too few in a row": names("a", "b") + row(b"1") + done("X"), "a row without names": row(b"1") + done("X"), "a row that is cut": names("a") + msg("D", b"\0\1\0\0\0\5ab") + done("X"),
+     "a row with more behind": names("a") + msg("D", b"\0\1\0\0\0\1ab") + done("X"), "names that are cut": msg("T", b"\0\1a\0xx") + done("X"), "no end of the tag": msg("C", b"X") + msg("Z", b"I"),
+     "ready without an answer": msg("Z", b"I"), "an unknown state": done("X", "?"), "a long state": msg("C", b"X\0") + msg("Z", b"II"), "a transaction from nowhere": done("X", "T"), "an error and no error": done("X", "E"),
+     "COPY in": msg("G", b"\0\0\0"), "COPY out": msg("H", b"\0\0\0"), "a password": auth(3), "more than there may be": names("a") + row(b"x" * 9000000) * 2 + done("X")}
+    for n, b in BAD.items():
+        (out, code, t), s = once(d, q("select"), q("select"), answer=lambda *_: b); check("lost: " + n, code == 5 and out.startswith("lost") and len(s.asked) == 1 and t < 3, (out, code, t))
+    (out, code, _), s = once(d, "begin", q("in"), q("in"), answer=lambda sql, n: good(sql) if n < 2 else NONE + done("ROLLBACK", "I")); check("lost: the transaction is gone", code == 5 and "begun or ended" in out, out)
+    (out, code, _), s = once(d, "begin", "commit", q("select"), answer=lambda sql, n: NONE + done("ROLLBACK") if sql == "COMMIT" else good(sql)); check("COMMIT that was none", code == 0 and "refused" in out and "kept" not in out and "SELECT 2" in out, out)
+    (out, code, _), s = once(d, "begin", "commit", q("select"), answer=lambda sql, n: problem("23505", "late") + msg("Z", b"I") if sql == "COMMIT" else good(sql)); check("COMMIT is refused", code == 0 and "refused 23505" in out and "kept" not in out and "SELECT 2" in out, out)
+    (out, code, _), s = once(d, "begin", "commit", answer=lambda sql, n: NONE + done("COMMIT", "T") if sql == "COMMIT" else good(sql)); check("COMMIT, and it is still open", code == 5 and "unknown" in out and "kept" not in out, out)
+    extra = msg("N", b"Snotice\0\0") + msg("S", b"x\0y\0") + msg("A", b"1234a\0b\0")
+    def noisy(sql, n):
+        b, out = good(sql), extra
+        while b: k = 1 + struct.unpack("!I", b[1:5])[0]; out += b[:k] + extra; b = b[k:]
+        return out + extra[:7]  # its end comes with the next answer
+    whole = lambda sql, n: (extra[7:] if n > 1 else b"") + noisy(sql, n)
+    (out, code, _), s = once(d, *ALL, answer=whole); check("what comes unasked", (out, code) == (WANT, 0), out)
+    (out, code, _), s = once(d, *ALL, answer=whole, slices=True); check("the same byte by byte", (out, code) == (WANT, 0), out)
+    def dies(s):
+        s.put(auth(0) + READY); s.message(); s.put(problem("57P01", "shutting down")); raise Gone
+    (out, code, _), s = once(d, q("select"), login=dies); check("why it went away", code == 5 and "57P01" in out, out)
+    def endless(s):
+        s.put(auth(0) + READY); s.message()
+        for _ in range(400): s.put(msg("N", b"Sx\0\0")); time.sleep(.01)
+    (out, code, t), s = once(d, q("select"), login=endless, seconds=1); check("never pauses, never answers", code == 5 and "in time" in out and t < 3, (out, t))
+    # A flood never pauses at all: the wait is never over, so the time itself must be looked at.
+    def flood(s):
+        s.put(auth(0) + READY); s.message(); b = msg("N", b"Sx\0\0") * 50
+        end = time.time() + 6
+        while time.time() < end: s.put(b)
+    (out, code, t), s = once(d, q("select"), login=flood, seconds=1); check("a flood", code == 5 and t < 4, (out, t))
+
+    # Broken off after every single byte. What `commit` says must be true.
+    STEPS = ["begin", q("in"), "commit"]
+    (out, code, _), s = once(d, *STEPS); start, a, b, end = s.marks; assert code == 0, out
+    def one(k, cut):
+        (out, code, _), s = once(d, *STEPS, port=PORT + 1 + k, cut=cut)
+        if cut >= end: return "kept" in out and code == 0
+        if cut >= b: return "unknown" in out and "kept" not in out and code == 5
+        if cut >= start: return "lost" in out and "kept" not in out and "unknown" not in out and code == 5
+        return code == 4 and "begun" not in out
+    def lane(k): return [c for c in range(k, end + 1, 3) if not one(k, c)]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: wrong = sum(pool.map(lane, range(3)), [])
+    check(f"broken off at {end + 1} places", not wrong, wrong)
+    # One bit is changed in what the server says about the password. The rest of the server goes on as if nothing were wrong.
+    _, s = once(d, login=Server.scram)
+    spare = len(auth(0) + READY); last = s.marks[0] - spare
+    def lane(k):
+        bad = []
+        for c in range(k, last, 3):
+            (out, code, t), s = once(d, "begin", port=PORT + 1 + k, login=Server.scram, change=c, seconds=1)
+            # In the first message, the list of ways may be changed where it does not matter to us.
+            if code == 0 and c >= 43 or t > 4 or "hangs" in out: bad.append((c, out))
+        return bad
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: wrong = sum(pool.map(lane, range(3)), [])
+    check(f"changed at {last} places", last > 150 and not wrong, wrong)
+print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

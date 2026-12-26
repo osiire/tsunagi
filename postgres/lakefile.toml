@@ -1,0 +1,14 @@
+name = "tsunagi-postgres"
+version = "0.1.0"
+description = "PostgreSQL for Tsunagi: a transaction that was begun must be ended, and every way to fail is handled"
+keywords = ["linux", "postgresql", "database"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiPostgres"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiPostgres"
+globs = ["TsunagiPostgres.*"]
