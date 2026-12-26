@@ -1,4 +1,9 @@
-# Tsunagi
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="Tsunagi" width="360">
+  </picture>
+</h1>
 
 Programs for Linux, in Lean 4, whose dealings with the kernel are checked before they run. What a program opens, it must close. Every answer that Linux can give has to be handled. If something is forgotten, Lean says so at that line, and there is no program.
 

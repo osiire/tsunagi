@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="472" height="128" viewBox="0 0 472 128" role="img" aria-label="Tsunagi">
+  <title>Tsunagi</title>
+  <g fill="none" stroke-width="17" stroke-linejoin="round">
+    <path stroke="#F3F0E9" d="M86 21H33a14 14 0 0 0-14 14v28a14 14 0 0 0 14 14h53"/>
+    <path stroke="#E2492F" d="M42 51h53a14 14 0 0 1 14 14v28a14 14 0 0 1-14 14H42"/>
+  </g>
+  <g fill="none" stroke="#F3F0E9" stroke-width="10" transform="translate(152 39)">
+    <path transform="translate(0)" d="M9-17V31a14 14 0 0 0 14 14h7M-3 5H29"/>
+    <path transform="translate(42)" d="M34 5H12a10 10 0 0 0 0 20H24a10 10 0 0 1 0 20H1"/>
+    <path transform="translate(92)" d="M0 0V31a14 14 0 0 0 14 14H34M34 0V50"/>
+    <path transform="translate(145)" d="M0 0V50M0 5H20a14 14 0 0 1 14 14V50"/>
+    <path transform="translate(198)" d="M34 0V50M34 5H14a14 14 0 0 0-14 14V31a14 14 0 0 0 14 14H34"/>
+    <path transform="translate(251)" d="M34 0V54a14 14 0 0 1-14 14H3M34 5H14a14 14 0 0 0-14 14V31a14 14 0 0 0 14 14H34"/>
+    <path transform="translate(304)" d="M0 0V50M0-19V-8"/>
+  </g>
+</svg>

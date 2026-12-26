@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Tsunagi">
+  <title>Tsunagi</title>
+  <rect width="128" height="128" rx="28" fill="#1C2738"/>
+  <g transform="translate(64 64) scale(.76) translate(-64 -64)"><g fill="none" stroke-width="17" stroke-linejoin="round">
+    <path stroke="#F3F0E9" d="M86 21H33a14 14 0 0 0-14 14v28a14 14 0 0 0 14 14h53"/>
+    <path stroke="#E2492F" d="M42 51h53a14 14 0 0 1 14 14v28a14 14 0 0 1-14 14H42"/>
+  </g></g>
+</svg>
