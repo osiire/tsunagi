@@ -1,0 +1,205 @@
+module
+public import Tsunagi.Check.Infer
+/-! Builds the typed program. What comes out here is right by its type, whatever `Tsunagi/Check/Infer.lean` did. -/
+
+@[expose] public section
+namespace Tsunagi.Core
+
+variable {T : Types}
+abbrev Try := Except String
+
+def getIn : (Γ : Ctx) → (x : String) → (t : Ty) → Try (Sigma (Get Γ x t))
+  | [], x, _ => throw s!"there is no '{x}'"
+  | (y, s) :: Γ, x, t =>
+    if h : y = x then match s, t with
+      | .val v, .val w => if h' : v = w then return ⟨(y, .val v) :: Γ, by subst h h'; exact .val⟩ else throw s!"'{x}' has another type"
+      | .res r, .res r' => if le : r.le r' = true then return ⟨Γ, by subst h; exact .res le⟩ else throw s!"'{x}' has another type"
+      | _, _ => throw s!"'{x}' has another type"
+    else do let ⟨_, g⟩ ← getIn Γ x t; return ⟨_, .skip h g⟩
+
+def litIn : (v : Val) → Arg → Try v.Lit
+  | .nat, .nat n => return n
+  | .text, .text s => return s
+  | .bytes, .text s => return s.toUTF8
+  | .path, .text s => if h : safe s.toUTF8.data.toList = true then return ⟨s.toUTF8, h⟩ else throw "no file name"
+  | .ownFile, .text s => if h : isOwnFile s = true then return ⟨s, h⟩ else throw "no own file"
+  | _, _ => throw "a value of another type"
+
+def takeIn (args : List (String × Arg)) : (Γ needs : Ctx) → Try (Sigma (Take Γ needs))
+  | Γ, [] => return ⟨Γ, .done⟩
+  | Γ, (a, t) :: needs => match (args.lookup a).getD (.var a), t with
+    | .var x, t => do
+      let ⟨_, g⟩ ← getIn Γ x t
+      let ⟨_, more⟩ ← takeIn args _ needs
+      return ⟨_, .var x g more⟩
+    | l, .val v => do
+      let l ← litIn v l
+      let ⟨_, more⟩ ← takeIn args _ needs
+      return ⟨_, .lit l more⟩
+    | _, _ => throw s!"'{a}' cannot be a value"
+
+def fitsIn : (Γ needs : Ctx) → Try (Fits Γ needs)
+  | Γ, [] => if h : Γ.noRes = true then return .done h else throw "something is left open"
+  | Γ, (x, t) :: needs => do let ⟨_, g⟩ ← getIn Γ x t; return .more g (← fitsIn _ needs)
+
+def slotIn : (all : Ctx) → (x : String) → (t : Ty) → Try (Slot all t)
+  | [], x, _ => throw s!"there is no cell '{x}'"
+  | (y, s) :: all, x, t =>
+    if y = x then if h : s = t then return (by subst h; exact .here) else throw s!"the cell '{x}' has another type"
+    else return .skip (← slotIn all x t)
+def slotsIn (all : Ctx) : (Γ : Ctx) → Try (Slots all Γ)
+  | [] => return .done
+  | (x, t) :: Γ => do let s ← slotIn all x t; return .more s (← slotsIn s.rest Γ)
+
+/-- Computes a function on `Fin n` once for all. -/
+def tabulate {β : Fin n → Type} (f : (i : Fin n) → Try (β i)) : Try ((i : Fin n) → β i) := do
+  let rec go (k : Nat) (a : Array (Sigma β)) (size : a.size = k) (le : k ≤ n)
+      (right : ∀ i (h : i < a.size), ((a[i]'h).1 : Nat) = i) :
+      Try { a : Array (Sigma β) // a.size = n ∧ ∀ i (h : i < a.size), ((a[i]'h).1 : Nat) = i } :=
+    if h : k = n then return ⟨a, size.trans h, right⟩ else do
+      let b ← f ⟨k, by omega⟩
+      go (k + 1) (a.push ⟨⟨k, by omega⟩, b⟩) (by simp [size]) (by omega) (by
+        intro i h
+        rw [Array.getElem_push]
+        split
+        · exact right i _
+        · simp at h ⊢; omega)
+  termination_by n - k
+  let ⟨a, size, right⟩ ← go 0 (Array.mkEmpty n) rfl (Nat.zero_le _) (by simp)
+  return fun i =>
+    have h : (i : Nat) < a.size := by omega
+    have e : (a[(i : Nat)]).1 = i := Fin.ext (right i h)
+    e ▸ (a[(i : Nat)]).2
+
+/-- Everything that has a name in a program. -/
+structure Named (T : Types) where
+  fns : List (String × Fn T)
+  cells : Ctx
+  index : Std.HashMap String Nat
+  states : List String
+  pools : List String
+
+def seats : (ps : List Pool) → List (Sigma (Seat ps))
+  | [] => []
+  | p :: ps => ⟨p, .here⟩ :: (seats ps).map fun ⟨q, s⟩ => ⟨q, .skip s⟩
+
+def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home name : String) :
+    Try (List (Sigma (Op W home))) := do
+  let mut found := (acts.filter (·.1 == name)).map fun (_, ⟨s, a⟩) => (⟨s, .act a⟩ : Sigma (Op W home))
+  if let some f := named.fns.lookup name then
+    found := ⟨_, .fn f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
+  if let some i := named.index[name]? then
+    if h : i < W.sigs.size then found := ⟨_, .call ⟨i, h⟩⟩ :: found
+  for h : i in List.range W.states.length do
+    have h : i < W.states.length := by simpa using h
+    if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
+      let state := named.states.getD i ""
+      if name == state ++ ".make" then found := ⟨_, .make ⟨i, h⟩ mine⟩ :: found
+      if name == state ++ ".open" then found := ⟨_, .open_ ⟨i, h⟩ mine⟩ :: found
+  if name.endsWith ".put" || name.endsWith ".take" then
+    for (⟨p, seat⟩, pool) in (seats W.pools).zip named.pools do
+      if mine : p.home = home then
+        if name == pool ++ ".put" then found := ⟨_, .put seat mine⟩ :: found
+        if name == pool ++ ".take" then found := ⟨_, .take seat mine⟩ :: found
+  return found
+
+def firstOf {α β} (f : α → Try β) : List α → Try β
+  | [] => throw "no operation fits"
+  | [a] => f a
+  | a :: rest => match f a with | .ok b => return b | .error _ => firstOf f rest
+
+def edgeIn (index : Std.HashMap String Nat) (ctxs : Array Ctx) (outs : List (String × Ctx)) (Γ : Ctx)
+    (target : String) : Try (Edge ctxs outs Γ) := do
+  if target.startsWith "exit." then
+    let e := outs.findIdx (·.1 == (target.drop 5).toString)
+    if h : e < outs.length then return ⟨.exit ⟨e, h⟩, ← fitsIn _ _⟩
+    throw s!"there is no exit '{target}'"
+  let some i := index[target]? | throw s!"there is no node '{target}'"
+  if h : i < ctxs.size then return ⟨.node ⟨i, h⟩, ← fitsIn _ _⟩
+  throw s!"there is no node '{target}'"
+
+def blockIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home : String) (index : Std.HashMap String Nat)
+    (ctxs : Array Ctx) (outs : List (String × Ctx)) (Γ : Ctx) (n : RawNode) : Try (Block W home ctxs outs Γ) := do
+  let name (x : String) := match n.args.lookup x with | some (.var y) => y | _ => x
+  firstOf (fun ⟨sig, op⟩ => do
+    unless sig.knows n.args do throw "it has other names"
+    let ⟨rest, take⟩ ← takeIn n.args Γ sig.needs
+    let next ← tabulate fun i => do
+      let some t := n.next.lookup (sig.outs.get i).1 | throw s!"missing outcome '{(sig.outs.get i).1}'"
+      edgeIn index ctxs outs _ t
+    if closed : (sig.outs.isEmpty || op.forks) = true → rest.noRes = true then
+      if whole : op.wholeTask = true → outs.isEmpty = true then
+        return { op, take, name, next, closed, whole }
+    throw "something is left open") (← opsIn named W cells home n.op)
+
+def bodyIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (b : RawBody) (found : Inferred)
+    (home : String) (s : Sig) : Try (Body W home s) := do
+  let ctxs := (b.nodes.map fun n => found.ctxs.getD n.name []).toArray
+  let index := Std.HashMap.ofList (b.nodes.map (·.name)).zipIdx
+  let nodes := b.nodes.toArray
+  let block ← tabulate (β := fun i => Block W home ctxs s.outs ctxs[i]) fun i => do
+    let n := nodes[i.val]?.getD default
+    (blockIn named W cells home index ctxs s.outs ctxs[i] n).mapError fun e => s!"{b.name}, {n.name}: {e}"
+  return { ctxs, block, entry := ← edgeIn index ctxs s.outs s.needs b.entry }
+
+def RawBody.sig (b : RawBody) : Sig := ⟨b.needs, b.outs⟩
+
+/-- The library that a name belongs to. -/
+def homeOf (name : String) : String := ".".intercalate (name.splitOn ".").dropLast
+
+def RawState.state (s : RawState) : Option State :=
+  if h : s.base.isOwn = false then some ⟨homeOf s.name, s.base, s.field, h⟩ else none
+def RawPool.pool (l : RawPool) : Pool := ⟨homeOf l.name, l.res, l.most⟩
+/-- How a state is made and opened, and what one does with a pool, as operations with their library. -/
+def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
+  (p.names.states.zipIdx.flatMap fun (s, i) => match s.state with
+    | some t => [(s.name ++ ".make", t.home, t.making i), (s.name ++ ".open", t.home, t.opening i)]
+    | none => [])
+  ++ p.names.pools.flatMap fun l =>
+    let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
+
+/-- What each name stands for. -/
+def RawProg.sigs (p : RawProg) (fns : List (String × Sig)) : Sigs :=
+  acts.map (fun (n, a) => (n, a.1)) ++ fns ++ p.bodies.map (fun b => (b.name, b.sig))
+    ++ p.stateOps.map fun (n, _, s) => (n, s)
+
+/-- Where a state is made or opened, or a pool is used, outside of its library. -/
+def RawProg.strangers (p : RawProg) : List String :=
+  let ops := p.stateOps
+  p.bodies.flatMap fun b => b.nodes.filterMap fun n => match ops.lookup n.op with
+    | some (home, _) => if home == homeOf b.name then none else
+      some s!"{if b.name == "main" then "" else s!"part {b.name}: "}{n.name}: only the library '{home}' can use '{n.op}'. Use one of its parts"
+    | none => none
+
+/-- What is wrong with a program, if one knows the types of its functions. -/
+def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
+  let sigs := p.sigs fns
+  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1)
+  let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
+  let found := p.bodies.map fun b => (b.name, b.infer sigs (showTy p.names))
+  ((p.bodies.filter (!isLongName ·.name)).map (s!"'{·.name}' is not a name")
+    ++ twice.map (s!"two things have the name '{·}'")
+    ++ (match p.bodies.find? (·.name == "main") with
+      | some m => if m.sig == mainSig false || m.sig == mainSig true then [] else ["the main graph can only need `outside : outside`, and has no exits"]
+      | none => ["there is no main graph"])
+    ++ p.strangers ++ found.flatMap (·.2.problems), found)
+
+def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Except (List String) (Prog T) := do
+  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig))
+  unless problems.isEmpty do throw problems
+  let bodies := p.bodies.toArray
+  let states ← p.names.states.mapM fun s => match s.state with
+    | some t => pure t
+    | none => throw [s!"state {s.name} is made of another state"]
+  let W : World T := { states, pools := p.names.pools.map (·.pool), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
+  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, p.names.states.map (·.name), p.names.pools.map (·.name)⟩
+  let body ← (tabulate fun i =>
+    let b := bodies[i.val]?.getD default
+    bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])
+  let main := p.bodies.findIdx (·.name == "main")
+  if h : main < W.sigs.size then
+    for far in [false, true] do
+      if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then return ⟨W, body, ⟨main, h⟩, far, plain⟩
+  throw ["there is no main graph"]
+
+end Tsunagi.Core

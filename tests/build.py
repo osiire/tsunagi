@@ -1,0 +1,19 @@
+"""Builds small programs for the tests. Each gets a project of its own, which takes Tsunagi and `http` from this folder, and also
+the libraries in `programs`."""
+import os, shutil, subprocess
+ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/..")
+HEAD = "module\npublic import Tsunagi public import TsunagiHttp\npublic section\nopen Tsunagi\n"
+ENV = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
+def build(d, name, text, head=HEAD):
+    """Makes d/NAME. Gives whether it worked, and what Lean said."""
+    p = f"{d}/{name}.project"; os.makedirs(p, exist_ok=True)
+    open(p + "/Main.lean", "w").write(head + text); shutil.copy(ROOT + "/lean-toolchain", p)
+    open(p + "/lakefile.toml", "w").write(f'name = "t"\n[[require]]\nname = "programs"\npath = "{ROOT}/programs"\n[[lean_exe]]\nname = "main"\nroot = "Main"\n')
+    r = subprocess.run(["nice", "-n", "19", "lake", "build", "main"], cwd=p, env=ENV, capture_output=True, text=True)
+    if r.returncode == 0: shutil.copy(p + "/.lake/build/bin/main", f"{d}/{name}")
+    return r.returncode == 0, r.stdout + r.stderr
+def check(d, name, text, head=HEAD):
+    """Only what Lean says."""
+    open(f"{d}/{name}.lean", "w").write(head + text)
+    r = subprocess.run(["nice", "-n", "19", "lake", "env", "lean", f"{d}/{name}.lean"], cwd=ROOT + "/programs", env=ENV, capture_output=True, text=True)
+    return r.returncode == 0, r.stdout + r.stderr

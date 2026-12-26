@@ -1,0 +1,143 @@
+# Writing a Tsunagi program
+
+A program is a Lean file. What it does with Linux is written with the words below, each after `tsu`. All else is plain Lean. Lean checks both, and shows what is wrong where it stands. A whole web server:
+
+```lean
+module
+public import Tsunagi
+public import TsunagiHttp
+public section
+open Tsunagi
+
+/-- How many have asked. All tasks share it. -/
+tsu cell count : nat := 0
+
+/-- Counts one more. -/
+tsu function greet -> ok (body : text) writes count :=
+  ok s!"hello, number {count + 1}\n" (count + 1)
+
+theorem greet_counts (n : Nat) : (greet.run n).2.1.1 = n + 1 := by simp [greet.run]
+
+tsu main
+  net.listenOn port=18209
+    | failed => print text="the port is in use\n"; exit status=1
+  serve most=100
+    | err => close it=socket; exit status=1
+  http.readHead seconds=5
+    | tooLong => http.refuse status=431 body="too long\n"; finish
+    | late => http.answer status=408 body="too slow\n"; finish
+    | gone => close it=conn; finish
+  greet
+  http.answer status=200
+  finish
+```
+
+Take the package in `lakefile.toml`, with an executable whose root is this file. A web server takes `tsunagi-http` instead, which brings this one along: see `http/README.md`. It needs Linux 7.0 or later, `cc` and the headers of libc (`libc6-dev`). The version of Lean is in `lean-toolchain`. `programs/` is a project of this kind.
+
+```toml
+[[require]]
+name = "tsunagi"
+git = "https://github.com/osiire/tsunagi"
+rev = "v0.3.0"
+
+[[lean_exe]]
+name = "hello"
+root = "Hello"
+```
+
+- The file begins with `module`. Without it all of Lean would be in the executable, so `tsu main` refuses it.
+- `tsu help` shows the types of all operations, functions and parts, `tsu help send` that of one. The statement `?` shows what there is at this place.
+
+## Types
+
+Operations, functions and parts all have the same kind of type: what they need, and what they give at each outcome.
+
+    receive (conn : connection, most : nat) -> got (conn : connection, data : bytes) | eof (conn : connection) | again .. | err ..
+
+At a line there are things with names. `receive` takes the thing named `conn`. `receive conn=back data=piece most=100` takes `back`, gives it back as `back`, and calls the data `piece`. A value may be written directly: `after seconds=2`, `openFile path="index.html"`. Whatever an operation does not name stays as it is. What a call does not name is taken by the name in its type.
+
+- **Values** (`nat text bytes path ownFile place outside time address reason texts entries trust identity`, and own Lean types) may be used often, or dropped.
+- **Resources** (`socket bound listener connecting connection receiving unsent securing secure unsentSecure greeting served unsentServed file data input output unsentOutput signals child udp terminal screen notices handle`) are open. Each must be handed on until `close it=NAME`. Two cannot be closed: a `child` ends with `childEnded`, and a `screen` becomes a `terminal` again with `rawOff`. These are what Linux knows. Each `err` says `why`, a `reason`; `reasonText` makes a text of it. A connection that failed is only a `handle` after that: it can be closed, and nothing else, since Linux tells an error once, and after that it looks like a normal end. If Linux does not take all that `send` offers, the connection is `unsent`, and the rest is in it. Wait until it is writable, and go on with `sendRest`. Nothing else can be sent before that; it can only be closed. `net.sendAll` does all this. After `endSending` a connection is `receiving`: it can only `receive`. A library can make **states** of them, such as `http.owing`, a connection with a request that has no answer yet. Only the parts of that library can open such a state. All others can only hand it on, and cannot close it, so they have to use a part that takes it. Where two ways meet, the same resources must be open on both.
+
+A `secure` connection is one whose other side has shown a certificate for the name that you asked for, from somebody in your `trust`. Only `handshake` gives one, and there is no way to leave the check out. Nothing goes over it in the clear. Its end is `eof` if the other side has said that this was all, and `cut` if not: then somebody may have cut it off, and what came may not be all. OpenSSL does the secrets and the check of the certificate, and is believed; it touches nothing that is open. It is that of the computer (`libssl.so.4` or `libssl.so.3`), so a flaw in it is mended by an update of the system and a new start of the program; `tls.library` says which it is. For a computer without one, `public import Tsunagi.TlsInside` uses the one that Lean puts into every program, and then every flaw needs a new program. Whether a certificate was taken back is not asked.
+
+A server is on the other end: it shows a certificate, its `identity`, and anybody can call. So what it gets is not `secure` but `served`: nobody else can read or change it, but we do not know who it is.
+
+In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : ByteArray // Tsunagi.Core.safe b.data.toList }`, `ownFile` a `String` with a proof, `place` is `Place` (`bytes`, `text`, `child name`; `Place.of outside bytes` makes one), `outside` is `Outside`, `time` a structure with `ms : Nat`, `address` is `Address` (`ip`, `port`, `text`; `Address.read "[::1]:80"` makes one; an `ip` is `.four n` or `.six high low zone`), `texts` `List String`, `entries` `List Tsunagi.Linux.Entry` (`name : ByteArray` and `kind`, which is `.file .directory .link .other`), and `reason` is `Tsunagi.Linux.Reason` (`.reset .refused .silent .unreachable .inUse .denied .scarce .timeout .impossible`, `.other n`). A `time` counts from the start of the computer and never jumps; `after seconds=0` is now.
+
+## A part, and `main`
+
+    /-- Sends all of `data`; fails if the other side takes nothing for `seconds`. -/
+    tsu part sendAll (conn : connection, data : bytes, seconds : nat) -> done (conn : connection) | failed (conn : handle)
+      send
+        | done => return done
+        | err => return failed
+        | part =>
+          repeat
+            after
+            waitWrite
+              | timeout | err => return failed
+            sendRest
+              | done => return done
+              | err => return failed
+              | part => continue
+
+- One operation to a line, or some with `;` between them. The lines below with `|` say what happens at its outcomes, on the same line or in a deeper block. The one outcome without a `|` goes on with the next line. A block that does not leave goes on there too.
+- `return done` leaves the part, and hands over the things that `done` names in its type. `repeat` begins again at its end; `break` and `continue` work as usual.
+- `tsu main` has no type, but it can ask for the right to touch files anywhere: `tsu main (outside : outside)`. A task ends with `finish`, the program with `exit status=1`. `serve` begins a task for every connection, in their order; a task runs until it waits.
+- Tasks wake each other with `tell key=0`: it wakes all that wait in `waitReadOrTold key=0`, which ends with `ready`, `told` or `timeout`. A task that does not wait at that moment does not hear it. So put what there is to say into a cell first, then `tell`; and look at the cell first, then wait. Between the two no other task runs. Do not lend a connection to other tasks so that they can send on it: let each task send to its own client. `programs/Chat.lean` is an example.
+- `split` begins a second task at its outcome `new`, and the first goes on at `here`. Nothing may be open there. To give something open to another task, put it into a pool and `tell`. `sleepUntil` and `waitTold` only wait.
+- A wait ends with `ready` if there is something, even when its time is over. So a stream that never pauses never leads to `timeout`. If the whole must end in time, ask `isOver` too.
+- Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
+- `--` begins a comment. `/-- .. -/` before a part or a function says what it does.
+
+## What Linux can do here
+
+`tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:
+
+- `path`: below the directory where the program runs, and no part of it begins with a dot. So whatever a client asks for, it gets nothing else. Links that lead out are not followed. `pathOf` makes one of a text, and `openFile path="index.html"` is one.
+- `ownFile`: a file of the program itself, `.data`. Nobody else can read it.
+- `place`: any file anywhere, as in other languages. `placeOf text="/etc/hosts"` makes one, but only for who has `outside`, and only `main` can get that. Hand it, or a `place`, to the parts that need it. A program whose `main` does not say `(outside : outside)` touches no file outside, starts no program, and asks no other server of this computer; what it does over the network is another matter. Links are followed. Who has the `place` of a directory can also reach what is in it: `placeIn path=directory name="x"`, in Lean `directory.child name`.
+
+An `address` is of either kind, `address text="1.2.3.4:80"` or `"[2001:db8::1]:80"`, and `addressText` shows it. `net.listenOn port=80` is for this computer only, over IPv4. `net.listenForAll port=80` is for everybody, over both kinds. For all else there is `net.listenAt`: `[::1]:80` is this computer over IPv6. Whoever comes over IPv4 has an IPv4 address in `peerAddress`, however you listen.
+
+The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToDisk`, `openData` and `connectLocal` take an `ownFile` (`name=`) or a `place` (`path=`). `start` needs a `place`, since another program can do all that you can; `findProgram name="sort"` looks for one in `PATH`, but not in directories there that do not begin with `/`, and it needs `outside` too. If two forms of an operation fit what is there, such as `write` with a `text` and a `data`, say which: `write data=data`. When a file at a `place` is replaced, who may read it stays as it was, and a link is refused. As root the new file belongs to root.
+
+| For | Operations | Example |
+|---|---|---|
+| TCP | `bindTo` or `socket reuse bind bindAll`, then `listen accept serve connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress`. Better take `net` | `Site.lean`, `Proxy.lean` |
+| TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation` | `Fetch.lean` |
+| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo.lean` |
+| names of computers | `dns.server dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names.lean`, `Fetch.lean` |
+| the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status.lean` |
+| UDP | `udpAt` or `openUdp bindUdp bindUdpAll`, then `sendTo receiveFrom` | `Names.lean` |
+| files as a whole | `openFile fileSize readFile loadFile saveFile saveToDisk` | `Files.lean`, `Memo.lean` |
+| files anywhere | `placeOf placeIn placeText` | `Mirror.lean`, `Sizes.lean` |
+| a file at any place | `openData lock dataSize readAt writeAt resize setMode dataToDisk` | `Store.lean` |
+| directories | `listDirectory fileInfo makeDirectory removeFile removeDirectory moveFile moveOver diskSpace`, `watchDirectory nextNotices` | `Sizes.lean`, `Watch.lean` |
+| other programs | `findProgram start childEnded stopChild killChild`. What we send to `toChild` it reads, and what it writes comes from `fromChild` | `Limited.lean`, `Watch.lean` |
+| whoever started us | `arguments environment openInput write print exit` | `Limited.lean`, `Sizes.lean` |
+| Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store.lean` |
+| the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter.lean` |
+| to be careful | `confine harden limitMemory limitOpen limitProcesses limitFileSize limitProcessor nameProcess` | `Status.lean` |
+| the rest | `random clock after afterMilliseconds isOver sleepUntil systemInfo usage` | `Names.lean`, `Meter.lean` |
+
+`waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
+
+## Functions, cells, libraries
+
+    def twice (n : Nat) : Nat := 2 * n
+    tsu cell count : nat := 0
+    tsu function next -> ok (n : nat) writes count :=
+      ok (twice count) (count + 1)
+
+- `tsu state owing of connection` makes a state of something open, and `tsu state sending of connection with left : nat` one with a value that belongs to it. `owing.make it=conn` puts a connection into the state, and `sending.make it=conn left=size` takes the value too. `sending.open it=conn` gives both back. Only the parts of the same namespace can use these two.
+- `tsu pool idle of connection most 50` is a place for open things that no task holds, such as connections for the next who needs one. `idle.put it=conn key=0` puts one in, or gives it back at `full`. `idle.take it=conn key=0` takes the last one with this key out, or goes to `none`. The key is a number of your choice, for example one for each address. Only the parts of the same namespace can use a pool. What lies in it may be old: a connection there can be broken already. `programs/Lines.lean` is an example.
+- A `cell` is a value that all tasks share. Only functions that name it can see it.
+- A `function` is a Lean function as an operation. Each outcome is a function in it, which takes what it gives and then the new values of the cells in `writes`. After `->` come the outcomes, then `reads a, b`, `writes c` and `steps 1000`, if wanted: it limits how long the function may run. A cell in `writes` can be read as well, so name it only there. With `steps` it is a `Work`: use `do`, `Work.spend` and `return`, and it has one more outcome, `tooLong`.
+- A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
+- What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
+- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Put what serves a client into a namespace, and your program can do the same, see `Memo.lean`. This package has `net` (TCP with the waiting done), `dns`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`. `programs/Counts.lean` (counters in a file) and `programs/Lines.lean` (connections that are used again) are examples of small ones.
+- **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
+- `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
+- A part or a function stands before those that use it. A name that is a word of Lean needs marks: `http.«end»`.

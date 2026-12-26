@@ -1,0 +1,528 @@
+// One function for each system call: no decisions here, only the kernel's structures. Each returns
+// Except.ok with the result, or Except.error with the error number.
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <lean/lean.h>
+#include <linux/landlock.h>
+#include <linux/openat2.h>
+#include <linux/sched.h>
+#include <signal.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <netinet/in.h>
+#include <sys/epoll.h>
+#include <sys/file.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+static lean_obj_res wrap(unsigned tag, lean_obj_arg value) {
+  lean_object *r = lean_alloc_ctor(tag, 1, 0);
+  lean_ctor_set(r, 0, value);
+  return r;
+}
+static lean_obj_res failed(void) { return wrap(0, lean_box_uint32(errno)); }
+static lean_obj_res number(int64_t n) { return n < 0 ? failed() : wrap(1, lean_box_uint32(n)); }
+
+// One for IPv6 hears both kinds at `::`, also where the settings of the computer say otherwise.
+static lean_obj_res ip_socket(int type, uint8_t six) {
+  int fd = socket(six ? AF_INET6 : AF_INET, type | SOCK_CLOEXEC, 0), off = 0;
+  if (fd >= 0 && six && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) < 0) {
+    int e = errno;
+    close(fd);
+    errno = e;
+    return failed();
+  }
+  return number(fd);
+}
+lean_obj_res tsunagi_linux_socket(uint8_t nonblocking, uint8_t six) { return ip_socket(SOCK_STREAM | (nonblocking ? SOCK_NONBLOCK : 0), six); }
+
+typedef struct {
+  union {
+    struct sockaddr any;
+    struct sockaddr_in four;
+    struct sockaddr_in6 six;
+  };
+  socklen_t size;
+} address;
+// An IPv4 address is in the lower half.
+static address to(uint8_t six, uint64_t high, uint64_t low, uint32_t zone, uint16_t port) {
+  address a = {0};
+  if (six) {
+    uint64_t halves[2] = {htobe64(high), htobe64(low)};
+    a.six = (struct sockaddr_in6){.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_scope_id = zone};
+    memcpy(&a.six.sin6_addr, halves, 16);
+    a.size = sizeof a.six;
+  } else {
+    a.four = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(low)};
+    a.size = sizeof a.four;
+  }
+  return a;
+}
+lean_obj_res tsunagi_linux_set_option(uint32_t fd, uint32_t level, uint32_t option, uint32_t value) {
+  return number(setsockopt(fd, level, option, &value, sizeof value));
+}
+lean_obj_res tsunagi_linux_bind(uint32_t fd, uint8_t six, uint64_t high, uint64_t low, uint32_t zone, uint16_t port) {
+  address a = to(six, high, low, zone, port);
+  return number(bind(fd, &a.any, a.size));
+}
+lean_obj_res tsunagi_linux_connect(uint32_t fd, uint8_t six, uint64_t high, uint64_t low, uint32_t zone, uint16_t port) {
+  address a = to(six, high, low, zone, port);
+  return number(connect(fd, &a.any, a.size));
+}
+lean_obj_res tsunagi_linux_peer(uint32_t fd) {
+  struct sockaddr_in a;
+  socklen_t n = sizeof a;
+  return number(getpeername(fd, (struct sockaddr *)&a, &n));
+}
+lean_obj_res tsunagi_linux_problem(uint32_t fd) {
+  int e = 0;
+  socklen_t n = sizeof e;
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &n) < 0) return failed();
+  return number(e);
+}
+lean_obj_res tsunagi_linux_end_sending(uint32_t fd) { return number(shutdown(fd, SHUT_WR)); }
+lean_obj_res tsunagi_linux_listen(uint32_t fd, uint32_t backlog) { return number(listen(fd, backlog)); }
+lean_obj_res tsunagi_linux_set_nonblocking(uint32_t fd) { return number(fcntl(fd, F_SETFL, O_NONBLOCK)); }
+lean_obj_res tsunagi_linux_accept(uint32_t fd) {
+  return number(accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC));
+}
+lean_obj_res tsunagi_linux_close(uint32_t fd) { return number(close(fd)); }
+
+static lean_obj_res bytes(ssize_t n, lean_obj_arg buffer) {
+  if (n < 0) {
+    lean_object *r = failed();
+    lean_dec_ref(buffer);
+    return r;
+  }
+  lean_sarray_set_size(buffer, n);
+  return wrap(1, buffer);
+}
+lean_obj_res tsunagi_linux_recv(uint32_t fd, uint32_t most) {
+  lean_object *b = lean_alloc_sarray(1, 0, most);
+  return bytes(recv(fd, lean_sarray_cptr(b), most, 0), b);
+}
+lean_obj_res tsunagi_linux_read(uint32_t fd, uint32_t most) {
+  lean_object *b = lean_alloc_sarray(1, 0, most);
+  return bytes(read(fd, lean_sarray_cptr(b), most), b);
+}
+// Sends what comes after the first `sent` bytes.
+lean_obj_res tsunagi_linux_send(uint32_t fd, b_lean_obj_arg b, uint64_t sent) {
+  size_t size = lean_sarray_size(b);
+  size_t from = sent < size ? sent : size;
+  return number(send(fd, lean_sarray_cptr(b) + from, size - from, MSG_NOSIGNAL));
+}
+// The name must end with a zero byte.
+lean_obj_res tsunagi_linux_open(b_lean_obj_arg name, uint8_t anywhere) {
+  struct open_how how = {.flags = O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC,
+                         .resolve = RESOLVE_NO_MAGICLINKS | (anywhere ? 0 : RESOLVE_BENEATH)};
+  return number(syscall(SYS_openat2, AT_FDCWD, lean_sarray_cptr(name), &how, sizeof how));
+}
+// Without O_NONBLOCK a pipe with this name would stop the program until somebody reads it.
+lean_obj_res tsunagi_linux_create(b_lean_obj_arg name) {
+  struct open_how how = {.flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                         .mode = 0600,
+                         .resolve = RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH};
+  return number(syscall(SYS_openat2, AT_FDCWD, lean_sarray_cptr(name), &how, sizeof how));
+}
+// Writes what comes after the first `written` bytes, at most 1 GB.
+lean_obj_res tsunagi_linux_write(uint32_t fd, b_lean_obj_arg b, uint64_t written) {
+  size_t size = lean_sarray_size(b);
+  size_t left = written < size ? size - written : 0;
+  return number(write(fd, lean_sarray_cptr(b) + (size - left), left < 1u << 30 ? left : 1u << 30));
+}
+lean_obj_res tsunagi_linux_rename(b_lean_obj_arg old, b_lean_obj_arg new) {
+  return number(rename((char *)lean_sarray_cptr(old), (char *)lean_sarray_cptr(new)));
+}
+// The type bits of the mode, and the size.
+lean_obj_res tsunagi_linux_stat(uint32_t fd) {
+  struct stat s;
+  if (fstat(fd, &s) < 0) return failed();
+  lean_object *pair = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(pair, 0, lean_box_uint32(s.st_mode & S_IFMT));
+  lean_ctor_set(pair, 1, lean_uint64_to_nat(s.st_size));
+  return wrap(1, pair);
+}
+
+lean_obj_res tsunagi_linux_epoll_create(void) { return number(epoll_create1(EPOLL_CLOEXEC)); }
+lean_obj_res tsunagi_linux_epoll_ctl(uint32_t epoll, uint32_t what, uint32_t fd, uint32_t events, uint64_t id) {
+  struct epoll_event e = {.events = events, .data.u64 = id};
+  return number(epoll_ctl(epoll, what, fd, &e));
+}
+// The numbers of the tasks that something has happened to.
+lean_obj_res tsunagi_linux_epoll_wait(uint32_t epoll, uint32_t milliseconds) {
+  struct epoll_event e[64];
+  int n = epoll_wait(epoll, e, 64, milliseconds);
+  if (n < 0) return failed();
+  lean_object *ids = lean_alloc_array(n, n);
+  for (int i = 0; i < n; i++) lean_array_set_core(ids, i, lean_uint64_to_nat(e[i].data.u64));
+  return wrap(1, ids);
+}
+lean_obj_res tsunagi_linux_sync(uint32_t fd) { return number(fsync(fd)); }
+lean_obj_res tsunagi_linux_clock(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return wrap(1, lean_uint64_to_nat(t.tv_sec));
+}
+lean_obj_res tsunagi_linux_print(b_lean_obj_arg b) { return number(write(2, lean_sarray_cptr(b), lean_sarray_size(b))); }
+
+lean_obj_res tsunagi_linux_write_pipe(uint32_t fd, b_lean_obj_arg b, uint64_t sent) { return tsunagi_linux_write(fd, b, sent); }
+lean_obj_res tsunagi_linux_random(uint32_t size) {
+  lean_object *b = lean_alloc_sarray(1, 0, size);
+  return bytes(getrandom(lean_sarray_cptr(b), size, 0), b);
+}
+// A new view of what is open as 0, so that O_NONBLOCK does not change it for others.
+lean_obj_res tsunagi_linux_open_input(void) { return number(open("/proc/self/fd/0", O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC)); }
+
+static lean_obj_res opened(b_lean_obj_arg name, uint64_t flags, uint64_t mode, uint8_t anywhere) {
+  struct open_how how = {.flags = flags | O_CLOEXEC, .mode = mode,
+                         .resolve = RESOLVE_NO_MAGICLINKS | (anywhere ? 0 : RESOLVE_BENEATH)};
+  return number(syscall(SYS_openat2, AT_FDCWD, lean_sarray_cptr(name), &how, sizeof how));
+}
+lean_obj_res tsunagi_linux_open_dir(b_lean_obj_arg name, uint8_t anywhere) {
+  return opened(name, O_RDONLY | O_DIRECTORY, 0, anywhere);
+}
+lean_obj_res tsunagi_linux_open_data(b_lean_obj_arg name, uint8_t anywhere) {
+  return opened(name, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY, anywhere ? 0666 : 0600, anywhere);
+}
+lean_obj_res tsunagi_linux_set_mode(uint32_t fd, uint32_t mode) { return number(fchmod(fd, mode & 07777)); }
+lean_obj_res tsunagi_linux_list(uint32_t dir) {
+  lean_object *b = lean_alloc_sarray(1, 0, 32768);
+  return bytes(syscall(SYS_getdents64, dir, lean_sarray_cptr(b), 32768), b);
+}
+static const char *text(b_lean_obj_arg b) { return (const char *)lean_sarray_cptr(b); }
+lean_obj_res tsunagi_linux_create_in(uint32_t dir, b_lean_obj_arg name, uint32_t mode) {
+  return number(openat(dir, text(name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode & 0777));
+}
+lean_obj_res tsunagi_linux_make_dir(uint32_t dir, b_lean_obj_arg name) { return number(mkdirat(dir, text(name), 0700)); }
+lean_obj_res tsunagi_linux_remove(uint32_t dir, b_lean_obj_arg name, uint8_t directory) {
+  return number(unlinkat(dir, text(name), directory ? AT_REMOVEDIR : 0));
+}
+static lean_obj_res pair(lean_obj_arg a, lean_obj_arg b) {
+  lean_object *p = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(p, 0, a);
+  lean_ctor_set(p, 1, b);
+  return p;
+}
+// Type, permissions, size, and when it was changed.
+lean_obj_res tsunagi_linux_info(uint32_t dir, b_lean_obj_arg name) {
+  struct stat s;
+  if (fstatat(dir, text(name), &s, AT_SYMLINK_NOFOLLOW) < 0) return failed();
+  return wrap(1, pair(lean_box_uint32(s.st_mode & S_IFMT), pair(lean_box_uint32(s.st_mode & 07777),
+    pair(lean_uint64_to_nat(s.st_size), lean_uint64_to_nat(s.st_mtim.tv_sec < 0 ? 0 : s.st_mtim.tv_sec)))));
+}
+lean_obj_res tsunagi_linux_runnable(b_lean_obj_arg name) {
+  struct stat s;
+  if (faccessat(AT_FDCWD, text(name), X_OK, AT_EACCESS) < 0 || stat(text(name), &s) < 0) return failed();
+  return number(S_ISREG(s.st_mode));
+}
+lean_obj_res tsunagi_linux_move(uint32_t dir, b_lean_obj_arg name, uint32_t to, b_lean_obj_arg new, uint8_t replace) {
+  return number(syscall(SYS_renameat2, dir, text(name), to, text(new), replace ? 0 : 1 /* RENAME_NOREPLACE */));
+}
+lean_obj_res tsunagi_linux_read_at(uint32_t fd, uint32_t most, uint64_t offset) {
+  lean_object *b = lean_alloc_sarray(1, 0, most);
+  return bytes(pread(fd, lean_sarray_cptr(b), most, offset), b);
+}
+lean_obj_res tsunagi_linux_write_at(uint32_t fd, b_lean_obj_arg b, uint64_t written, uint64_t offset) {
+  size_t size = lean_sarray_size(b);
+  size_t left = written < size ? size - written : 0;
+  return number(pwrite(fd, lean_sarray_cptr(b) + (size - left), left < 1u << 30 ? left : 1u << 30, offset));
+}
+lean_obj_res tsunagi_linux_resize(uint32_t fd, uint64_t size) { return number(ftruncate(fd, size)); }
+lean_obj_res tsunagi_linux_lock(uint32_t fd) { return number(flock(fd, LOCK_EX | LOCK_NB)); }
+
+lean_obj_res tsunagi_linux_pipe(void) {
+  int p[2];
+  if (pipe2(p, O_CLOEXEC) < 0) return failed();
+  return wrap(1, pair(lean_box_uint32(p[0]), lean_box_uint32(p[1])));
+}
+extern char **environ;
+// Starts a program: clone3, and in the new process dup2 and execve. If that does not work, the new process tells the
+// error through a pipe, which closes by itself if it works.
+lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg arguments, uint32_t input, uint32_t output) {
+  size_t n = lean_array_size(arguments);
+  char **argv = malloc((n + 2) * sizeof *argv);
+  int tell[2], error = 0, child = -1;
+  if (!argv) lean_internal_panic_out_of_memory();
+  argv[0] = (char *)text(program);
+  for (size_t i = 0; i < n; i++) argv[i + 1] = (char *)text(lean_array_get_core(arguments, i));
+  argv[n + 1] = NULL;
+  if (pipe2(tell, O_CLOEXEC) < 0) {
+    free(argv);
+    return failed();
+  }
+  struct clone_args how = {.flags = CLONE_PIDFD, .pidfd = (uint64_t)(uintptr_t)&child, .exit_signal = SIGCHLD};
+  // No signal may come between: our handler would run in the new process.
+  sigset_t all, before;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &before);
+  long pid = syscall(SYS_clone3, &how, sizeof how);
+  if (pid == 0) {
+    for (int s = 1; s < 32; s++) signal(s, SIG_DFL);
+    // If a number is already the right one, dup2 would leave it to be closed.
+    int in = fcntl(input, F_DUPFD, 3), out = fcntl(output, F_DUPFD, 3);
+    if (in >= 0 && out >= 0 && dup2(in, 0) >= 0 && dup2(out, 1) >= 0) {
+      close(in);
+      close(out);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+      execve(argv[0], argv, environ);
+    }
+    error = errno;
+    if (write(tell[1], &error, sizeof error) < 0) _exit(126);
+    _exit(127);
+  }
+  if (pid < 0) error = errno;
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  free(argv);
+  close(tell[1]);
+  if (pid > 0) {
+    ssize_t got;
+    while ((got = read(tell[0], &error, sizeof error)) < 0 && errno == EINTR) {}
+    if (got == 0) error = 0;
+    if (error) {
+      siginfo_t info;
+      while (waitid(P_PIDFD, child, &info, WEXITED) < 0 && errno == EINTR) {}
+      close(child);
+    }
+  }
+  close(tell[0]);
+  errno = error;
+  return error ? failed() : number(child);
+}
+lean_obj_res tsunagi_linux_outcome(uint32_t child) {
+  siginfo_t info = {0};
+  if (waitid(P_PIDFD, child, &info, WEXITED | WNOHANG) < 0) return failed();
+  if (info.si_pid == 0) return number(1000000);
+  return number(info.si_code == CLD_EXITED ? info.si_status : 256 + info.si_status);
+}
+lean_obj_res tsunagi_linux_signal(uint32_t child, uint32_t number_) {
+  return number(syscall(SYS_pidfd_send_signal, child, number_, NULL, 0));
+}
+
+// Lean has more threads than one, and a signal can come to any of them. So signalfd is of no use here: a handler
+// writes to a pipe. It is never closed, so its number never belongs to anybody else.
+static int hook = -1;
+// How the terminal was. Also when the program ends in another way than it should, this puts it right; only after
+// SIGKILL nobody can.
+static struct termios normal;
+static volatile sig_atomic_t raw = -1;
+static void put_right(void) {
+  if (raw >= 0) tcsetattr(raw, TCSANOW, &normal);
+}
+static void heard(int s) {
+  int before = errno;
+  char c = s;
+  if (write(hook, &c, 1) < 0 && errno != EAGAIN) { // nobody reads any more, or nobody ever did
+    put_right();
+    signal(s, SIG_DFL);
+    raise(s);
+  }
+  errno = before;
+}
+static void hear(void) {
+  struct sigaction a = {.sa_handler = heard, .sa_flags = SA_RESTART};
+  sigemptyset(&a.sa_mask);
+  sigaction(SIGINT, &a, NULL);
+  sigaction(SIGTERM, &a, NULL);
+  sigaction(SIGHUP, &a, NULL);
+}
+lean_obj_res tsunagi_linux_signals(void) {
+  int p[2];
+  if (pipe2(p, O_CLOEXEC | O_NONBLOCK) < 0) return failed();
+  if (hook < 0) {
+    hook = p[1];
+  } else {
+    dup3(p[1], hook, O_CLOEXEC);
+    close(p[1]);
+  }
+  hear();
+  return number(p[0]);
+}
+
+static lean_obj_res from(const address *a) {
+  uint64_t halves[2] = {0, 0};
+  uint32_t zone = 0, port = 0;
+  if (a->any.sa_family == AF_INET6) {
+    memcpy(halves, &a->six.sin6_addr, 16);
+    halves[0] = be64toh(halves[0]), halves[1] = be64toh(halves[1]);
+    zone = a->six.sin6_scope_id, port = ntohs(a->six.sin6_port);
+  } else if (a->any.sa_family == AF_INET) {
+    halves[1] = ntohl(a->four.sin_addr.s_addr), port = ntohs(a->four.sin_port);
+  }
+  return pair(lean_box(a->any.sa_family == AF_INET6),
+              pair(lean_box_uint64(halves[0]), pair(lean_box_uint64(halves[1]), pair(lean_box_uint32(zone), lean_box_uint32(port)))));
+}
+// Inside of this computer the address is a name, which can be longer than ours. Only its kind is looked at then.
+lean_obj_res tsunagi_linux_peer_address(uint32_t fd) {
+  address a = {.size = sizeof a.six};
+  return getpeername(fd, &a.any, &a.size) < 0 ? failed() : wrap(1, from(&a));
+}
+lean_obj_res tsunagi_linux_peer_user(uint32_t fd) {
+  struct ucred who = {0};
+  socklen_t n = sizeof who;
+  return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) < 0 ? failed() : wrap(1, lean_box_uint32(who.uid));
+}
+lean_obj_res tsunagi_linux_udp(uint8_t six) { return ip_socket(SOCK_DGRAM | SOCK_NONBLOCK, six); }
+lean_obj_res tsunagi_linux_send_to(uint32_t fd, uint8_t six, uint64_t high, uint64_t low, uint32_t zone, uint16_t port, b_lean_obj_arg b) {
+  address a = to(six, high, low, zone, port);
+  return number(sendto(fd, lean_sarray_cptr(b), lean_sarray_size(b), MSG_NOSIGNAL, &a.any, a.size));
+}
+lean_obj_res tsunagi_linux_receive_from(uint32_t fd, uint32_t most) {
+  address a = {.size = sizeof a.six};
+  lean_object *b = lean_alloc_sarray(1, 0, most);
+  ssize_t n = recvfrom(fd, lean_sarray_cptr(b), most, 0, &a.any, &a.size);
+  if (n < 0) return bytes(n, b);
+  lean_sarray_set_size(b, n);
+  return wrap(1, pair(b, from(&a)));
+}
+lean_obj_res tsunagi_linux_local_socket(void) { return number(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)); }
+static struct sockaddr_un local(b_lean_obj_arg name) {
+  struct sockaddr_un a = {.sun_family = AF_UNIX};
+  size_t n = lean_sarray_size(name);
+  memcpy(a.sun_path, lean_sarray_cptr(name), n < sizeof a.sun_path ? n : sizeof a.sun_path);
+  return a;
+}
+lean_obj_res tsunagi_linux_bind_local(uint32_t fd, b_lean_obj_arg name) {
+  struct sockaddr_un a = local(name);
+  return number(bind(fd, (struct sockaddr *)&a, sizeof a));
+}
+lean_obj_res tsunagi_linux_connect_local(uint32_t fd, b_lean_obj_arg name) {
+  struct sockaddr_un a = local(name);
+  return number(connect(fd, (struct sockaddr *)&a, sizeof a));
+}
+
+lean_obj_res tsunagi_linux_open_terminal(void) { return number(open("/dev/tty", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC)); }
+lean_obj_res tsunagi_linux_window_size(uint32_t fd) {
+  struct winsize w;
+  if (ioctl(fd, TIOCGWINSZ, &w) < 0) return failed();
+  return wrap(1, pair(lean_box_uint32(w.ws_row), lean_box_uint32(w.ws_col)));
+}
+lean_obj_res tsunagi_linux_raw_on(uint32_t fd) {
+  static int once = 0;
+  if (raw < 0 && tcgetattr(fd, &normal) < 0) return failed();
+  struct termios t = normal;
+  t.c_lflag &= ~(ICANON | ECHO);
+  t.c_cc[VMIN] = 1;
+  t.c_cc[VTIME] = 0;
+  if (!once) atexit(put_right);
+  once = 1;
+  hear();
+  raw = fd;
+  if (tcsetattr(fd, TCSANOW, &t) < 0) {
+    raw = -1;
+    return failed();
+  }
+  return number(0);
+}
+lean_obj_res tsunagi_linux_raw_off(uint32_t fd) {
+  int r = tcsetattr(fd, TCSANOW, &normal);
+  raw = -1;
+  return number(r);
+}
+
+// Lean runs the program in another thread than the first one, and a name belongs to a thread. `ps` shows that of the first.
+lean_obj_res tsunagi_linux_process_name(b_lean_obj_arg name) {
+  int fd = open("/proc/self/comm", O_WRONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    if (write(fd, text(name), strlen(text(name))) < 0) {} // then only our own thread has it
+    close(fd);
+  }
+  return number(prctl(PR_SET_NAME, text(name), 0, 0, 0));
+}
+lean_obj_res tsunagi_linux_no_new_privileges(void) { return number(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)); }
+lean_obj_res tsunagi_linux_not_dumpable(void) { return number(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)); }
+// Only lower: what may be raised again later stays as it is.
+lean_obj_res tsunagi_linux_set_limit(uint32_t what, uint64_t value) {
+  struct rlimit l;
+  if (getrlimit(what, &l) < 0) return failed();
+  l.rlim_cur = value > INT64_MAX ? INT64_MAX : value; // for files Linux would take more than that for a negative number
+  if (what == RLIMIT_FSIZE) signal(SIGXFSZ, SIG_IGN); // so a write that is too long fails, and does not end us
+  return number(setrlimit(what, &l));
+}
+// All that this Linux knows is forbidden for files, and then allowed again below the directory where we run, but for
+// starting programs. It is for all threads. Linux before 7.0 can do that only for one,
+// and then we say no: who asks for this must not get less.
+#ifndef LANDLOCK_RESTRICT_SELF_TSYNC
+#define LANDLOCK_RESTRICT_SELF_TSYNC (1U << 3)
+#endif
+lean_obj_res tsunagi_linux_confine(void) {
+  int version = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+  if (version >= 0 && version < 8) version = -1, errno = EOPNOTSUPP;
+  if (version < 0) return failed();
+  uint64_t all = (1ull << 16) - 1;
+  struct landlock_ruleset_attr rules = {.handled_access_fs = all};
+  int fd = syscall(SYS_landlock_create_ruleset, &rules, sizeof rules.handled_access_fs, 0);
+  if (fd < 0) return failed();
+  struct landlock_path_beneath_attr here = {.allowed_access = all & ~(uint64_t)LANDLOCK_ACCESS_FS_EXECUTE,
+                                            .parent_fd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC)};
+  int bad = here.parent_fd < 0 || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0 ||
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, fd, LANDLOCK_RESTRICT_SELF_TSYNC) < 0;
+  int error = errno;
+  if (here.parent_fd >= 0) close(here.parent_fd);
+  close(fd);
+  errno = error;
+  return number(bad ? -1 : 0);
+}
+lean_obj_res tsunagi_linux_system(void) {
+  struct sysinfo s;
+  if (sysinfo(&s) < 0) return failed();
+  return wrap(1, pair(lean_uint64_to_nat((uint64_t)s.totalram * s.mem_unit), pair(lean_uint64_to_nat((uint64_t)s.freeram * s.mem_unit),
+    pair(lean_uint64_to_nat(s.loads[0] * 100 >> SI_LOAD_SHIFT), lean_uint64_to_nat(s.uptime)))));
+}
+lean_obj_res tsunagi_linux_usage(void) {
+  struct rusage u;
+  if (getrusage(RUSAGE_SELF, &u) < 0) return failed();
+  uint64_t ms = (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1000;
+  return wrap(1, pair(lean_uint64_to_nat(ms), lean_uint64_to_nat((uint64_t)u.ru_maxrss * 1024)));
+}
+lean_obj_res tsunagi_linux_space(uint32_t dir) {
+  struct statvfs s;
+  if (fstatvfs(dir, &s) < 0) return failed();
+  return wrap(1, pair(lean_uint64_to_nat((uint64_t)s.f_bavail * s.f_frsize), lean_uint64_to_nat((uint64_t)s.f_blocks * s.f_frsize)));
+}
+lean_obj_res tsunagi_linux_notices(void) { return number(inotify_init1(IN_NONBLOCK | IN_CLOEXEC)); }
+lean_obj_res tsunagi_linux_watch_dir(uint32_t fd, uint32_t dir) {
+  char name[40];
+  snprintf(name, sizeof name, "/proc/self/fd/%u", dir);
+  return number(inotify_add_watch(fd, name, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO));
+}
+
+// Most programs have no use for TLS. So here it is only named: `tls.c` is linked if the program has
+// `Tsunagi.Tls`, which asks for it. Without that, there is no such thing.
+#define TLS(name, takes, gives)                        \
+  __attribute__((weak)) lean_obj_res tsunagi_tls_##name takes; \
+  lean_obj_res tsunagi_linux_tls_##name takes {        \
+    if (tsunagi_tls_##name) return tsunagi_tls_##name gives; \
+    errno = ENOSYS;                                    \
+    return failed();                                   \
+  }
+TLS(trust, (b_lean_obj_arg a), (a))
+TLS(begin, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+TLS(identity, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+TLS(join, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+TLS(lists, (b_lean_obj_arg a), (a))
+TLS(revoked, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+TLS(greet, (b_lean_obj_arg a), (a))
+TLS(shake, (b_lean_obj_arg a), (a))
+TLS(give, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+TLS(end, (b_lean_obj_arg a), (a))
+TLS(take, (b_lean_obj_arg a), (a))
+TLS(read, (b_lean_obj_arg a), (a))
+TLS(write, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))

@@ -1,0 +1,322 @@
+import Tsunagi.Linux.Sys
+/-! Compares `Tsunagi/Linux/Spec.lean` with the kernel of this computer. It makes random calls that `may` allows,
+and looks whether the table has the answer: the result by `after`, the error in `errors`. Now and then it
+also reads in /proc what is really open, nonblocking and watched. The connections are its own, over
+127.0.0.1, so both ends do unexpected things: they stop, break off, and do not read.
+
+    Real SEED CALLS BREAK DESCRIPTORS   BREAK changes the table, to see that this test would notice. -/
+open Tsunagi.Linux
+
+structure World where
+  k : Kernel := .empty
+  mine : Array UInt32 := #[]
+  epoll : UInt32 := 0
+  seen : List (String × Nat) := []
+  log : List String := []
+  /-- What a program that we started may have too. If epoll knows one of these, it stays known when we close it, as long as the
+  other program has it, and the next with this number looks watched. `Children.lean` closes them at once and never watches them. -/
+  lent : List UInt32 := []
+
+def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
+  | _, .socket _ false => "socket" | _, .socket _ true => "socketSix" | _, .setOption .. => "setOption" | _, .bind .. => "bind" | _, .listen .. => "listen"
+  | _, .setNonblocking _ => "setNonblocking" | _, .accept _ => "accept" | _, .connect .. => "connect" | _, .peer _ => "peer"
+  | _, .problem _ => "problem" | _, .endSending _ => "endSending"
+  | _, .recv .socket .. => "recv" | _, .recv .pipe .. => "readPipe" | _, .recv .terminal .. => "readKeys" | _, .send .terminal .. => "never" | _, .send .socket .. => "send" | _, .send .pipe .. => "writePipe" | _, .close _ => "close" | _, .epollCreate => "epollCreate"
+  | _, .epollCtl .. => "epollCtl" | _, .epollWait .. => "epollWait" | _, .openFile _ .below => "openFile" | _, .openFile _ .anywhere => "openFileAnywhere" | _, .create _ => "create"
+  | _, .read .. => "read" | _, .write .. => "write" | _, .rename .. => "rename" | _, .stat _ => "stat" | _, .now => "now" | _, .sync _ => "sync" | _, .clock => "clock" | _, .print _ => "print"
+  | _, .output .. => "output" | _, .random _ => "random" | _, .arguments => "arguments" | _, .environment _ => "environment" | _, .runnable _ => "runnable"
+  | _, .openInput => "openInput" | _, .openDir _ .below => "openDir" | _, .openDir _ .anywhere => "openDirAnywhere" | _, .createIn .. => "createIn" | _, .setMode .. => "setMode" | _, .list _ => "list" | _, .makeDir .. => "makeDir" | _, .remove .. => "remove"
+  | _, .info .. => "info" | _, .move .. => "move" | _, .openData _ .below => "openData" | _, .openData _ .anywhere => "openDataAnywhere" | _, .readAt .. => "readAt" | _, .writeAt .. => "writeAt"
+  | _, .resize .. => "resize" | _, .lock _ => "lock" | _, .pipe => "pipe" | _, .spawn .. => "spawn" | _, .outcome _ => "outcome"
+  | _, .signal .. => "signal" | _, .signals => "signals"
+  | _, .peerAddress _ => "peerAddress" | _, .peerUser _ => "peerUser" | _, .udp false => "udp" | _, .udp true => "udpSix" | _, .bindUdp .. => "bindUdp" | _, .sendTo .. => "sendTo"
+  | _, .receiveFrom .. => "receiveFrom" | _, .localSocket => "localSocket" | _, .bindLocal .. => "bindLocal" | _, .connectLocal .. => "connectLocal"
+  | _, .openTerminal => "openTerminal" | _, .windowSize _ => "windowSize" | _, .rawOn _ => "rawOn" | _, .rawOff _ => "rawOff"
+  | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
+  | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
+  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
+
+/-- The descriptor that an answer gives. -/
+def given : {α : Type} → Call α → α → List UInt32
+  | _, .socket .., fd | _, .accept _, fd | _, .epollCreate, fd | _, .openFile .., fd | _, .create _, fd
+  | _, .openInput, fd | _, .openDir .., fd | _, .openData .., fd | _, .createIn .., fd | _, .spawn .., fd | _, .signals, fd
+  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd => [fd]
+  | _, .pipe, (r, w) => [r, w]
+  | _, _, _ => []
+
+def closes : {α : Type} → Call α → Option UInt32 | _, .close fd => some fd | _, _ => none
+
+/-- The same, but as a list: a kernel is a function, and would get slower with each change. -/
+def World.tidy (w : World) : World :=
+  let l := w.mine.toList.map fun fd => (fd, w.k fd)
+  { w with k := fun fd => (l.lookup fd).join }
+
+abbrev Test := StateT World IO
+
+def fail {α : Type} (what : String) : Test α := do
+  let w ← get
+  throw (.userError s!"{what}\n  after: {", ".intercalate (w.log.take 12)}")
+
+/-- Wrong tables, to try this test. -/
+def expected (broken : Nat) {α : Type} (c : Call α) : List UInt32 := match broken, c with
+  | 1, .send .. => (errors c).filter (· != EAGAIN)
+  | 2, .peer _ => []
+  | 9, .spawn .. => (errors c).filter (· != 2)
+  | 11, .lock _ => []
+  | 12, .recv .pipe .. => (errors c).filter (· != EAGAIN)
+  | 14, .sendTo .. => (errors c).filter (· != 90)
+  | 20, .sendTo .. => (errors c).filter (· != 97)
+  | 15, .bindLocal .. => (errors c).filter (· != 98)
+  | 16, .setOption .. => (errors c).filter (· != 95)
+  | 17, .createIn .. => (errors c).filter (· != 17)
+  | 19, .runnable _ => (errors c).filter (· != 13)
+  | 18, .openFile _ .anywhere => (errors c).filter (· != 40)
+  | 3, .recv .. => (errors c).filter (· != 104)
+  | _, _ => errors c
+def afterwards (k : Kernel) : {α : Type} → Nat → Call α → α → Option Kernel
+  | _, 4, .setNonblocking _, _ | _, 5, .epollCtl .., _ | _, 13, .pipe, _ | _, 10, .outcome _, _ => some k
+  | _, _, c, a => after k c a
+def afterError (broken : Nat) (k : Kernel) {α : Type} (c : Call α) (e : UInt32) : Kernel := match broken, c with
+  | 6, .connect .. => k
+  | _, _ => failed k c e
+def allowed (broken : Nat) (k : Kernel) {α : Type} (c : Call α) : Bool := match broken, c with
+  | 7, .epollCtl epoll _ fd _ _ => (k epoll).isSome && k.is fd (·.phase.isSocket)
+  | 8, .recv .socket fd most => k.is fd (·.phase.isSocket) && k.is fd (·.nonblocking) && most != 0
+  | _, _ => may k c
+
+def ask (broken : Nat) {α : Type} (c : Call α) (note : String := "") : Test Unit := do
+  let w ← get
+  unless allowed broken w.k c do return
+  let r ← c.run
+  let outcome := match r with | .ok _ => "ok" | .error e => s!"{e}"
+  let key := s!"{c.name} {outcome}"
+  modify fun w => { w with
+    seen := match w.seen.lookup key with
+      | some n => (key, n + 1) :: w.seen.filter (·.1 != key) | none => (key, 1) :: w.seen
+    log := s!"{c.name}({note}) = {outcome}" :: w.log.take 20 }
+  match r with
+  | .ok a =>
+    let some k := afterwards w.k broken c a | fail s!"the table says that {c.name} never answers this"
+    modify fun w => { w with k, mine := w.mine ++ (given c a).toArray }
+  | .error e =>
+    unless (expected broken c).contains e do fail s!"the table does not have error {e} of {c.name}"
+    modify fun w => { w with k := afterError broken w.k c e }
+  if let some fd := closes c then modify fun w => { w with mine := w.mine.filter (· != fd), lent := w.lent.filter (· != fd) }
+  modify World.tidy
+
+def pick {α} [Inhabited α] (l : Array α) : IO α := do if l.isEmpty then return default else return l[← IO.rand 0 (l.size - 1)]!
+
+/-- What is open is just what the table says, with the same flags. -/
+def compare (others : List String) : Test Unit := do
+  let w ← get
+  let dirs ← System.FilePath.readDir "/proc/self/fd"
+  let mut there : List String := []
+  for d in dirs do
+    -- The directory itself is open while it is read.
+    if ← System.FilePath.pathExists s!"/proc/self/fdinfo/{d.fileName}" then there := d.fileName :: there
+  for fd in there do unless others.contains fd || w.mine.any (toString · == fd) do fail s!"{fd} is open, but not in the table"
+  for fd in w.mine do unless there.contains (toString fd) do fail s!"{fd} is not open"
+  let watched ← IO.FS.readFile s!"/proc/self/fdinfo/{w.epoll}"
+  let watched := (watched.splitOn "\n").filterMap fun l => if l.startsWith "tfd:" then (l.drop 4).toString.trimAscii.toString.splitOn " " |>.head? else none
+  for fd in w.mine do
+    let some o := w.k fd | fail s!"{fd} has no state"
+    let info ← IO.FS.readFile s!"/proc/self/fdinfo/{fd}"
+    let flags := (((info.splitOn "\n").find? (·.startsWith "flags:")).getD "").drop 6 |>.toString.trimAscii.toString
+    let n := flags.foldl (fun n c => 8 * n + (c.toNat - 48)) 0
+    if (o.phase.isSocket || [.pipeIn, .pipeOut, .udp, .notices, .terminal, .rawTerminal].contains o.phase) && (n &&& 0o4000 != 0) != o.nonblocking then fail s!"{fd}: nonblocking is not {o.nonblocking}"
+    if watched.contains (toString fd) != o.watched then fail s!"{fd}: watched is not {o.watched}"
+
+instance : Inhabited Watch := ⟨.add⟩
+instance : Inhabited SocketOption := ⟨.reuse⟩
+instance : Inhabited Limit := ⟨.memory⟩
+def names : Array String := #["a", "b", "directory", "missing", "../outside", "a/b", "link", "pipe", String.ofList (.replicate 300 'x')]
+
+def leaves : Array String := #["a", "b", "directory", "new", "missing", "link", "pipe", "x", "s1", "s2"]
+/-- The calls for files, directories and other programs. -/
+def other (broken : Nat) : Test Unit := do
+  let w ← get
+  let inState (p : Open → Bool) : IO UInt32 := do pick (w.mine.filter fun fd => w.k.is fd p)
+  let name := (← pick names).toUTF8.push 0
+  let leaf := (← pick leaves).toUTF8.push 0
+  -- Link and pipe stay, or soon there would be none.
+  let gone := (← pick (leaves.extract 0 5 ++ #["s1", "s2"])).toUTF8.push 0
+  let dir ← inState (·.phase == .dir)
+  let data ← inState (·.phase == .data)
+  let pipeIn ← inState fun o => (o.phase == .pipeIn || o.phase == .signals || o.phase == .notices) && o.nonblocking
+  let child ← inState (·.phase == .child)
+  match ← IO.rand 0 40 with
+  | 0 => ask broken (.output .empty 0)
+  | 1 => ask broken (.random (.ofNat (← IO.rand 0 256)))
+  | 2 =>
+    ask broken .arguments; ask broken (.environment "HOME"); ask broken (.environment "NOTHING")
+    ask broken (.runnable (← pick #[name, "/bin/true".toUTF8.push 0, "/etc/passwd".toUTF8.push 0, "/".toUTF8.push 0, "/etc/passwd/x".toUTF8.push 0, "/root/x".toUTF8.push 0]))
+  | 3 => ask broken .openInput
+  | 4 | 5 => ask broken (.openDir (← pick #[name, ".".toUTF8.push 0, ".".toUTF8.push 0]))
+  | 6 | 7 => ask broken (.list dir)
+  | 8 => ask broken (.makeDir dir gone)
+  | 9 => ask broken (.remove dir gone ((← IO.rand 0 1) == 0))
+  | 10 => ask broken (.info dir leaf)
+  | 11 => ask broken (.move dir gone (← inState (·.phase == .dir)) ((← pick (leaves.extract 0 5)).toUTF8.push 0) ((← IO.rand 0 1) == 0))
+  | 12 | 13 => ask broken (.openData name)
+  | 14 => ask broken (.readAt data (← pick #[1, 5000]) (← pick #[0, 3, 100000, 0x7fffffffffffffff, 0xffffffffffffffff]))
+  | 15 => ask broken (.writeAt data "hello".toUTF8 (← pick #[0, 3, 9]) (← pick #[0, 3, 100000]))
+  | 16 => ask broken (.resize data (← pick #[0, 10, 1000000, 0xffffffffffffffff]))
+  | 17 => ask broken (.lock data)
+  | 18 => ask broken (.stat data); if (← IO.rand 0 20) == 0 then ask broken (.sync data)
+  | 19 | 20 => ask broken .pipe
+  | 21 | 22 | 23 => ask broken (.setNonblocking (← inState fun o => (o.phase == .pipeIn || o.phase == .pipeOut) && !o.nonblocking))
+  | 24 | 25 => ask broken (.recv .pipe pipeIn (← pick #[1, 100, 65536])) s!"{pipeIn}"
+  | 26 =>
+    let out ← inState fun o => o.phase == .pipeOut && o.nonblocking
+    let pending := ((w.k out).map (·.pending)).getD .empty
+    if pending.isEmpty then ask broken (.send .pipe out (← pick #[.empty, "abc".toUTF8, ⟨Array.replicate 100000 7⟩]) 0 true) s!"{out}"
+    else ask broken (.send .pipe out pending 0 false) s!"{out}, the rest"
+  | 27 =>
+      let (program, arguments) ← pick #[("/bin/true", []), ("/bin/false", []), ("/bin/cat", []), ("/bin/sleep", ["100"]), ("/bin/echo", ["hello"]), ("/missing", []), ("/etc/passwd", []), ("/", [])]
+      let unwatched (p : Phase) : IO UInt32 := inState fun o => o.phase == p && !o.watched
+      let input ← unwatched .pipeIn; let output ← unwatched .pipeOut
+      ask broken (.spawn (program.toUTF8.push 0) (arguments.map (·.toUTF8.push 0)) input output) program
+      modify fun w => { w with lent := input :: output :: w.lent }
+  | 28 | 29 | 38 => ask broken (.outcome child) s!"{child}"
+  | 30 => ask broken (.signal child (← pick #[9, 15])) s!"{child}"
+  | 31 => ask broken .signals
+  -- Only to read, or here: the directories that are open get names made and removed.
+  | 32 => ask broken (.openFile (← pick #[name, "/etc/passwd".toUTF8.push 0, "/proc/self/fd/0".toUTF8.push 0, "/proc/self/status".toUTF8.push 0, "/etc/shadow".toUTF8.push 0, "/".toUTF8.push 0]) .anywhere)
+  | 33 => ask broken (.openDir (← pick #[name, ".".toUTF8.push 0]) .anywhere)
+  | 34 => ask broken (.openData name .anywhere)
+  | 35 | 36 =>
+    ask broken (.createIn dir gone (← pick #[0o600, 0o666, 0o400]))
+    ask broken (.setMode (← inState fun o => o.phase == .newFile || o.phase == .data) (← pick #[0o600, 0o755, 0o644]))
+  | 37 => ask broken (.info dir itself); if (← IO.rand 0 20) == 0 then ask broken (.sync dir)
+  | _ =>
+    -- Too many children, or pipes that nobody closes, would leave no room.
+    let e ← inState fun o => [.ended, .dir, .data, .newFile, .pipeIn, .pipeOut, .signals, .udp, .notices, .terminal].contains o.phase
+    ask broken (.close e) s!"{e}"
+
+/-- This computer, everybody, one that is not ours, and one that needs a zone, which is wrong once. -/
+def addresses : Array Ip := #[.here, .four 0, .four 0x7f000009, .four 0x01020304, .six 0 1 0, .six 0 1 0, .six 0 0 0, .six 0x20010db800000000 1 0, .six 0xfe80000000000000 1 0, .six 0xfe80000000000000 1 9999]
+instance : Inhabited Ip := ⟨.here⟩
+/-- Mostly one where somebody can be. -/
+def somewhere (w : World) (fd : UInt32) : IO Ip := do
+  let six := ((w.k fd).map (·.six)).getD false
+  if (← IO.rand 0 3) == 0 then pick (addresses.filter (·.isSix == six)) else return if six then .six 0 1 0 else .here
+
+/-- More of the network, the terminal, and the computer. -/
+def more (broken : Nat) (port : UInt16) : Test Unit := do
+  let w ← get
+  let inState (p : Open → Bool) : IO UInt32 := do pick (w.mine.filter fun fd => w.k.is fd p)
+  let talking ← inState fun o => o.phase == .connected || o.phase == .receiving
+  let udp ← inState (·.phase == .udp)
+  let near ← inState (·.phase == .freshLocal)
+  let any ← inState fun o => o.phase == .terminal || o.phase == .rawTerminal
+  let raw ← inState (·.phase == .rawTerminal)
+  let place := (← pick #["s1", "s2", "s1", "s2", "a", "missing/s", "a/s", "directory", String.ofList (.replicate 107 'x')]).toUTF8.push 0
+  match ← IO.rand 0 30 with
+  | 0 => ask broken (.setOption talking (← pick #[.noDelay, .keepAlive, .keepIdle 60, .keepInterval 20, .keepCount 3, .keepIdle 0, .keepCount 1000])) s!"{talking}"
+  | 1 => ask broken (.peerAddress talking) s!"{talking}"
+  | 2 => ask broken (.peerUser talking) s!"{talking}"
+  | 3 | 4 => ask broken (.udp ((← IO.rand 0 1) == 0))
+  | 5 => ask broken (.bindUdp udp (← pick addresses) (← pick #[0, port, port, 1])) s!"{udp}"
+  | 6 | 7 | 8 => ask broken (.sendTo udp (← pick (addresses ++ #[.here, .here, .here, .four 0xffffffff, .four 0xf0000001, .six 0xff02000000000000 1 0])) (← pick #[port, port, port, 0]) (← pick #[.empty, "abc".toUTF8, ⟨Array.replicate 70000 7⟩])) s!"{udp}"
+  | 9 | 10 | 11 => ask broken (.receiveFrom udp (← pick #[1, 65536])) s!"{udp}"
+  | 12 | 13 => ask broken .localSocket
+  | 14 | 15 => ask broken (.bindLocal near place) s!"{near}"
+  | 16 | 17 | 18 => ask broken (.connectLocal near place) s!"{near}"
+  | 19 => ask broken .openTerminal
+  | 20 => ask broken (.windowSize any) s!"{any}"
+  | 21 => ask broken (.rawOn (← inState (·.phase == .terminal)))
+  | 22 => ask broken (.rawOff raw) s!"{raw}"
+  | 23 => ask broken (.recv .terminal raw 10) s!"{raw}"
+  | 24 => ask broken (.setProcess (.name ("real".toUTF8.push 0)))
+  | 25 => ask broken (.setLimit (← pick #[.memory, .fileSize, .processor]) (← pick #[0x400000000000, 0xfffffffffffffffe]))
+  | 26 => ask broken .system; ask broken .usage
+  | 27 => ask broken (.space (← inState (·.phase == .dir)))
+  | 28 => ask broken .notices
+  | _ => ask broken (.watchDir (← inState (·.phase == .notices)) (← inState (·.phase == .dir)))
+
+/-- What cannot be taken back. After it nobody can look in /proc. -/
+def last (broken : Nat) : Test Unit := do
+  let path (s : String) := s.toUTF8.push 0
+  let one (p : Phase) : Test UInt32 := do let w ← get; return (w.mine.find? fun fd => w.k.is fd (·.phase == p)).getD 0
+  let w ← get
+  for fd in w.mine do if fd != w.epoll then ask broken (.close fd)
+  ask broken .pipe; ask broken (.openDir (path ".")); ask broken (.openData (path "last"))
+  let start (name : String) (note := "") : Test Unit := do ask broken (.spawn (path name) [] (← one .pipeIn) (← one .pipeOut)) note
+  start "/missing"; start "/bin/true"
+  let data ← one .data
+  ask broken (.setLimit .fileSize 3); ask broken (.writeAt data "hello".toUTF8 0 9); ask broken (.resize data 100); ask broken (.setLimit .fileSize 1000000)
+  ask broken (.setProcess .noNewPrivileges); ask broken (.setProcess .notDumpable)
+  for _ in [0:20] do ask broken .confine
+  ask broken (.openFile (path "last")); ask broken (.create (path "new2")); ask broken (.info (← one .dir) (path "last"))
+  -- This is what `confine` promises.
+  start "/bin/true" "after confine"
+  unless ((← get).log.headD "").startsWith "spawn(after confine) = 13" do fail "confine does not hold for programs"
+  ask broken (.openFile (path "/etc/hostname") .anywhere)
+  unless ((← get).log.headD "").startsWith "openFileAnywhere() = 13" do fail "confine does not hold for files anywhere"
+  if (← IO.FS.readFile "/etc/hostname" |>.toBaseIO).isOk then fail "confine does not hold for files"
+
+def one (broken : Nat) (base : Nat) (big : ByteArray) : Test Unit := do
+  let w ← get
+  let fd ← pick w.mine
+  -- Most calls need a certain state. Without this, few of the random calls would be allowed.
+  let inState (p : Open → Bool) : IO UInt32 := do pick (w.mine.filter fun fd => w.k.is fd p)
+  let connected ← inState (·.phase == .connected)
+  let port : UInt16 := .ofNat (base + (← IO.rand 0 3))
+  let name := (← pick names).toUTF8.push 0
+  let kind ← IO.rand 0 5
+  if kind < 2 then other broken else if kind == 2 then more broken port else
+  match ← IO.rand 0 38 with
+  | 0 | 1 => ask broken (.socket ((← IO.rand 0 1) == 0) ((← IO.rand 0 1) == 0))
+  | 2 => ask broken (.setOption fd (← pick #[.reuse, .sendBuffer 4096, .receiveBuffer 1])) s!"{fd}"
+  -- SO_REUSEADDR, or old connections keep the port for a minute, and there would soon be no new ones.
+  | 3 | 4 => let f ← inState (·.phase == .fresh); ask broken (.setOption f .reuse); let a ← somewhere w f; ask broken (.bind f a port) s!"{a.text}, {port}"
+  | 5 | 6 => ask broken (.listen (← inState (·.phase == .bound)) (.ofNat (← IO.rand 0 4)))
+  | 7 => ask broken (.setNonblocking fd) s!"{fd}"
+  | 8 | 9 | 10 => let l ← inState (·.phase == .listening); ask broken (.accept l) s!"{l}"
+  | 11 | 12 | 13 | 14 => let c ← inState fun o => o.phase == .fresh && o.nonblocking; let a ← somewhere w c; ask broken (.connect c a port) s!"{c}, {a.text}, {port}"
+  | 15 | 16 => let c ← inState (·.phase == .connecting); ask broken (.peer c) s!"{c}"
+  | 34 => ask broken (.problem fd) s!"{fd}"
+  | 35 => ask broken (.endSending connected) s!"{connected}"
+  | 36 => let c ← inState (·.phase == .receiving); ask broken (.recv .socket c 100) s!"{c}"
+  | 17 => ask broken (.peer connected) s!"{connected}"
+  | 18 | 19 | 20 => ask broken (.recv .socket (← pick #[connected, connected, fd]) (← pick #[1, 100, 65536])) s!"{connected}"
+  | 21 | 22 =>
+    let pending := ((w.k connected).map (·.pending)).getD .empty
+    if pending.isEmpty then let b ← pick #[ByteArray.empty, "abc".toUTF8, big]; ask broken (.send .socket connected b 0 true) s!"{connected}, {b.size}"
+    -- The rest may begin at any place.
+    else let before ← pick #[ByteArray.empty, "12345".toUTF8]; ask broken (.send .socket connected (before ++ pending) before.size false) s!"{connected}, the rest"
+  | 23 | 24 | 25 => if fd != w.epoll then ask broken (.close fd) s!"{fd}"
+  | 26 | 27 => if !w.lent.contains fd then ask broken (.epollCtl w.epoll (← pick #[.add, .change]) fd (← pick #[0, 1, 5, 0x40000004]) (.ofNat (← IO.rand 0 9))) s!"{fd}"
+  | 28 => ask broken (.epollWait w.epoll (.ofNat (← IO.rand 0 1)))
+  | 29 => if (← IO.rand 0 1) == 0 then ask broken (.openFile name) else ask broken (.create name)
+  | 30 => let f ← inState (·.phase == .file); ask broken (.read f (← pick #[1, 5000])) s!"{f}"; ask broken (.stat f)
+  | 31 => ask broken (.write (← inState (·.phase == .newFile)) "hello".toUTF8 (← pick #[0, 3, 9]))
+  | 37 => if (← IO.rand 0 9) == 0 then ask broken (.sync (← inState fun o => o.phase == .file || o.phase == .newFile))
+  | 38 => ask broken .clock; ask broken (.print .empty)
+  | 32 => ask broken (.rename name ((← pick names).toUTF8.push 0))
+  | _ => ask broken .now
+
+def main (args : List String) : IO UInt32 := do
+  let arg (i : Nat) := ((args[i]?).bind (·.toNat?)).getD 0
+  IO.setRandSeed (arg 0)
+  -- Its writing end stays open for ever.
+  if let .ok fd ← Call.run .signals then let _ ← Call.run (.close fd)
+  let others := (← System.FilePath.readDir "/proc/self/fd").toList.map (·.fileName)
+  let others ← others.filterM fun fd => System.FilePath.pathExists s!"/proc/self/fdinfo/{fd}"
+  let big : ByteArray := ⟨Array.replicate 3000000 7⟩
+  let test : Test Unit := do
+    ask 0 .epollCreate
+    modify fun w => { w with epoll := w.mine[0]! }
+    let mut checks := 0
+    for i in List.range (arg 1) do
+      one (arg 2) (18190 + 4 * (arg 0 % 4)) big
+      -- With no descriptor left, nobody can read in /proc.
+      if i % 20 == 0 then
+        if (← get).mine.size + others.length + 6 < arg 3 then compare others; checks := checks + 1
+    if arg 2 == 0 || arg 2 == 9 then last (arg 2)
+    modify fun w => { w with seen := ("looks in/proc", checks) :: w.seen }
+  try
+    let (_, w) ← test.run {}
+    for (key, n) in w.seen.toArray.qsort (·.1 < ·.1) do IO.println s!"{key} {n}"
+    return 0
+  catch e => IO.println e; return 1

@@ -1,0 +1,34 @@
+# Limits
+
+## What the proofs do not say
+
+- That the table (`Tsunagi/Linux/Spec.lean`) is right. `tests/linux/real.sh` makes random calls on the kernel that runs, and looks whether the answers are in the table. That was done with Ubuntu 7.0.0-56.56, on one computer. The proofs hold also for error numbers that are not in the table, but not if a call that succeeds comes to mean something else.
+- That the C code (`Tsunagi/Linux/sys.c`, `tls.c`), the compiler and the runtime of Lean are right. When a program starts, the runtime makes calls of its own that the table does not know.
+- That a program ever gets on or comes to an end.
+- What comes in: that a program puts together rightly what it has received, or what a file holds.
+- That the other side gets what Linux has taken. If the connection breaks off, it is lost.
+- That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
+
+## Linux
+
+- Only 7.0 and later, and only x86-64 is tried.
+- There are no threads, no shared memory, no `sendfile`, and no way to change the owner or the time of a file.
+- `write` to the standard output waits if the reader is slow, and all tasks wait with it.
+- `killChild` ends the program that was started, not those that it has started in turn. They do not end by themselves when this program ends.
+- After `kill -9` the terminal stays as it was changed.
+- All tasks run in one thread. A long calculation, such as the agreement of a TLS connection, delays the others.
+
+## Network
+
+- `dns.connectTo` tries one address after the other, IPv4 first, and not at the same time. IPv6 was tried only within one computer and its own network.
+- The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
+- After an error while sending, what the other side had sent before is lost.
+- HTTP: one answer for each connection. No keep-alive, no bodies in chunks, no HTTP/2, and `fetch` does not follow an answer that names another place.
+- To answer a request that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this.
+
+## TLS
+
+- It takes the OpenSSL of the computer, `libssl.so.4` or `libssl.so.3`. Programs with `Tsunagi.TlsInside` have the one of Lean inside, and are mended only by a new build with a newer Lean. Who can set `LD_LIBRARY_PATH` can have another one loaded, as everywhere.
+- `tls.agree` does not ask whether a certificate was called back. `revocation.check` does, with the lists (CRL) but not with OCSP, and fetches them each time.
+- A server is not told that its certificate will soon end, and does not get new ones by itself. Clients cannot be asked for a certificate.
+- The key stays in the memory of the program. Whether others can read its file is not looked at.

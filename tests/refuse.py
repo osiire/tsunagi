@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Lean files that must be refused, each with the line and words that the message must have, and some that must work."""
+import concurrent.futures, os, re, subprocess, sys, tempfile
+ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/.."); failed = 0
+HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
+TLS = HEAD.replace("import Counts\n", "import Counts public import TsunagiHttp.Https\n")
+MAIN = "\ntsu main\n  f\n  exit status=0"
+P = "tsu part f (conn : http.owing) -> done\n"
+BAD = [
+ ("a file is left open", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  fileSize\n    | other | err => return done\n  close it=file\n  return done", 8, "leaves 'file' (file) open"),
+ ("answer twice", P + '  http.answer status=200 body="a"\n  http.answer status=200 body="b"\n  return done', 7, "there is no 'conn'"),
+ ("close it unanswered", P + "  close it=conn\n  return done", 6, "http.owing"),
+ ("a state of a library", P + "  http.owing.open it=conn\n  close it=conn\n  return done", 6, "only the library 'http'"),
+ ("a forgotten outcome", "tsu part f (conn : connection) -> done\n  receive most=5\n    | got => close it=conn\n  return done", 6, "eof, again, err"),
+ ("an exit that is not there", "tsu part f -> done\n  return don", 6, "no `don` to return"),
+ ("an operation that is not there", 'tsu part f -> done\n  prin text="x"\n  return done', 6, "no operation, function or part 'prin'"),
+ ("something new before the rest", 'tsu part f (conn : connection) -> done\n  send data="a"\n    | done | err => close it=conn; return done\n    | part => send data="b"\n        | done | part | err => close it=conn; return done', 8, "'conn' is unsent"),
+ ("a type that is not there", "tsu function f (n : nut) -> ok := ok", 5, "no type 'nut'"),
+ ("something open in a function", "tsu function f (c : connection) -> ok := ok", 5, "can only use values"),
+ ("a result of another type", 'tsu function f -> ok (n : nat) := ok "x"', 5, "mismatch"),
+ ("a cell that is not named", "tsu cell n : nat := 0\ntsu function f -> ok (m : nat) := ok n", 6, "n"),
+ ("two of the same name", "tsu cell n : nat := 0\ntsu function n -> ok := ok", 6, "two things have the name 'n'"),
+ ("never reached", 'tsu part f -> done\n  return done\n  print text="x"\n  return done', 7, "never reached"),
+ ("break outside", "tsu part f -> done\n  break", 6, "outside of `repeat`"),
+ ("no end", 'tsu part f -> done\n  print text="x"', 6, "nothing says what comes after"),
+ ("sorry", "tsu function f -> ok := sorry", 5, "`sorry`"),
+ ("sorry behind a definition", "def a : Nat := sorry\ntsu function f -> ok (n : nat) := ok a", 6, "`sorry`"),
+ ("an axiom", "axiom no : False\ntsu function f -> ok := no.elim", 6, "`no` is an `axiom`"),
+ ("implemented_by", "unsafe def b : Nat := 3\n@[implemented_by b] def a : Nat := 2\ntsu function f -> ok (n : nat) := ok a", 7, "implemented_by"),
+ ("extern", '@[extern "puts"] opaque a (n : Nat) : Nat\ntsu function f -> ok (n : nat) := ok (a 1)', 6, "`a` is `extern`"),
+ ("in a cell too", "axiom n : Nat\ntsu cell c : nat := n", 6, "axiom"),
+ ("native_decide", "theorem t : 2 + 2 = 4 := by native_decide\ntsu function f -> ok (n : nat) := have := t; ok 1", 6, "native_decide"),
+ ("a print inside", 'tsu function f -> ok := dbgTrace "x" fun _ => ok', 5, "dbgTrace"),
+ ("something else in the place of what Lean makes", "inductive R | a | b deriving DecidableEq\ndef e : R → Nat := fun _ => 7\nattribute [implemented_by e] R.ctorIdx\ntsu function f (n : nat) -> ok (m : nat) := ok (if (if n = 0 then R.a else R.b) = R.a then 1 else 2)", 8, "implemented_by"),
+ ("a lie about what Lean makes", "set_option genCtorIdx false in\ninductive R | a | b\nunsafe def R.ctorIdx._impl : R → Nat := fun x => getObjTagNat x\n@[implemented_by R.ctorIdx._impl] def R.ctorIdx : R → Nat := fun x => R.casesOn x 1 0\ntsu function f -> ok (m : nat) := ok (R.ctorIdx .a)", 9, "implemented_by"),
+ ("a lie that does not look", "set_option genCtorIdx false in\ninductive R | a | b\nunsafe def R.ctorIdx._impl : R → Nat := fun x => getObjTagNat x\n@[implemented_by R.ctorIdx._impl] def R.ctorIdx : R → Nat := fun _ => 0\ntsu function f -> ok (m : nat) := ok (R.ctorIdx .b)", 9, "implemented_by"),
+ ("a lie about which one", "inductive R | a | b\nunsafe def e : R → Nat := fun _ => getObjTagNat R.b\nattribute [implemented_by e] R.ctorIdx\ntsu function f -> ok (m : nat) := ok (R.ctorIdx .a)", 8, "implemented_by"),
+ ("csimp without a proof", "def a (n : Nat) : Nat := n\ndef b (_ : Nat) : Nat := 7\n@[csimp] theorem ab : @a = @b := sorry\ntsu function f (n : nat) -> ok (m : nat) := ok (a n)", 8, "`sorry`"),
+ ("initialize", 'initialize IO.println "early"\ntsu main\n  exit status=0', 6, "has an `initialize`"),
+ ("init", '@[init] def early : IO Unit := IO.println "early"\ntsu main\n  exit status=0', 6, "has an `initialize`"),
+ ("initialize after main", 'tsu main\n  exit status=0\ninitialize IO.println "early"', 7, "before `tsu main`"),
+ ("a library twice with one name", "tsu use counts as a\ntsu use counts as a", 6, "already"),
+ ("a program that nobody asks how it ended", 'tsu part f (program : place, arguments : texts) -> done\n  start\n    | missing | err => return done\n  close it=toChild\n  close it=fromChild\n  return done', 9, "leaves 'child' (child) open"),
+ ("it cannot be closed", 'tsu part f (program : place, arguments : texts) -> done\n  start\n    | missing | err => return done\n  close it=toChild\n  close it=fromChild\n  close it=child\n  return done', 10, "child"),
+ ("its input is left open", 'tsu part f (program : place, arguments : texts) -> done\n  start\n    | missing | err => return done\n  close it=fromChild\n  return done', 8, "leaves 'toChild' (output) open"),
+ ("a raw terminal cannot be closed", 'tsu part f (screen : screen) -> done\n  close it=screen\n  return done', 6, "screen"),
+ ("nor forgotten", 'tsu part f (terminal : terminal) -> done\n  rawOn\n    | err => close it=terminal; return done\n  return done', 6, "leaves 'screen' (screen) open"),
+ ("a new task while something is open", 'tsu main\n  openUdp\n    | err => exit status=1\n  split\n    | new => close it=udp; finish\n  close it=udp\n  exit status=0', 8, "udp"),
+ ("a place out of nothing", 'tsu part f (arguments : texts) -> done\n  start program="/bin/true"\n    | missing | err => return done\n  return done', 6, "`placeOf` makes one"),
+ ("a file outside", 'tsu part f -> done\n  openFile path="/etc/passwd"\n    | missing | err => return done\n  close it=file\n  return done', 6, "For other places there is `placeOf`"),
+ ("a hidden file", 'tsu part f -> done\n  removeFile path=".profile"\n    | ok | missing | err => return done', 6, "For other places there is `placeOf`"),
+ ("without the right", 'tsu main\n  placeOf text="/etc"\n    | bad => exit status=1\n  exit status=0', 6, "there is no 'outside'"),
+ ("a program without the right", 'tsu main\n  findProgram name="sort"\n    | missing => exit status=1\n  exit status=0', 6, "there is no 'outside'"),
+ ("TLS without its library", 'tsu part f (data : bytes) -> done\n  trustIn\n    | ok | bad => return done', 6, "public import Tsunagi.Tls"),
+ ("a page over a connection that nobody has checked", 'tsu part f (conn : securing, data : bytes) -> done\n  send\n    | done | part | err => close it=conn; return done', 6, "needs conn"),
+ ("the request in the clear", 'tsu part f (conn : secure, data : bytes) -> done\n  net.sendAll seconds=1\n    | done | failed => close it=conn; return done', 6, "'conn' is secure"),
+ ("a secure connection out of a plain one", 'tsu part f (conn : connection) -> ok (conn : secure)\n  return ok', 5, "secure"),
+ ("a client that has shown nothing, as if we knew who it is", 'tsu part f (conn : connection, identity : identity) -> ok (conn : secure) | no\n  tlsServer.agree seconds=1\n    | ok => return ok\n    | failed => return no', 6, "is served"),
+ ("an answer in the clear", 'tsu part f (conn : https.owing) -> done\n  http.answer status=200 body="x"\n  return done', 6, "https.owing"),
+ ("an instead that does not fit", 'tsu use http as x with net as tls, connection as secure', 5, "it does not fit"),
+ ("an instead that is not there", 'tsu use http as x with net as nett', 5, "no library 'nett'"),
+ ("nobody asks whether it was cut off", 'tsu part f (conn : secure) -> done\n  receive most=9\n    | got | eof | again => close it=conn; return done\n    | err => close it=conn; return done', 6, "missing outcome 'cut'"),
+ ("the right from a part that has none", 'tsu part f (outside : outside) -> done\n  return done\ntsu main\n  f\n  exit status=0', 8, "there is no 'outside'"),
+ ("the right cannot be written", 'tsu function f -> ok (o : outside) := ok ⟨⟩', 5, "private"),
+ ("nor a place", 'tsu function f -> ok (p : place) := ok ⟨"/etc".toUTF8, by decide⟩', 5, "private"),
+ ("the right of main", 'tsu function f -> ok (o : outside) := ok Outside.given', 5, "out of nothing"),
+ ("the right behind a definition", 'def a : Outside := .given\ntsu function f -> ok (o : outside) := ok a', 6, "out of nothing"),
+ ("a place from another one", 'tsu function f (p : place) -> ok (p : place) := ok { p with bytes := "/etc".toUTF8, good := by decide }', 5, "private"),
+ ("main wants something else", 'tsu main (x : nat)\n  exit status=0', 5, "only ask for"),
+ ("two meanings", 'tsu part f (text : text, data : bytes) -> done\n  write\n    | ok | err => return done', 6, "can take [text] or [data], and both are there"),
+ ("an argument twice", 'tsu part f -> done\n  print text="a" text="b"\n  return done', 6, "`text` is there twice"),
+ ("a library that is not there", "tsu use count as a", 5, "no library"),
+]
+SAYS = [
+ ("what there is", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  ?\n  close it=file\n  return done", 8, "file: file, path: path"),
+ ("help", "tsu help http.answerWith", 5, "http.answerWith (conn: http.owing, data: bytes, seconds: nat) -> done | failed"),
+]
+GOOD = [
+ ("a program", "tsu function f -> ok (text : text) := ok \"x\"\n/-- begins here -/\ntsu main\n  f\n  print\n  exit status=0"),
+ ("partial functions and proofs", "partial def g (n : Nat) : Nat := if n < 5 then n else g (n / 2)\ntheorem t : 2 + 2 = 4 := by decide\ntsu function f (n : nat) -> ok (m : nat) := have := t; ok (g n)"),
+ ("a proof about a function", "tsu cell a : nat := 0\ntsu function f (n : nat) -> ok (m : nat) | no writes a := if n = 0 then no a else ok n (a + 1)\ntheorem t (a : Nat) : (f.run 0 a).1 = .inr () := by simp [f.run]"),
+ ("a place", 'tsu function f (outside : outside, p : place) -> ok (p : place) | no := match Place.of outside "/etc".toUTF8, p.child "x".toUTF8 with | some a, some _ => ok a | _, _ => no\ntsu main (outside : outside)\n  placeOf text="/etc/passwd"\n    | bad => exit status=1\n  openFile\n    | missing | err => exit status=1\n  close it=file\n  exit status=0'),
+ ("any character in a text", 'tsu part f -> done\n  write text="\\x1b[H\\x00\\x7f\\r\\n日本"\n    | ok | err => return done'),
+ ("outcomes on a deeper line", 'tsu part f (n : nat) -> done\n  atMost number=n most=2\n    | no => atMost number=n most=5\n        | no | yes => return done\n    | yes =>\n      print text="y"\n  return done'),
+ ("comparing constructors", "inductive R (t : Type) : Nat → Type | a : R t 0 | b (x : t) (n : Nat) : R t n | c : R t 1\ntsu function f (n : nat) -> ok (m : nat) := ok (R.ctorIdx (if n = 0 then .b true 1 else .c : R Bool 1))"),
+ ("a limit of steps", "tsu function f (n : nat) -> ok (m : nat) | no steps 100 := do\n  Work.spend n\n  if n = 0 then return no else return ok n\ntsu part g (n : nat) -> done\n  f\n    | tooLong | no => return done\n  return done"),
+ ("a library with two states", "tsu use counts as a\ntsu use counts as b\ntsu main\n  a.load name=\".a\"\n    | failed => exit status=1\n  b.load name=\".b\"\n    | failed => exit status=1\n  exit status=0"),
+]
+env = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
+with tempfile.TemporaryDirectory() as d:
+    def lean(k, text):
+        open(f"{d}/t{k}.lean", "w").write(text)
+        return subprocess.run(["nice", "-n", "19", "lake", "env", "lean", f"{d}/t{k}.lean"], cwd=ROOT + "/programs", env=env, capture_output=True, text=True)
+    def one(k, name, text, line, words):
+        r = lean(k, text); errors = re.findall(r"lean:(\d+):\d+: error(?:\([^)]*\))?: ((?:.|\n)*?)(?=\n\S*lean:\d+:|\Z)", r.stdout)
+        if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
+        if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
+        return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
+    cases = [(n, (TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases.append(("behind `private`", HEAD.replace("import Counts\n", "import Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
+    cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
+for good, name, out in results: failed += not good; print("ok  " if good else "FAIL", name, "" if good else "\n" + out[:700])
+# over two files
+with tempfile.TemporaryDirectory() as d:
+    def put(name, text): open(f"{d}/{name}", "w").write(text)
+    TWO = {"Good": ("ok (viaGood 3).val", None), "Bad": ("ok viaBad", "`sorry`"), "Hidden": ("ok hidden", "@[expose]"), "Kinds": ("ok (if kindOf 3 = .c then 1 else 2)", None)}
+    put("lakefile.toml", f'name = "two"\n[[require]]\nname = "programs"\npath = "{ROOT}/programs"\n' + "".join(f'[[lean_lib]]\nname = "{n}"\n' for n in ["A", "Early", "Main", *TWO]))
+    put("lean-toolchain", open(ROOT + "/lean-toolchain").read())
+    put("A.lean", """module
+@[expose] public section
+theorem bad : 1 = 2 := sorry
+theorem good (n : Nat) : n < n + 1 := by omega
+def viaBad : Nat := if h : 1 = 2 then 1 else absurd bad h
+def viaGood (n : Nat) : Fin (n + 1) := ⟨n, good n⟩
+@[no_expose] def hidden : Nat := 5
+inductive Kind | a | b | c deriving DecidableEq
+def kindOf (n : Nat) : Kind := if n = 3 then .c else .a
+""")
+    put("Early.lean", 'module\npublic import Tsunagi\ninitialize IO.println "early"\n')
+    put("Main.lean", HEAD.replace("Counts\n", "Counts\npublic import Early\n", 1) + "tsu main\n  exit status=0\n"); TWO["Main"] = ("", "the file Early has an `initialize`")
+    for n, (body, _) in TWO.items():
+        if body: put(n + ".lean", HEAD.replace("Counts\n", "Counts\npublic import A\n", 1) + f"tsu function f -> ok (n : nat) := {body}\n")
+    for n, (_, words) in TWO.items():
+        r = subprocess.run(["nice", "-n", "19", "lake", "build", n], cwd=d, env=env, capture_output=True, text=True); out = r.stdout + r.stderr
+        good = r.returncode == 0 if words is None else r.returncode != 0 and words in out
+        failed += not good; print("ok  " if good else "FAIL", "two files:", n, "" if good else "\n" + out[:700])
+print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

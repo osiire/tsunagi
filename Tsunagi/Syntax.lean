@@ -1,0 +1,647 @@
+module
+public import Tsunagi.Run.Serve
+public meta import Tsunagi.Run.Serve
+public meta import Lean.Elab.Command
+public meta import Lean.PrettyPrinter
+public meta import Lean.Compiler.ImplementedByAttr
+public meta import Lean.Compiler.ExternAttr
+public meta import Lean.Compiler.CSimpAttr
+public meta import Lean.Compiler.InitAttr
+public meta import Lean.Util.CollectAxioms
+public meta import Lean.OriginalConstKind
+public meta import Lean.Linter.Basic
+/-! Programs in Lean files: `tsu part`, `tsu function`, `tsu main` and so on, as in
+`Tsunagi/README.md`. Each part is checked where it stands, and what is wrong is shown there. A function becomes a
+plain Lean function `NAME.run`, so one can prove things about it. A file with a program begins with `module`:
+then nothing of this file, or of Lean itself, is in the executable. -/
+open Lean Elab Command Parser
+
+public meta section
+namespace Tsunagi.Core
+
+/-! ## What was said so far, also in imported files. All names are whole. -/
+
+abbrev Named' := List (String × String)
+inductive Item
+  | type (name : String)
+  | state (name base field : String)
+  | pool (name of : String) (most : Nat)
+  /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
+  | cell (name lean type : String)
+  | fn (name lean needs : String) (outs : Named') (reads writes : List String) (steps : Option Nat)
+  | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode)
+  deriving Inhabited
+
+initialize items : SimplePersistentEnvExtension Item (Array Item) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := Array.push
+    addImportedFn := fun all => all.foldl (init := #[]) fun out l => out ++ l }
+
+def Item.name : Item → String
+  | .type n | .state n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
+
+def namesOf (l : List Item) : Except String Names := do
+  let types := (l.filterMap fun | .type n => some n | _ => none).eraseDups
+  let states ← l.filterMapM fun | .state n b f => some <$> readState types n b f | _ => pure none
+  let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states } n r m | _ => pure none
+  return ⟨types, states, pools⟩
+def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
+  | .fn n _ needs outs _ _ steps => do
+    let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
+    return some (n, ⟨← readCtx names needs, if steps.isSome then outs ++ [("tooLong", [])] else outs⟩)
+  | _ => pure none
+def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
+  | .part n needs exits entry nodes =>
+    return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes⟩
+  | _ => pure none
+def cellsOf (names : Names) (l : List Item) : Except String Ctx := l.filterMapM fun
+  | .cell n _ t => return some (n, ← readTy names t)
+  | _ => pure none
+
+/-! ## The words -/
+
+/-- Below an operation, and deeper than the line on which it stands. -/
+def deeperFn : ParserFn := fun c s =>
+  let indent (p : String.Pos.Raw) : Nat := Id.run do
+    let line := (c.fileMap.toPosition p).line
+    let mut at_ := c.fileMap.lineStart line; let mut n := 0
+    while at_ < p && c.get at_ == ' ' do at_ := c.next at_; n := n + 1
+    return n
+  match c.savedPos? with
+  | some p => if indent s.pos > indent p || (c.fileMap.toPosition p).line == (c.fileMap.toPosition s.pos).line then s else s.mkError "`|` deeper than its operation"
+  | none => s
+def deeper : Parser := { fn := deeperFn }
+open PrettyPrinter in
+@[combinator_formatter deeper] def deeper.formatter : Formatter := pure ()
+open PrettyPrinter in
+@[combinator_parenthesizer deeper] def deeper.parenthesizer : Parenthesizer := pure ()
+
+declare_syntax_cat tsuStmt
+syntax tsuValue := ident <|> num <|> str
+syntax tsuArg := atomic(ident "=") tsuValue
+syntax tsuBlock := sepByIndentSemicolon(tsuStmt)
+syntax tsuArm := deeper " | " sepBy1(ident, " | ") " => " tsuBlock
+syntax (name := tsuOp) withPosition(ident (tsuArg)* (tsuArm)*) : tsuStmt
+/-- Shows what there is here. For whoever writes a program. -/
+syntax (name := tsuHere) "?" : tsuStmt
+syntax (name := tsuReturn) "return " ident : tsuStmt
+syntax (name := tsuBreak) "break" : tsuStmt
+syntax (name := tsuContinue) "continue" : tsuStmt
+syntax (name := tsuRepeat) "repeat " tsuBlock : tsuStmt
+
+syntax tsuVar := ident " : " ident
+syntax tsuCtx := "(" tsuVar,* ")"
+syntax tsuExit := ident (ppSpace tsuCtx)?
+syntax tsuSig := ident (ppSpace tsuCtx)? " -> " sepBy1(tsuExit, " | ")
+syntax (name := tsuState) (docComment)? "tsu " &"state " ident &" of " ident (" with " tsuVar)? : command
+syntax (name := tsuPool) (docComment)? "tsu " &"pool " ident &" of " ident &" most " num : command
+syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " ident " := " term : command
+syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
+/-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
+kinds of things take the place of those that it uses: `tsu use http as https with net as tlsServer, connection as served`. -/
+syntax tsuInstead := ident " as " ident
+syntax (name := tsuUse) (docComment)? "tsu " &"use " ident " as " ident (" with " tsuInstead,+)? : command
+/-- Shows the types of all operations, or of one: `tsu help send`. -/
+syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
+syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig ppLine tsuBlock : command
+syntax (name := tsuMain) (docComment)? "tsu " &"main" (ppSpace tsuCtx)? ppLine tsuBlock : command
+
+/-! ## Names and types -/
+
+/-- What Tsunagi itself has: operations, functions and types. -/
+def isBuiltIn (s : String) : Bool :=
+  (acts.map (·.1)).contains s || ((standard (T := [])).map (·.1)).contains s || (tyNames.lookup s).isSome
+/-- How the graph calls something of a program or a library. If it begins like something of Tsunagi, it gets a mark, so that both
+can be there: a new operation in Tsunagi takes no name away from anybody. -/
+def stored (name : String) : String := match name.splitOn "." with
+  | a :: rest => if isBuiltIn a then ".".intercalate ((a ++ "^") :: rest) else name
+  | [] => name
+/-- The name as it was written. -/
+def written (s : String) : String := s.replace "^" ""
+/-- A message without the marks. Where a name of the program has one, that of Tsunagi is written `Tsunagi.NAME`. -/
+def unmarked (s : String) : String := Id.run do
+  let s := s.replace "Tsunagi." ""
+  let word (c : Char) := c.isAlphanum || c == '_' || c == '.' || c == '^'
+  let mut words : List (List Char) := []
+  for c in s.toList do words := match words with
+    | (d :: w) :: rest => if word c && word d then (c :: d :: w) :: rest else [c] :: (d :: w) :: rest
+    | _ => [[c]]
+  let parts := words.reverse.map fun w => String.ofList w.reverse
+  let head (w : String) := (w.splitOn ".").head!
+  let marked := parts.filterMap fun w => let h := head w; if h.endsWith "^" && h.length > 1 then some (written h) else none
+  -- Before `:` or `=` is the name of a value.
+  return String.join <| parts.zipIdx.map fun (w, i) =>
+    if marked.contains (head w) && ![some ":", some "="].contains parts[i + 1]? then "Tsunagi." ++ w
+    else if marked.contains (written (head w)) then written w else w
+
+def say {α : Type} (ref : Syntax) (e : Except String α) : CommandElabM α :=
+  match e with | .ok a => pure a | .error e => throwErrorAt ref (unmarked e)
+
+/-- Where a name could be, the nearest first, and then what is opened. -/
+def wholeNames (x : Name) : CommandElabM (List Name) := do
+  let rec up : Name → List Name | .str p s => .str p s :: up p | _ => [.anonymous]
+  let opened := (← getOpenDecls).filterMap fun | .simple n _ => some n | _ => none
+  return (up (← getCurrNamespace) ++ opened).map (· ++ x)
+/-- What a name could mean here. **The nearest wins, and Tsunagi itself comes last.** `Tsunagi.send` is always that of Tsunagi. -/
+def meanings (x : Name) : CommandElabM (List String) := do
+  let own := (← wholeNames x).map fun n => stored (n.toString (escape := false))
+  let plain := (if x.getRoot == `Tsunagi then x.replacePrefix `Tsunagi .anonymous else x).toString (escape := false)
+  return own ++ if isBuiltIn plain then [plain] else []
+def known : CommandElabM (List Item) := return (items.getState (← getEnv)).toList
+def add (i : Item) : CommandElabM Unit := modifyEnv (items.addEntry · i)
+
+def newName (x : Ident) : CommandElabM String := do
+  let name := ((← getCurrNamespace) ++ x.getId).toString (escape := false)
+  if name.contains '^' then throwErrorAt x "'{name}' is not a name"
+  if (← known).any fun | .type _ => false | i => i.name == stored name then throwErrorAt x "two things have the name '{name}'"
+  return stored name
+
+def typeName (x : Ident) : CommandElabM String := do
+  let short := x.getId.toString (escape := false)
+  let l ← known; let env ← getEnv
+  let all ← liftCoreM <| try realizeGlobalConst x catch _ => pure []
+  let builtIn := (← meanings x.getId).find? fun n => (tyNames.lookup n).isSome
+  -- A function called `text` does not hide the type `text`.
+  let all := if builtIn.isSome then all.filter fun n => ((env.find? n).map (·.type.isSort)).getD false else all
+  let lean (n : Name) : CommandElabM String := do
+    let full := (privateToUserName n).toString (escape := false)
+    if full.contains '^' then throwErrorAt x "'{full}' is not a name"
+    let full := stored full
+    unless l.any fun | .type t => t == full | _ => false do add (.type full)
+    return full
+  for n in ← wholeNames x.getId do
+    let s := stored (n.toString (escape := false))
+    if l.any fun | .state t .. => t == s | _ => false then return s
+    if let some full := all.find? (privateToUserName · == n) then return ← lean full
+  if let a :: b :: _ := all then throwErrorAt x "'{short}' can be {privateToUserName a} or {privateToUserName b}. Take another name, or write all of it"
+  if let some full := all.head? then return ← lean full
+  let some n := builtIn | throwErrorAt x "there is no type '{short}'. Built in are {", ".intercalate (tyNames.map (·.1))}"
+  return n
+
+def readVar (s : TSyntax ``tsuVar) : CommandElabM (String × String) := match s with
+  | `(tsuVar| $x:ident : $t:ident) => return (x.getId.toString, ← typeName t)
+  | _ => throwUnsupportedSyntax
+def showVars (l : Named') : String := ", ".intercalate (l.map fun (x, t) => s!"{x}: {t}")
+def readVars (s : Option (TSyntax ``tsuCtx)) : CommandElabM String := match s with
+  | none => return ""
+  | some s => match s with
+    | `(tsuCtx| ($vs,*)) => return showVars (← vs.getElems.toList.mapM readVar)
+    | _ => throwUnsupportedSyntax
+def readSig (s : TSyntax ``tsuSig) : CommandElabM (Ident × String × Named') := match s with
+  | `(tsuSig| $x:ident $[$needs]? -> $[$outs]|*) => do
+    let outs ← outs.toList.mapM fun (o : TSyntax ``tsuExit) => match o with
+      | `(tsuExit| $o:ident $[$c]?) => return (o.getId.toString (escape := false), ← readVars c)
+      | _ => throwUnsupportedSyntax
+    return (x, ← readVars needs, outs)
+  | _ => throwUnsupportedSyntax
+
+/-! ## What a function must not use -/
+
+/-- Modules that we trust like Lean itself. -/
+def trusted (m : Name) : Bool := [`Init, `Std, `Lean, `Tsunagi].contains m.getRoot
+
+/-- What is wrong with what this rests on. Lean keeps the axioms of theorems in other files too. -/
+def badAxioms (n : Name) : CommandElabM (List String) := do
+  return (← collectAxioms n).toList.filterMap fun a =>
+    if [``propext, ``Classical.choice, ``Quot.sound].contains a then none
+    else if a == ``sorryAx then some "it uses `sorry`"
+    -- An axiom of its own for each time, such as `t._native.native_decide.ax_1_1`.
+    else if a.components.contains `_native then some "it uses `native_decide`"
+    else some s!"`{privateToUserName a}` is an `axiom`"
+
+/-- Lean makes `T.ctorIdx` for each type `T`: the number of the constructor. It runs as `by_`, which reads that number in the
+memory. That is no other thing, but only if both are what Lean makes: a program can write a `T.ctorIdx` of its own, or put
+something else in the place of `by_`. So this looks at what they are, and not at names. -/
+def readsTag (env : Environment) (n by_ : Name) : Bool := Id.run do
+  let .str t "ctorIdx" := n | return false
+  let some (.inductInfo i) := env.find? t | return false
+  let some (.defnInfo d) := env.find? n | return false
+  let some (.defnInfo m) := env.find? by_ | return false
+  let rec inside : Nat → Expr → Option Expr
+    | 0, e => some e
+    | k + 1, .lam _ _ e _ => inside k e
+    | _, _ => none
+  let before := i.numParams + i.numIndices
+  let some runs := inside (before + 1) m.value | return false
+  let some says := inside (before + 1) d.value | return false
+  let args := says.getAppArgs
+  -- With one constructor, there may be no number in the memory.
+  return i.numCtors > 1 && runs.isAppOfArity ``getObjTagNat 2 && runs.appArg! == .bvar 0 &&
+    says.getAppFn.isConstOf (t ++ `casesOn) && args.size == before + 2 + i.numCtors && args[before + 1]! == .bvar 0 &&
+    i.ctors.zipIdx.all fun (c, k) => match env.find? c with
+      | some (.ctorInfo c) => inside c.numFields args[before + 2 + k]! == some (.lit (.natVal k))
+      | _ => false
+
+/-- **A function cannot get around the checks.** It must not use anything of the program that Lean would run in
+another way than it was checked (`unsafe`, `implemented_by`, `extern`), or that is not proved (`sorry`,
+`axiom`). Looks at all that it uses. -/
+partial def wrongIn (all : List Name) (todo : List Name) : CommandElabM (List String) := do
+  let env ← getEnv
+  let home (n : Name) := (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
+  let ours (n : Name) := ((home n).map trusted).getD false
+  -- With `csimp`, Lean runs one thing in place of another, because of a theorem.
+  let swaps := (Lean.Compiler.CSimp.ext.getState env).map.fold (init := []) fun l _ e => if ours e.thmName then l else e :: l
+  let mut seen : NameSet := {}; let mut out := []
+  let mut todo := todo ++ swaps.flatMap fun e => [e.thmName, e.toDeclName]
+  while !todo.isEmpty do
+    let n :: rest := todo | break
+    todo := rest
+    if seen.contains n then continue
+    seen := seen.insert n
+    if n == ``sorryAx then out := "it uses `sorry`" :: out; continue
+    if [``dbgTrace, ``dbgTraceVal, ``dbgTraceIfShared, ``dbgSleep, ``dbgStackTrace].contains n then out := s!"it uses `{n}`" :: out; continue
+    if [``Outside.given, ``Prog.start, ``Prog.boot, `Tsunagi.Outside.mk, `Tsunagi.Place.mk].contains (privateToUserName n) then
+      out := "it makes a place out of nothing. Take `outside`, and use `placeOf` or `Place.of`" :: out; continue
+    if ours n then continue
+    let short := privateToUserName n
+    -- Functions of `tsu` in other files were looked at there.
+    if (home n).isSome && all.contains short then continue
+    let some info := env.find? n | continue
+    if wasOriginallyTheorem env n then out := (← badAxioms n).reverse ++ out; continue
+    let loop := n ++ `_unsafe_rec
+    if let some by_ := Lean.Compiler.getImplementedBy? env n then if by_ != loop && !readsTag env n by_ then out := s!"`{short}` is `implemented_by` something else" :: out
+    if isExtern env n then out := s!"`{short}` is `extern`" :: out
+    if info.isUnsafe && !(n.getString! == "_unsafe_rec") then out := s!"`{short}` is `unsafe`" :: out
+    if info matches .axiomInfo _ then
+      let bad ← badAxioms n
+      out := (if !bad.isEmpty then bad.reverse else [s!"what `{short}` does cannot be seen here. Write `@[expose] public section` in the file {((home n).getD .anonymous)}"]) ++ out
+    todo := info.getUsedConstantsAsSet.toList ++ (if env.contains loop then [loop] else []) ++ todo
+  return out.reverse
+
+def checked (ref : Syntax) (n : Name) : CommandElabM Unit := do
+  if (← get).messages.hasErrors then return
+  let all := (← known).flatMap fun | .fn _ l .. => [l.toName ++ `run] | .cell _ l _ => [l.toName ++ `init] | _ => []
+  for e in (← wrongIn all [n]).eraseDups do logErrorAt ref e
+
+/-! ## Functions -/
+
+/-- The Lean type of a value. -/
+def valText (names : Names) : Ty → Except String String
+  | .val v => .ok (match v with
+    | .nat => "_root_.Nat" | .text => "_root_.String" | .bytes => "_root_.ByteArray"
+    | .path => "{ b : _root_.ByteArray // _root_.Tsunagi.Core.safe b.data.toList = true }" | .ownFile => "{ s : _root_.String // _root_.Tsunagi.Core.isOwnFile s = true }"
+    | .place => "_root_.Tsunagi.Place" | .outside => "_root_.Tsunagi.Outside"
+    | .time => "_root_.Tsunagi.Time" | .address => "_root_.Tsunagi.Address" | .reason => "_root_.Tsunagi.Linux.Reason"
+    | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .own i => "_root_." ++ written (names.types.getD i "?"))
+  | .res r => .error s!"a function can only use values, and {showTy names (.res r)} is something open"
+def parsed (kind : Name) (text : String) : CommandElabM Syntax := do
+  match Parser.runParserCategory (← getEnv) kind text with
+  | .ok s => return s
+  | .error e => throwError "{e}\nin {text}"
+def term (text : String) : CommandElabM Term := return ⟨← parsed `term text⟩
+
+def product (l : List String) : String := "(" ++ String.join (l.map (· ++ " × ")) ++ "_root_.Unit)"
+def tuple' (l : List String) : String := "(" ++ String.join (l.map (· ++ ", ")) ++ "())"
+def product' (results : List String) : String := if results.isEmpty then "_root_.Empty" else "(" ++ " ⊕ ".intercalate results ++ ")"
+/-- The value `x` as number `i` of `n` possible ones. -/
+def inject (n i : Nat) (x : String) : String :=
+  match n, i with
+  | 0, _ | 1, _ => x
+  | _, 0 => s!"(_root_.Sum.inl {x})"
+  | n + 1, i + 1 => s!"(_root_.Sum.inr {inject n i x})"
+def lastPart (s : String) : String := (s.splitOn ".").getLast!
+def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
+
+@[command_elab tsuFn] def elabFn : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu function $sig:tsuSig $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
+  let (x, needs, outs) ← readSig sig
+  let name ← newName x
+  let l ← known
+  let cells (s : Option (Syntax.TSepArray `ident ",")) : CommandElabM (List String) := match s with
+    | none => return []
+    | some s => s.getElems.toList.mapM fun (c : Ident) => do
+      let some n := (← meanings c.getId).find? fun n => l.any fun | .cell c .. => c == n | _ => false
+        | throwErrorAt c "there is no cell '{c.getId}'"
+      return n
+  let reads ← cells rs; let writes ← cells ws
+  let names ← say x (namesOf l)
+  let cellTypes ← say x (cellsOf names l)
+  let val (Γ : Ctx) := say x (Γ.mapM fun (y, t) => return (y, ← valText names t))
+  let args ← val (← say x (readCtx names needs))
+  let outTypes ← outs.mapM fun (o, Γ) => return (o, ← val (← say x (readCtx names Γ)))
+  let cell (c : String) := do say x (return (written (lastPart c), ← valText names ((cellTypes.lookup c).getD (.val .nat))))
+  let readTypes ← reads.mapM cell; let writeTypes ← writes.mapM cell
+  let results := outTypes.map fun (_, Γ) => product (Γ.map (·.2))
+  let result := product [product' results, product (writeTypes.map (·.2))]
+  let mut inner := body
+  for ((o, Γ), i) in outTypes.zipIdx.reverse do
+    let all := Γ ++ writeTypes
+    let vars := (List.range all.length).map (s!"x{·}")
+    let value := tuple' [inject outs.length i (tuple' (vars.take Γ.length)), tuple' (vars.drop Γ.length)]
+    let value := if all.isEmpty then value else s!"fun {" ".intercalate vars} => {value}"
+    let type := " → ".intercalate (all.map (·.2) ++ [result])
+    inner ← `(let $(mkIdent (Name.mkSimple o)) : $(← term type) := $(← term value); $inner)
+  let binders ← (args ++ readTypes ++ writeTypes).toArray.mapM fun (y, t) => do `(bracketedBinder| ($(mkIdent (Name.mkSimple y)) : $(← term t)))
+  let steps := steps.map (·.getNat)
+  if let some n := steps then
+    let old := tuple' (writeTypes.map (·.1))
+    let some' (x : String) := if outs.isEmpty then x else s!"(_root_.Sum.inl {x})"
+    -- The outcomes give what one has without the limit. `tooLong` comes after them.
+    inner ← `(_root_.Option.elim (_root_.Tsunagi.Work.within (show _root_.Tsunagi.Work $(← term result) from $inner) $(Lean.quote n))
+      $(← term s!"(_root_.Sum.inr (), {old}, ())") $(← term s!"fun r => ({some' "r.1"}, r.2)"))
+  let result := if steps.isSome then product [s!"({product' results} ⊕ _root_.Unit)", product (writeTypes.map (·.2))] else result
+  add (.fn name (written name) needs outs reads writes steps)
+  elabCommand (← `(set_option linter.unusedVariables false in
+    public def $(mkIdentFrom x (x.getId ++ `run)) $binders* : $(← term result) := $inner))
+  checked x ((← getCurrNamespace) ++ x.getId ++ `run)
+
+@[command_elab tsuCell] def elabCell : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu cell $x:ident : $t:ident := $init:term) := stx | throwUnsupportedSyntax
+  let name ← newName x; let type ← typeName t
+  let names ← say t (namesOf (← known))
+  let lean ← say t (do valText names (← readTy names type))
+  add (.cell name (written name) type)
+  elabCommand (← `(public def $(mkIdentFrom x (x.getId ++ `init)) : $(← term lean) := $init))
+  checked x ((← getCurrNamespace) ++ x.getId ++ `init)
+
+@[command_elab tsuState] def elabState : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu state $x:ident of $t:ident $[with $f:tsuVar]?) := stx | throwUnsupportedSyntax
+  let field ← match f with | some f => pure (showVars [← readVar f]) | none => pure ""
+  let name ← newName x
+  let i := Item.state name (← typeName t) field
+  discard <| say t (namesOf ((← known) ++ [i])); add i
+
+@[command_elab tsuPool] def elabPool : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu pool $x:ident of $t:ident most $n:num) := stx | throwUnsupportedSyntax
+  let i := Item.pool (← newName x) (← typeName t) n.getNat
+  discard <| say t (namesOf ((← known) ++ [i])); add i
+
+/-! ## Parts: from statements to nodes -/
+
+structure Making where
+  nodes : List RawNode := []
+  /-- Where each node stands in the file. -/
+  places : List (String × Syntax) := []
+  /-- Each `?`, and the node that comes next. -/
+  asked : List (Syntax × String) := []
+abbrev Make := StateT Making CommandElabM
+
+structure Where where
+  outs : String → List (List String)
+  exits : List String
+
+def nodeName (s : Syntax) : CommandElabM String := do
+  let p := (← getFileMap).toPosition (s.getPos?.getD 0); return s!"line{p.line}_{p.column}"
+def stmts (b : TSyntax ``tsuBlock) : Array (TSyntax `tsuStmt) := match b with
+  | `(tsuBlock| $[$s]*) => s
+  | _ => (b.raw[0].getSepArgs).map (⟨·⟩)
+
+abbrev Around := Option (String × Option String)
+partial def first (s : TSyntax `tsuStmt) (loop : Around) : CommandElabM String := do
+  match s with
+  | `(tsuStmt| return $x:ident) => return s!"exit.{x.getId.toString (escape := false)}"
+  | `(tsuStmt| repeat $b) => match (stmts b).find? (fun s => !s.raw.isOfKind ``tsuHere) with
+    | some s => first s none
+    | none => throwErrorAt s "`repeat` needs lines below it"
+  | `(tsuStmt| continue) => match loop with | some (b, _) => return b | none => throwErrorAt s "`continue` outside of `repeat`"
+  | `(tsuStmt| break) => match loop with
+    | some (_, some e) => return e
+    | some (_, none) => throwErrorAt s "nothing says what comes after the `repeat`"
+    | none => throwErrorAt s "`break` outside of `repeat`"
+  | _ => nodeName s
+
+mutual
+/-- `after`: where it goes on at the end, if anything says so. Returns where the block begins. -/
+partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (after : Option String) (loop : Around) : Make String := do
+  let mut after := after
+  let all := l; let l := all.filter fun s => !s.raw.isOfKind ``tsuHere
+  for s in all do if s.raw.isOfKind ``tsuHere then
+    let next := l.find? fun t => (t.raw.getPos?.getD 0) > (s.raw.getPos?.getD 0)
+    let next ← match next with | some t => first t loop | none => pure (after.getD "")
+    modify fun m => { m with asked := (s, next) :: m.asked }
+  for i in (List.range l.size).reverse do
+    let s := l[i]!
+    let mut jumps := true
+    match s with
+    | `(tsuStmt| return $x:ident) =>
+      let x' := x.getId.toString (escape := false)
+      unless w.exits.contains x' do throwErrorAt x "there is no `{x'}` to return, only {if w.exits.isEmpty then "none: main ends with `finish` or `exit`" else ", ".intercalate w.exits}"
+    | `(tsuStmt| break) | `(tsuStmt| continue) => pure ()
+    | `(tsuStmt| repeat $b) =>
+      let begin ← first s none
+      discard <| block w (stmts b) b (some begin) (some (begin, after)); jumps := false
+    | _ => jumps := (← op w s after loop)
+    if jumps && i + 1 < l.size then throwErrorAt l[i + 1]! "this is never reached"
+    after := some (← first s loop)
+  match after with | some a => return a | none => throwErrorAt ref "there is nothing in it"
+/-- Whether nothing comes after it. -/
+partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop : Around) : Make Bool := do
+  let `(tsuStmt| $x:ident $args:tsuArg* $arms:tsuArm*) := s | throwUnsupportedSyntax
+  let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
+    | throwErrorAt x "there is no operation, function or part '{x.getId}'"
+  if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
+    throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
+  -- Which form is meant depends on types, which are looked at later. It has the outcomes that are written here.
+  let named := arms.toList.flatMap fun (a : TSyntax `Tsunagi.Core.tsuArm) => match a with
+    | `(tsuArm| | $os:ident|* => $_) => os.getElems.toList.map (·.getId.toString (escape := false))
+    | _ => []
+  let outs := ((w.outs name).find? fun l => named.all l.contains).getD (w.outs name).head!
+  let args ← args.toList.mapM fun (a : TSyntax ``tsuArg) => match a with
+    | `(tsuArg| $y:ident = $v:tsuValue) => do
+      let v ← match v with
+        | `(tsuValue| $v:ident) => pure (Arg.var (v.getId.toString (escape := false)))
+        | `(tsuValue| $v:num) => pure (.nat v.getNat)
+        | `(tsuValue| $v:str) => pure (.text v.getString)
+        | _ => throwUnsupportedSyntax
+      return (y.getId.toString (escape := false), v)
+    | _ => throwUnsupportedSyntax
+  for (a, i) in args.zipIdx do if (args.take i).any (·.1 == a.1) then throwErrorAt s "`{a.1}` is there twice"
+  let mut next : List (String × String) := []
+  for a in arms do
+    let `(tsuArm| | $os:ident|* => $b) := a | throwUnsupportedSyntax
+    let os := os.getElems
+    for o in os do
+      let o' := o.getId.toString (escape := false)
+      unless outs.contains o' do throwErrorAt o "`{x.getId}` has no outcome `{o'}`, only {", ".intercalate outs}"
+      if (next.lookup o').isSome then throwErrorAt o "`{o'}` is there twice"
+    let to ← block w (stmts b) a after loop
+    next := next ++ os.toList.map fun o => (o.getId.toString (escape := false), to)
+  let rest := outs.filter fun o => (next.lookup o).isNone
+  if rest.length > 1 then throwErrorAt x "the outcomes {", ".intercalate rest} of `{x.getId}` have no `|` line. Only one may go on with the next line"
+  for o in rest do match after with
+    | some a => next := next ++ [(o, a)]
+    | none => throwErrorAt x "nothing says what comes after this. A part ends with `return NAME`, a task with `finish`"
+  let node ← nodeName s
+  modify fun m => { m with nodes := ⟨node, name, args, outs.map fun o => (o, (next.lookup o).getD "")⟩ :: m.nodes, places := (node, s) :: m.places }
+  return outs.isEmpty
+end
+
+/-- `line12_5` in a message as `line 12`. -/
+def readable (s : String) : String :=
+  match (unmarked s).splitOn "line" with
+  | [] => s
+  | a :: rest => a ++ String.join (rest.map fun r =>
+    let n := (r.takeWhile Char.isDigit).toString
+    let more := (r.drop n.length).toString
+    if n.isEmpty || !more.startsWith "_" then "line" ++ r
+    else s!"line {n}" ++ ((more.drop 1).dropWhile Char.isDigit).toString)
+
+def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) : CommandElabM Unit := do
+  let l ← known
+  let names ← say x (namesOf l)
+  let sigs := RawProg.sigs ⟨names, ← say x (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say x (fnSigs names l)))
+  let w : Where := ⟨fun n => (sigs.filter (·.1 == n)).map fun (_, s) => s.outs.map (·.1), exits.map (·.1)⟩
+  let (entry, made) ← (block w (stmts b) b none none).run {}
+  let item := Item.part name needs exits entry made.nodes
+  let some body := (← say x (bodies names [item])).head? | return
+  let found := body.infer sigs (showTy names)
+  for (s, n) in made.asked do
+    logInfoAt s (match found.ctxs[n]? with
+      | some Γ => if Γ.isEmpty then "nothing" else unmarked (showCtx names Γ)
+      | none => if n.startsWith "exit." then s!"it goes to `return {n.drop 5}`" else "nothing comes here")
+  let problems := found.problems ++ RawProg.strangers ⟨names, [body]⟩
+  for p in problems do
+    -- The first node that the message names is where it is.
+    let place := (made.places.filterMap fun (n, s) => match p.splitOn n with | a :: _ :: _ => some (a.length, s) | _ => none)
+      |>.foldl (init := none) fun best (k, s) => match best with | some (k', s') => if k < k' then some (k, s) else some (k', s') | none => some (k, s)
+    let text := match place, p.splitOn ": " with
+      | some _, first :: rest => if first.startsWith "part " then ": ".intercalate rest else p
+      | _, _ => p
+    logErrorAt ((place.map (·.2)).getD x) (readable text)
+  if problems.isEmpty then add item
+
+/-- Another prefix for what belongs to a library, and `instead` for what it uses. Lean types stay as they are. -/
+def Item.copy (own : List String) (old new : String) (instead : List (String × String)) : Item → Item :=
+  let move (s : String) := if own.contains s then new ++ (s.drop old.length).toString else
+    match instead.find? fun (a, _) => s == a || s.startsWith (a ++ ".") with
+    | some (a, b) => b ++ (s.drop a.length).toString
+    | none => s
+  let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with | [x, t] => s!"{x}: {move t}" | _ => v)
+  let outs (l : Named') := l.map fun (o, c) => (o, types c)
+  fun
+  | .type n => .type n
+  | .state n b f => .state (move n) (move b) (types f)
+  | .pool n o m => .pool (move n) (move o) m
+  | .cell n l t => .cell (move n) l t
+  | .fn n l i o r w s => .fn (move n) l (types i) (outs o) (r.map move) (w.map move) s
+  | .part n i o e nodes => .part (move n) (types i) (outs o) e (nodes.map fun x =>
+      let state := lastPart x.op
+      let base := (x.op.dropEnd (state.length + 1)).toString
+      { x with op := if own.contains base then s!"{move base}.{state}" else move x.op })
+
+@[command_elab tsuUse] def elabUse : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu use $old:ident as $new:ident $[with $ws,*]?) := stx | throwUnsupportedSyntax
+  let l ← known
+  let some lib := (← meanings old.getId).find? fun n => l.any (·.name.startsWith (n ++ ".")) | throwErrorAt old "there is no library '{old.getId}'"
+  let name ← newName new
+  if l.any (·.name.startsWith (name ++ ".")) then throwErrorAt new "there is a library '{written name}' already"
+  let mine := l.filter fun i => i.name.startsWith (lib ++ ".") && !(i matches .type _)
+  let instead ← ((ws.map (·.getElems.toList)).getD []).mapM fun (w : TSyntax ``tsuInstead) => match w with
+    | `(tsuInstead| $a:ident as $b:ident) => do
+      let library (x : Ident) := return (← meanings x.getId).find? fun n => l.any (·.name.startsWith (n ++ "."))
+      match ← library a, ← library b with
+      | some a, some b => return (a, b)
+      | some _, none => throwErrorAt b "there is no library '{b.getId}'"
+      | none, _ => return (← typeName a, ← typeName b)
+    | _ => throwUnsupportedSyntax
+  for i in mine do
+    let i := i.copy (mine.map (·.name)) lib name instead
+    -- With other things in their place, it may not fit any more.
+    if let .part n needs exits entry nodes := i then unless instead.isEmpty do
+      let l ← known
+      let names ← say new (namesOf l)
+      let sigs := RawProg.sigs ⟨names, ← say new (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
+      let some body := (← say new (bodies names [.part n needs exits entry nodes])).head? | continue
+      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers ⟨names, [body]⟩ do throwErrorAt new "with that, it does not fit: {readable p}"
+    add i
+
+@[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu part $sig:tsuSig $b:tsuBlock) := stx | throwUnsupportedSyntax
+  let (x, needs, exits) ← readSig sig
+  addPart x (← newName x) needs exits b
+
+@[command_elab tsuHelp] def elabHelp : CommandElab := fun stx => do
+  let `(tsu help%$h $[$x]?) := stx | throwUnsupportedSyntax
+  let l ← known
+  let names ← say h (namesOf l)
+  let sigs := (RawProg.sigs ⟨names, ← say h (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say h (fnSigs names l)))).eraseDups
+  let sigs ← match x with
+    | none => pure sigs
+    | some x => do
+      let sigs := match (← meanings x.getId).find? fun n => sigs.any (·.1 == n) with | some n => sigs.filter (·.1 == n) | none => []
+      if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'"
+      pure sigs
+  let vars (Γ : Ctx) := if Γ.isEmpty then "" else s!" ({showCtx names Γ})"
+  logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}")))
+
+/-- Whether a file has an `initialize`. Lean does not tell this to files that import it, so we look at all that
+Lean wrote about the file. -/
+def beginsEarly (m : Name) : IO Bool := do
+  let file ← findOLean m
+  let parts := #[file, file.addExtension "server", file.addExtension "private"]
+  for p in parts do unless ← p.pathExists do throw (.userError s!"{p} is missing, so nobody can tell whether {m} has an `initialize`")
+  return (← readModuleDataParts parts).any fun (d, _) => d.entries.any fun (n, l) =>
+    (n == regularInitAttr.ext.name || n == builtinInitAttr.ext.name) && !l.isEmpty
+
+/-- What comes after `tsu main` is not looked at any more, so nothing may. -/
+initialize addLinter { run := fun stx => do
+  if (items.getEntries (← getEnv)).any (·.name == "main") then
+    unless [``tsuMain, ``tsuHelp, ``Command.end, ``Command.eoi].contains stx.getKind do
+      logErrorAt stx "write this before `tsu main`, which has to be the last" }
+
+/-! ## The program -/
+
+/-- What `main` uses. The rest of the libraries stays outside. -/
+def reached (l : List Item) : List Item := Id.run do
+  let mut have_ : List String := []; let mut todo := ["main"]
+  while !todo.isEmpty do
+    let n :: rest := todo | break
+    todo := rest
+    if have_.contains n then continue
+    have_ := n :: have_
+    match l.find? (fun i => i.name == n && !(i matches .type _)) with
+    | some (.part _ _ _ _ nodes) => todo := nodes.map (·.op) ++ todo
+    | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
+    | _ => pure ()
+  return l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true
+
+
+def ctxText (Γ : Ctx) : String := "[" ++ ", ".intercalate (Γ.map fun (x, t) => s!"({quote x}, {reprStr t})") ++ "]"
+
+/-- A function of the program, as the graph wants it. -/
+def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List String) : String :=
+  let vars (p : String) (n : Nat) := (List.range n).map (s!"{p}{·}")
+  let a := vars "a" sig.needs.length; let r := vars "r" reads.length; let w := vars "w" writes.length
+  let call := " ".intercalate (s!"_root_.{(underDot lean `run)}" :: a ++ r ++ w)
+  let arms := (List.range sig.outs.length).map fun i =>
+    s!" | ({inject sig.outs.length i "g"}, {tuple' (vars "n" writes.length)}, ()) => (⟨{i}, g⟩, {tuple' (r ++ vars "n" writes.length)})"
+  let arms := arms.map (·.replace ", ()) => " ", _) => ")
+  s!"({quote name}, (⟨⟨{ctxText sig.needs}, [{", ".intercalate (sig.outs.map fun (o, Γ) => s!"({quote o}, {ctxText Γ})")}]⟩, {
+    ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' a} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl⟩ : _root_.Tsunagi.Core.Fn tsuTypes))"
+
+@[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
+  unless (← getEnv).header.isModule do throwErrorAt x "write `module` in the first line of the file. Without it, all of Lean would be in the program"
+  let env ← getEnv
+  let early := "It would do things before the program begins, and nobody checks them"
+  for m in env.header.moduleNames do
+    unless trusted m do if ← beginsEarly m then throwErrorAt x "the file {m} has an `initialize`. {early}"
+  for a in [regularInitAttr, builtinInitAttr] do
+    unless (a.ext.getState env).2.isEmpty do throwErrorAt x "this file has an `initialize`. {early}"
+  let needs ← readVars needs
+  unless ["", "outside: outside"].contains needs do throwErrorAt x "`main` can only ask for `(outside : outside)`"
+  addPart x "main" needs [] b
+  let l := reached (← known)
+  unless l.any (·.name == "main") do return
+  let names ← say x (namesOf l); let fns ← say x (fnSigs names l); let cells ← say x (cellsOf names l)
+  let p : RawProg := ⟨names, ← say x (bodies names l)⟩
+  let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns)
+  for e in problems do logErrorAt x (readable e)
+  unless problems.isEmpty do return
+  unless (readProg p.text).toOption == some p do throwErrorAt x "the graph would not come back from its text"
+  let types ← term s!"[{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
+  let own ← l.filterMapM fun
+    | .fn n l _ _ reads writes _ => return some (← term (wrapped cells ((fns.lookup n).getD ⟨[], []⟩) n l reads writes))
+    | _ => pure none
+  let own := own.toArray
+  let init ← term (tuple' (l.filterMap fun | .cell _ l _ => some s!"_root_.{underDot l `init}" | _ => none))
+  let t := mkIdent `tsuTypes
+  elabCommand (← `(public abbrev $t : _root_.Tsunagi.Core.Types := $types))
+  -- With names of their own, so that tests can look at them.
+  let g := mkIdent `tsuGraph; let f := mkIdent `tsuFunctions
+  elabCommand (← `(public def $g : _root_.String := $(Syntax.mkStrLit p.text)))
+  elabCommand (← `(public def $f : _root_.List (_root_.String × _root_.Tsunagi.Core.Fn $t) := [$own,*]))
+  elabCommand (← `(public def $(mkIdent `main) : _root_.IO _root_.UInt32 :=
+    _root_.Tsunagi.Core.serveText $t $f $(← term (ctxText cells)) $init $g))
+end Tsunagi.Core
+end

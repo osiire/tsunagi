@@ -1,0 +1,79 @@
+name = "programs"
+defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[require]]
+name = "tsunagi-http"
+path = "../http"
+
+# Libraries for some of the programs.
+[[lean_lib]]
+name = "shared"
+roots = ["Counts", "Lines"]
+
+[[lean_exe]]
+name = "memo"
+root = "Memo"
+
+[[lean_exe]]
+name = "site"
+root = "Site"
+
+[[lean_exe]]
+name = "chat"
+root = "Chat"
+
+[[lean_exe]]
+name = "front"
+root = "Front"
+
+[[lean_exe]]
+name = "files"
+root = "Files"
+
+[[lean_exe]]
+name = "proxy"
+root = "Proxy"
+
+[[lean_exe]]
+name = "visits"
+root = "Visits"
+
+[[lean_exe]]
+name = "store"
+root = "Store"
+
+[[lean_exe]]
+name = "sizes"
+root = "Sizes"
+
+[[lean_exe]]
+name = "limited"
+root = "Limited"
+
+[[lean_exe]]
+name = "names"
+root = "Names"
+
+[[lean_exe]]
+name = "watch"
+root = "Watch"
+
+[[lean_exe]]
+name = "status"
+root = "Status"
+
+[[lean_exe]]
+name = "meter"
+root = "Meter"
+
+[[lean_exe]]
+name = "mirror"
+root = "Mirror"
+
+[[lean_exe]]
+name = "fetch"
+root = "Fetch"

@@ -1,0 +1,14 @@
+name = "tsunagi-http"
+version = "0.1.0"
+description = "A small web server's side of HTTP for Tsunagi: one answer for each connection, also over TLS"
+keywords = ["linux", "http", "networking"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiHttp"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiHttp"
+globs = ["TsunagiHttp.*"]
