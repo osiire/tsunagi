@@ -1,15 +1,16 @@
 """Tests programs/Memo.lean like a browser would use it, and with what a browser would not send.
-usage: MADE=DIRECTORY python3 -B tests/memo.py PORT [tls] (see all.sh)"""
+usage: MADE=DIRECTORY python3 -B tests/memo.py PORT [tls] (see all.sh)
+With `postgres` in place of `tls` it is programs/MemoPostgres.lean: `tests/postgres/memo.py` makes the server for it."""
 import datetime, html, http.client, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlencode
-PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; SCHEME = "https" if TLS else "http"
+PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; TABLE = sys.argv[2:] == ["postgres"]; SCHEME = "https" if TLS else "http"
 d = tempfile.mkdtemp()
 bad = 0
 def check(name, good, got=""):
     global bad
     bad += not good
     print("ok" if good else "FAIL", name, "" if good else repr(got)[:600], flush=True)
-shutil.copy(os.environ["MADE"] + "/memo", d + "/memo")  # with this port
+shutil.copy(os.environ["MADE"] + ("/memopostgres" if TABLE else "/memo"), d + "/memo")  # with this port
 work = d + "/work"; os.mkdir(work)
 if TLS:
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=memo", "-days", "9", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", d + "/key", "-out", d + "/cert"], check=True, capture_output=True)
@@ -19,11 +20,31 @@ def files(where):
 def connect():
     s = socket.create_connection(("127.0.0.1", PORT), timeout=30)
     return trust.wrap_socket(s, server_hostname="127.0.0.1", suppress_ragged_eofs=False) if TLS else s
+def sql(text, where="postgres"):
+    r = subprocess.run(["docker", "exec", "-i", os.environ["SERVER"], "psql", "-U", "postgres", "-d", where, "-qAt", "-v", "ON_ERROR_STOP=1"], input=text, capture_output=True, text=True)
+    if r.returncode: raise RuntimeError(r.stderr)
+    return r.stdout
+databases = {}
+def database(where):
+    """Each directory has a database of its own."""
+    if where not in databases: databases[where] = f"memo{len(databases)}"; sql(f"create database {databases[where]}")
+    return databases[where]
+def env(where): return {**os.environ, "PGDATABASE": database(where)} if TABLE else None
+def saved(where):
+    """All that is kept: a line for each, first its number, and the text at the end."""
+    if TABLE: return sql("select id, text from memo order by id", database(where)).replace("|", "\t")
+    return open(where + "/.memos").read().split("\n", 1)[1]
+def put(where, times, texts_):
+    """Memos that are there before the program starts."""
+    if not TABLE:
+        with open(where + "/.memos", "w") as f: f.write(f"memos 1 {len(times) + 1}\n"); f.writelines(f"{i + 1}\t{t}\t{t}\t1\t-\t{x}\n" for i, (t, x) in enumerate(zip(times, texts_)))
+        return
+    start(where); stop(); sql("copy memo (made, changed, rev, trash, text, key) from stdin;\n" + "".join(f"{t}\t{t}\t1\tf\t{x}\t{x.lower()}\n" for t, x in zip(times, texts_)) + "\\.\n", database(where))
 server = None
 def start(where=None, wait=True):
     global server
     files(where or work)
-    server = subprocess.Popen([d + "/memo"], cwd=where or work, stderr=subprocess.PIPE)
+    server = subprocess.Popen([d + "/memo"], cwd=where or work, env=env(where or work), stderr=subprocess.PIPE)
     if wait: server.stderr.readline()
 def stop(sig=signal.SIGKILL): server.send_signal(sig); server.wait()
 def ask(method, path, body=None, host=None, **headers):
@@ -120,7 +141,7 @@ try:
     for i in ids(get("/")[1])[:2]: post("/trash", id=i); post("/purge", id=i)
     # again
     before = get("/")[1]; stop(); start(); check("the same after a new start", get("/")[1] == before)
-    other = subprocess.run([d + "/memo"], cwd=work, capture_output=True, timeout=10)
+    other = subprocess.run([d + "/memo"], cwd=work, env=env(work), capture_output=True, timeout=10)
     check("a second one says why it cannot start", other.returncode == 1 and "in use" in other.stderr.decode(), other.stderr.decode())
     # many at once, and the end comes at any moment: what was confirmed is there
     for turn in range(4):
@@ -136,21 +157,27 @@ try:
         for t in ts: t.start()
         time.sleep(.4 + random.random() / 3); stop()
         for t in ts: t.join()
-        start(); file = open(work + "/.memos").read(); numbers = [l.split("\t")[0] for l in file.split("\n")[1:-1]]
+        start(); file = saved(work); numbers = [l.split("\t")[0] for l in file.split("\n")[:-1] if "\t" in l]
         check(f"killed after {len(said)} memos: none is lost", said and all(t + "\n" in file for t in said) and len(set(numbers)) == len(numbers))
     page = get("/?q=-e")[1]; total = int(re.search(r"(\d+) found", page)[1])
     seen, skip = [], 0
     while got := ids(get(f"/?q=-e&skip={skip}")[1]): seen += got; skip += 50
     check("pages show each memo once", len(seen) == len(set(seen)) == total, (len(seen), total))
     # it cannot save
-    before = open(work + "/.memos").read(); os.chmod(work, 0o500)
-    s, page, _ = post("/add", text="大事な文章<"); os.chmod(work, 0o700)
-    check("if it cannot save, it says so and gives the text back", s == 500 and "大事な文章&lt;</textarea>" in page and search("大事な文章") == [] and open(work + "/.memos").read() == before, (s, page))
+    before = saved(work)
+    if TABLE: sql("alter table memo add constraint closed check (false) not valid", database(work))
+    os.chmod(work, 0o500)
+    s, page, _ = post("/add", text="大事な文章<"); os.chmod(work, 0o700); same = saved(work) == before
+    if TABLE: sql("alter table memo drop constraint closed", database(work))
+    check("if it cannot save, it says so and gives the text back", s == 500 and "大事な文章&lt;</textarea>" in page and search("大事な文章") == [] and same, (s, page))
     check("and goes on", post("/add", text="つぎ")[0] == 303 and search("つぎ") == ["つぎ"])
     stop()
     # a damaged file
-    good = open(work + "/.memos", "rb").read()
-    for name, data in [("cut off", good[:-5]), ("empty", b""), ("another file", b"hello\n"), ("no text", good + b"\xff\n")]:
+    if TABLE:
+        w = tempfile.mkdtemp(dir=d); sql("create table memo (x int); insert into memo values (1)", database(w))
+        p = subprocess.run([d + "/memo"], cwd=w, env=env(w), capture_output=True, timeout=10); check("does not take the table of another", p.returncode == 1 and "42703" in p.stderr.decode() and sql("select x from memo", database(w)) == "1\n", p.stderr)
+    good = b"" if TABLE else open(work + "/.memos", "rb").read()
+    for name, data in [] if TABLE else [("cut off", good[:-5]), ("empty", b""), ("another file", b"hello\n"), ("no text", good + b"\xff\n")]:
         w = tempfile.mkdtemp(dir=d); open(w + "/.memos", "wb").write(data)
         p = subprocess.run([d + "/memo"], cwd=w, capture_output=True, timeout=10)
         check(f"does not write over a file that is {name}", p.returncode == 1 and "not a file of this program" in p.stderr.decode() and open(w + "/.memos", "rb").read() == data, p.stderr)
@@ -172,7 +199,7 @@ try:
         if i % 100 == 99: stop(); start(w)
     got, skip = [], 0
     while p := texts(get(f"/?skip={skip}")[1]): got += p; skip += 50
-    check(f"{len(model)} memos like the model", sorted(got) == sorted(model.values()) and sorted(texts(get("/trash")[1])) == sorted(trash.values()))
+    check(f"{len(model)} memos like the model", sorted(got) == sorted(model.values()) and sorted(sum((texts(get(f"/trash?skip={i}")[1]) for i in range(0, len(trash) + 50, 50)), [])) == sorted(trash.values()))
     fold = lambda s: "".join(chr(ord(c) - 0xFEE0) if "！" <= c <= "～" else " " if c == "\u3000" else c for c in s).lower()
     wrong = []
     for q in ["a", "A", "あ", "ab", "< &", "\\n", "漢 a", "😀", "#", "%", "a b", "ａ"]:
@@ -195,21 +222,20 @@ try:
         os.remove(w + "/.key.pem"); time.sleep(11); check("without files it goes on", now() == open(d + "/next.pem").read()); stop()
     # dates
     w = tempfile.mkdtemp(dir=d); moments = [0, 951782399, 951782400, 951868800, 1709164800, 1709251199, 1767193199, 1767193200, 4107542400] + [random.randrange(1 << 32) for _ in range(38)]
-    open(w + "/.memos", "w").write("memos 1 99\n" + "".join(f"{i+1}\t{t}\t{t}\t1\t-\tm\n" for i, t in enumerate(moments)))
+    put(w, moments, ["m"] * len(moments))
     start(w); got = re.findall("<time>(.*?)</time>", get("/")[1])
     want = [(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M") for t in sorted(moments, reverse=True)]
     check("dates like Python", got == want, list(zip(got, want))); stop()
     # speed with many
     w = tempfile.mkdtemp(dir=d); words = ["会議", "買い物", "idea", "本", "server", "東京", "明日"]
-    with open(w + "/.memos", "w") as f:
-        f.write("memos 1 10001\n"); f.writelines(f"{i}\t{i}\t{i}\t1\t-\t" + " ".join(random.choices(words, k=60)) + "\n" for i in range(1, 10001))
+    many = [" ".join(random.choices(words, k=60)) for _ in range(10000)]; put(w, range(1, 10001), many)
     t = time.time(); start(w); get("/"); up = time.time() - t
     def ms(f, n=15):
         l = []
         for _ in range(n): t = time.time(); f(); l.append((time.time() - t) * 1000)
         return sorted(l)[n // 2]
     a, b, c = ms(lambda: get("/")), ms(lambda: get("/?q=" + quote("東京 server xyz"))), ms(lambda: post("/add", text="new"))
-    print(f"10000 memos, {os.path.getsize(w + '/.memos') / 1e6:.1f} MB: start {up * 1000:.0f} ms, page {a:.0f} ms, search {b:.0f} ms, write {c:.0f} ms")
+    print(f"10000 memos, {sum(len(x.encode()) for x in many) / 1e6:.1f} MB: start {up * 1000:.0f} ms, page {a:.0f} ms, search {b:.0f} ms, write {c:.0f} ms")
     check("fast enough", max(a, b, c) < 500)
     rss = int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{server.pid}/status").read())[1]) // 1024; print("memory", rss, "MB")
 finally:

@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18246 must be free. The real PostgreSQL has a test of its own, `tests/postgres/real.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18246 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py` and `tests/postgres/memo.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -22,7 +22,7 @@ cd "$d/p" || exit 1
 # Once more with the OpenSSL that comes with Lean.
 sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
 port() { sed -i "s/$2/$3/" "$1.lean"; }
-port Files 18080 18220; port Proxy 18080 18222; port Proxy 18081 18223; port Visits 18080 18224; port Store 18086 18235; port Memo 18088 18231; port Site '1808\([0-2]\)' '1806\1'
+port Files 18080 18220; port Proxy 18080 18222; port Proxy 18081 18223; port Visits 18080 18224; port Store 18086 18235; port MemoPages 18088 18231; port Site '1808\([0-2]\)' '1806\1'
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 export MADE="$d/p/.lake/build/bin"

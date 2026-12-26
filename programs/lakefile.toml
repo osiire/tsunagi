@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres"]
 
 [[require]]
 name = "tsunagi"
@@ -16,7 +16,8 @@ path = "../postgres"
 # Libraries for some of the programs.
 [[lean_lib]]
 name = "shared"
-roots = ["Counts", "Lines"]
+roots = ["Counts", "Lines", "MemoApp"]
+globs = ["Counts", "Lines", "MemoPages", "MemoFile", "MemoApp"]
 
 [[lean_exe]]
 name = "memo"
@@ -85,3 +86,7 @@ root = "Fetch"
 [[lean_exe]]
 name = "ledger"
 root = "Ledger"
+
+[[lean_exe]]
+name = "memopostgres"
+root = "MemoPostgres"

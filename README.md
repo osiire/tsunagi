@@ -35,7 +35,7 @@ Tsunagi itself was made together with Claude, the AI of Anthropic.
 | `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns` and `tls`. **How to write a program: `Tsunagi/README.md`** |
 | `http/` | The package `tsunagi-http`: HTTP for small servers |
 | `postgres/` | The package `tsunagi-postgres`: PostgreSQL on the same computer |
-| `programs/` | Examples: a web app for memos (`Memo.lean`), a small database (`Store.lean`), a copy of a directory (`Mirror.lean`), `https` pages (`Fetch.lean`), load in the terminal (`Meter.lean`), accounts in PostgreSQL (`Ledger.lean`), and more |
+| `programs/` | Examples: a web app for memos (`Memo.lean`, and `MemoPostgres.lean` with a database), a small database (`Store.lean`), a copy of a directory (`Mirror.lean`), `https` pages (`Fetch.lean`), load in the terminal (`Meter.lean`), accounts in PostgreSQL (`Ledger.lean`), and more |
 | `tests/` | The tests |
 
 It needs Linux 7.0 or later on x86-64, `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
