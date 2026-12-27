@@ -69,7 +69,7 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
 
-Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
+Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. Other threads do that (`apart`), so nobody else waits meanwhile; `tsu threads 8` says how many there are. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
 
 What it does without being asked:
 

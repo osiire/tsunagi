@@ -41,6 +41,7 @@ memo() { python3 -B tests/memo.py 18231 && python3 -B tests/memo.py 18231 tls; }
 run memo memo
 run site python3 -B "$d/site.py" "$MADE/site" 0
 run pack python3 -B tests/pack.py
+run packapart python3 -B tests/pack.py apart
 run refuse python3 -B tests/refuse.py
 run places python3 -B tests/places.py
 run tasks python3 -B tests/network.py 18236

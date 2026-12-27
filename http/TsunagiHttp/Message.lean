@@ -360,6 +360,11 @@ structure Out where
   /-- What has come of the next request, if the connection stays. -/
   next : Option ByteArray := none
 
+/-- What has to be packed first, if it is long enough to give it to another thread. -/
+def Out.toPack (out : Out) (data : ByteArray) : Option gzip.Packing := if out.bare || data.size < leastPacked then none else out.pack
+/-- A piece that is packed already. -/
+def Out.packed (out : Out) (packing : gzip.Packing) (data : ByteArray) : Out × ByteArray :=
+  ({ out with pack := some packing }, if out.chunked then chunkOf data else data)
 /-- A piece of the body as it goes over the connection. -/
 def Out.wrap (out : Out) (data : ByteArray) : Out × ByteArray :=
   if out.bare || data.isEmpty then (out, .empty) else

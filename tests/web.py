@@ -163,6 +163,17 @@ try:
     check("the tag of an answer too", (get(b"/small", Z)[1]["etag"], get(b"/small")[1]["etag"]) == ('W/"1"', '"1"'))
     a = get(b"/small", Z, b'If-None-Match: W/"1"'); check("304 for an answer of the program", a[0] == 304 and "content-encoding" not in a[1], a)
     a = get(b"/long.txt", Z, b"Range: bytes=5-9"); check("a range is not packed", a[0] == 206 and a[2] == text[5:10] and "content-encoding" not in a[1], a)
+    a = get(b"/numbers/100", Z); check("a short piece", gzip.decompress(a[2]) == b"".join(b"%d\n" % i for i in range(100)), a)
+    def busy(): return {int(t): sum(map(int, open(f"/proc/{p.pid}/task/{t}/stat").read().rsplit(")", 1)[1].split()[11:13])) for t in os.listdir(f"/proc/{p.pid}/task")}
+    def packs(path):
+        with connect(30) as s:
+            r = Reader(s)
+            for _ in range(8): s.sendall(b"GET " + path + b" HTTP/1.1\r\n" + Z + b"\r\n" + H + b"\r\n"); r.answer()
+    for path in (b"/long.txt", b"/large", b"/numbers/50000", b"/small"):
+        x = busy()
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for _ in range(60 if path == b"/small" else 1): list(pool.map(packs, [path] * 4))
+        used = sorted((v - x.get(t, 0) for t, v in busy().items()), reverse=True); check(f"four other threads pack {path.decode()}", sum(v > 1 for v in used) >= 4, used)
     # Events
     class Listener:
         def __init__(self, *headers):

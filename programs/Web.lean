@@ -42,11 +42,16 @@ tsu part upload (conn : http.owing) -> done (conn : http.owing, answer : http.An
       | gone => close it=conn; return gone
     count
 
-tsu function start -> ok (answer : http.Answer, at_ : nat) := ok (http.Answer.text "").packed 0
 tsu function next (at_ : nat, most : nat) -> ok (data : bytes, at_ : nat) | done :=
   if at_ ≥ most then done else
   let last := min most (at_ + 1000)
   ok (String.join ((List.range' at_ (last - at_)).map fun n => s!"{n}\n")).toUTF8 last
+
+/-- the answer, with the first of them in it -/
+tsu function start (most : nat) -> ok (answer : http.Answer, at_ : nat) :=
+  match (next.run 0 most).1 with
+  | .inl (data, at_, _) => ok { http.Answer.text "" with body := data, packs := true } at_
+  | .inr _ => ok (http.Answer.text "").packed 0
 
 /-- numbers, one to a line, made while they are sent -/
 tsu part numbers (conn : http.owing, most : nat) -> next (conn : http.client) | over

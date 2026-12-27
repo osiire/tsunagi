@@ -425,7 +425,7 @@ theorem unpacked_most {data : ByteArray} {most : Nat} {out : ByteArray} (h : unp
 
 /-! ## For parts
 
-To pack takes time, about 4 ms for 64 KB, and the other tasks wait meanwhile. So for more than that take `begin`, `piece` for each 64 KB or so, and `finish`, and let the others go on between them. -/
+To pack takes time, about 4 ms for 64 KB, and the other tasks wait meanwhile. So for more than that take `begin`, `piece` for each 64 KB or so, and `finish`, and let the others go on between them. Or take `packApart`, `pieceApart` and `unpackApart`: they do the same in another thread, and only the task that asks waits. That is worth it from about a thousand bytes on. -/
 
 /-- all of `data`, as a gzip file -/
 tsu function pack (data : bytes) -> ok (data : bytes) := ok (pack data)
@@ -435,6 +435,13 @@ tsu function begin -> ok (packing : Packing, data : bytes) := ok {} start
 tsu function piece (packing : Packing, data : bytes) -> ok (packing : Packing, data : bytes) := let (p, out) := packing.add data; ok p out
 /-- what is in a gzip file, or in some that stand one behind the other. `tooLong`: it would be more than `most` bytes, and it stops there. `bad`: it is broken, not whole, or something else -/
 tsu function unpack (data : bytes, most : nat) -> ok (data : bytes) | tooLong | bad :=
+  match unpacked data most with | .ok out => ok out | .error .tooLong => tooLong | .error .bad => bad
+/-- `pack`, in another thread -/
+tsu function packApart (data : bytes) -> ok (data : bytes) apart := ok (pack data)
+/-- `piece`, in another thread -/
+tsu function pieceApart (packing : Packing, data : bytes) -> ok (packing : Packing, data : bytes) apart := let (p, out) := packing.add data; ok p out
+/-- `unpack`, in another thread. So a file that was made to take long keeps only one thread busy -/
+tsu function unpackApart (data : bytes, most : nat) -> ok (data : bytes) | tooLong | bad apart :=
   match unpacked data most with | .ok out => ok out | .error .tooLong => tooLong | .error .bad => bad
 /-- what belongs behind the last piece -/
 tsu function finish (packing : Packing) -> ok (data : bytes) := ok packing.stop

@@ -50,11 +50,14 @@ tsu function none -> ok (data : bytes) := ok .empty
 /-- nobody has looked at what this request says -/
 tsu function unread -> ok (now : Exchange) := ok {}
 /-- how a piece of the body goes over the connection -/
-tsu function portion (out : Out, data : bytes) -> ok (out : Out, data : bytes) | nothing (out : Out) | tooMuch :=
+tsu function portion (out : Out, data : bytes) -> ok (out : Out, data : bytes) | pack (out : Out, packing : gzip.Packing, data : bytes) | nothing (out : Out) | tooMuch :=
   if out.left.any (· < data.size) then tooMuch else
   let out := { out with left := out.left.map (· - data.size) }
   if out.bare || data.isEmpty then nothing out
-  else let (out, data) := out.wrap data; ok out data
+  else match out.toPack data with
+  | some packing => pack out packing data
+  | none => let (out, data) := out.wrap data; ok out data
+tsu function packedPortion (out : Out, packing : gzip.Packing, data : bytes) -> ok (out : Out, data : bytes) := let (out, data) := out.packed packing data; ok out data
 /-- what comes behind the whole body. `short`: some of it is missing -/
 tsu function finishing (out : Out) -> send (data : bytes) | nothing | short :=
   if out.bare then nothing
@@ -168,6 +171,7 @@ tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sendin
   portion
     | tooMuch => sending.make it=conn; return tooMuch
     | nothing => sending.make it=conn; return ok
+    | pack => gzip.pieceApart; packedPortion
   net.sendAll
     | failed => close it=conn; return failed
   sending.make it=conn
