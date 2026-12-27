@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as d:
         sql(f"insert into staff values ('{OID}', 'Ann <b>&')"); r = ask("/", s); check("in the table, and in at once", r.status == 200 and "Hello, Ann &lt;b&gt;&amp;." in r.text, (r.status, r.text))
         sql("delete from staff"); check("out of it, and out at once", ask("/", s).status == 403)
         sql(f"insert into staff values ('{OID}', 'Ann'), (gen_random_uuid(), 'Bob')"); r = ask("/", s); check("in again, under the own name", r.status == 200 and "Ann" in r.text and "Bob" not in r.text)
-        check("another site cannot log out", ask("/leave", s, "POST", Sec_Fetch_Site="cross-site").status == 403); r = ask("/leave", s, "POST", Sec_Fetch_Site="same-origin"); check("log out", r.status == 303 and r.set == {"__Host-session": ""})
+        check("another site cannot log out", ask("/leave", s, "POST", Sec_Fetch_Site="cross-site").status == 403 and ask("/leave", s, "POST", Origin="https://evil.example").status == 403); r = ask("/leave", s, "POST", Sec_Fetch_Site="same-origin"); check("log out", r.status == 303 and r.set == {"__Host-session": ""})
         sql("alter table staff rename to gone"); r = ask("/", s); check("without the table nobody gets in", r.status == 503, r.status)
         sql("alter table gone rename to staff"); check("with it again", ask("/", s).status == 200)
         docker("stop", "-t", "2", NAME); r = ask("/", s); check("without the database nobody gets in", r.status == 503, r.status)

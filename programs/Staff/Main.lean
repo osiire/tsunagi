@@ -42,10 +42,10 @@ def page (status : Nat) (body : http.Html) : http.Answer :=
 def leaving : http.Html := .fixed "<form method=\"post\" action=\"/leave\"><button>Log out</button></form>"
 
 tsu function route (request : http.Request) -> back | leave | start | foreign | nowhere :=
+  if request.foreign then foreign else
   match request.method, request.path with
   | "GET", "/login/back" => back
-  -- Browsers say where a form comes from.
-  | "POST", "/leave" => if (request.header "sec-fetch-site").all (· == "same-origin") then leave else foreign
+  | "POST", "/leave" => leave
   | _, "/" => if request.reads then start else nowhere
   | _, _ => nowhere
 tsu function startPage (name : text) -> ok (answer : http.Answer) := ok (page 200 (.fixed "<p>Hello, " ++ .esc name ++ .fixed ".</p>" ++ leaving))

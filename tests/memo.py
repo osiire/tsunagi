@@ -104,7 +104,7 @@ try:
     s, _, h = post("/add", text="  \n "); check("nothing written", s == 303 and len(ids(get("/")[1])) == 2)
     # others
     n = len(ids(get("/")[1]))
-    check("another site", ask("POST", "/add", {"text": "x"}, Origin="http://evil.example")[0] == 403 and ask("POST", "/add", {"text": "x"}, Origin="null")[0] == 403)
+    check("another site", ask("POST", "/add", {"text": "x"}, Origin="http://evil.example")[0] == 403 and ask("POST", "/add", {"text": "x"}, Origin="null")[0] == 403 and ask("POST", "/add", {"text": "x"}, Sec_Fetch_Site="cross-site")[0] == 403)
     if TLS: check("the same site, but without TLS", ask("POST", "/add", {"text": "x"}, Origin=f"http://127.0.0.1:{PORT}")[0] == 403)
     check("another name for this computer", ask("GET", "/", host="evil.example")[0] == 403 and ask("POST", "/add", {"text": "x"}, host=f"evil.example:{PORT}")[0] == 403)
     check("nothing changed", len(ids(get("/")[1])) == n)

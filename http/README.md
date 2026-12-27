@@ -138,6 +138,18 @@ Whatever `line` writes is read as the same again (`json.read_line`), as long as 
 
 `request.cookie "name"` is the value of a cookie, and `answer.setCookie "name" "any text" seconds` gives the browser one. It is `HttpOnly`, `SameSite=Lax` and `Secure`; for `http://localhost` add `(safe := false)`. `answer.dropCookie "name"` takes it away. The browser can change what is in it, so sign what you must be able to believe. `tsunagi-oidc` does that for logins.
 
+## Forms on other sites
+
+Any site can make a browser send us a form, and the browser adds our cookies to it (CSRF). `request.foreign` says whether that has happened, from what the browser tells (`Sec-Fetch-Site`, or else `Origin`). **Ask it first in the function that looks at the path**, and answer with 403. Then no form needs a secret number in it:
+
+    tsu function route (request : http.Request) -> foreign | save | start :=
+      if request.foreign then foreign else ...
+
+- `GET` and `HEAD` are never `foreign`. So change nothing at one of them.
+- A program that is reached over TLS alone says so, `request.foreign "https://"`. Then a page that came without TLS is another site, also for browsers that only send `Origin`.
+- A proxy must pass on the `Host` that the browser wrote. If it does not, browsers that only send `Origin` are refused.
+- What comes with neither header passes, such as `curl`: it has no cookies of a user. A browser that is so old is not protected by this.
+
 ## What it does without being asked
 
 - It refuses what two servers could read in two ways, since a request could be hidden in it: two lengths, a length and chunks, a space before the colon, folded lines, lines that end without CR, two `Host`. It is more strict there than nginx.

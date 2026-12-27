@@ -110,6 +110,7 @@ try:
         # who does not know the key
         wrong = "0" * 32; check("without the key: nothing", [ask("GET", f"/c/{k}/{p}")[0] for k in (wrong, "x", "%27") for p in ("events", "calendar.ics")] == [404] * 6 and put(wrong, event("eventone1"))[0] == 404 and remove(wrong, "eventone1", 1)[0] == 404)
         check("another site", ask("POST", "/new", {"name": "x"}, Origin="http://evil.example")[0] == 403 and ask("POST", "/new", {"name": "x"}, Origin="null")[0] == 403 and ask("POST", "/new", {"name": "x"}, Origin=f"http://{HOST}")[0] == 200)
+        check("another computer of the same domain", ask("POST", "/new", {"name": "x"}, Sec_Fetch_Site="same-site", Origin=f"http://{HOST}")[0] == 403)
         check("a change needs POST", ask("GET", f"/c/{key}/put")[0] == 404 and ask("GET", "/new")[0] == 404 and ask("POST", "/new", {"name": ""})[0] == 400)
         # iCalendar
         k = new("a,b;c"); put(k, event("eventday1", title="旅行, 遠い;所\\" + "長" * 60, start="2026-12-30", stop="2026-12-31", note="x\ny")); put(k, event("eventweek1", repeats="weekly", till="2027-01-31"))

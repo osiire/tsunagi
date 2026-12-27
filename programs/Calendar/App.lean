@@ -10,7 +10,7 @@ open Tsunagi
 tsu function route (request : http.Request) -> page | script | style | make | events (key : text, name : text, seen : nat) | change (act : text, key : text) | feed (key : text) | nowhere | foreign | bad :=
   let r := request
   -- The key is a secret that other sites do not know, but anybody can ask for a new calendar.
-  if r.method == "POST" && !(r.all "origin").all (fun o => o.toLower == "http://" ++ r.host || o.toLower == "https://" ++ r.host) then foreign else
+  if r.foreign then foreign else
   match r.path.splitOn "/", r.method == "POST", r.reads with
   | ["", ""], false, true | ["", "c", _], false, true => page
   | ["", "app.js"], false, true => script

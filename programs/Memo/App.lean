@@ -27,10 +27,9 @@ tsu part giveUp (why : text) -> never
 /-- `foreign`: another site made the browser send this -/
 tsu function route (request : http.Request, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=
   let r := request
-  if !ours.contains r.host then foreign
+  if !ours.contains r.host || r.foreign scheme then foreign
   else if r.method == "POST" then
-    if !(r.all "origin").all fun o => ours.any fun h => o == scheme ++ h then foreign
-    else if ["/add", "/save", "/trash", "/restore", "/purge"].contains r.target then post r.target else nowhere
+    if ["/add", "/save", "/trash", "/restore", "/purge"].contains r.target then post r.target else nowhere
   else if !r.reads then bad
   else match r.fields with
   | none => bad

@@ -31,7 +31,8 @@ tsu function taken (config : Config) -> ok (address : address, login : oidc.Conf
 tsu log cannotStart error "cannot start" (why : text)
 tsu log notIn warn "somebody could not log in" (why : text)
 
-tsu function route (request : http.Request) -> back | other := if request.path == "/login/back" then back else other
+tsu function route (request : http.Request) -> back | other | foreign := if request.foreign then foreign else if request.path == "/login/back" then back else other
+tsu function notFromThere -> ok (answer : http.Answer) := ok (.text "This cannot be used from another site.\n" 403)
 tsu function hello (user : oidc.User) -> ok (answer : http.Answer) := ok (oidc.private_ (.text s!"hello, {user.name}\n"))
 
 tsu part answerTo (request : http.Request) -> ok (answer : http.Answer)
@@ -40,6 +41,7 @@ tsu part answerTo (request : http.Request) -> ok (answer : http.Answer)
       oidc.back seconds=10
         | no => notIn; return ok
       return ok
+    | foreign => notFromThere; return ok
   oidc.who
     | unknown => oidc.enter; return ok
   -- Everybody of the tenant gets here. Look now whether `user.oid` may come in.
@@ -103,6 +105,6 @@ An `oidc.User` has `oid`, `name` and `account`. **Know people by `oid` alone**: 
 - That it was this browser that began the login (`state`), that the token is for this login (`nonce`), and that the code is of no use for others (PKCE).
 - That the token is from your tenant and for your program, and is not over. It comes from Entra ID itself over TLS, whose certificate must be good and not called back. So its signature is not looked at, which OpenID Connect Core 3.1.3.7 allows. Never give `userIn` a token that came in another way.
 - After the login the browser goes only to a page of this server (`backTo_ours`, proved).
-- `SameSite=Lax` keeps the cookie away from forms on other sites. Do nothing at a `GET` that changes something, since links from other sites do have the cookie.
+- `SameSite=Lax` keeps the cookie away from forms on other sites, but not from those on other computers of the same domain. So refuse what is `request.foreign` (see `../http/README.md`), and change nothing at a `GET`, since links from other sites do have the cookie.
 
 What is missing is in `../LIMITS.md`. The tests are `tests/oidc.py`, and `tests/postgres/staff.py` with a real PostgreSQL.
