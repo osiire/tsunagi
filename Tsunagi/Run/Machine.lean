@@ -86,7 +86,8 @@ inductive Turn (P : Prog T)
   | wait (until_ : Nat) (ready timeout : At P)
   | listen (until_ : Nat) (key : Nat) (ready told timeout : At P)
   | tell (key : Nat) (a : At P)
-  | serve (listener : Handle) (most : Nat) (connection : Handle → At P) (err : Reason → At P)
+  | serve (listener : Handle) (most : Nat) (key : Option Nat) (connection : Handle → At P) (after_ : Ending → At P)
+  | count (a : Nat → At P)
   | split (here new : At P)
   /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
   `here`: without other threads. -/
@@ -121,7 +122,8 @@ where
       | .listen until_ key ready told timeout => .listen until_ key ((same ▸ ready : Did T block.sig).go block rest stack)
           ((same ▸ told : Did T block.sig).go block rest stack) ((same ▸ timeout : Did T block.sig).go block rest stack)
       | .tell key d => .tell key ((same ▸ d : Did T block.sig).go block rest stack)
-      | .serve listener most connection err => .serve listener most
+      | .count d => .count fun n => (same ▸ d n : Did T block.sig).go block rest stack
+      | .serve listener most key connection err => .serve listener most key
           (fun c => (same ▸ connection c : Did T block.sig).go block rest stack) (fun why => (same ▸ err why : Did T block.sig).go block rest stack)
       | .split here new => .split ((same ▸ here : Did T block.sig).go block rest stack) ((same ▸ new : Did T block.sig).go block rest stack)
       | .finish => .finish
@@ -204,13 +206,21 @@ def Ears.drop (e : Ears) (key id : Nat) : Ears := e.alter key fun
 structure Server (P : Prog T) where
   listener : Handle
   most : Nat
+  /-- Who says `tell` with it ends the serving. -/
+  key : Option Nat
   connection : Handle → At P
-  err : Reason → At P
+  /-- How the task goes on that wanted to serve. -/
+  after_ : Ending → At P
+  /-- Somebody has said that it is to end. -/
+  stopping : Bool := false
   live : Nat := 0
   /-- `accept` failed, and may work again when a task is over. -/
   paused : Bool := false
   /-- Whether epoll looks at the listener. -/
   listens : Bool := true
+
+/-- Somebody has said `tell` with this key. -/
+def Server.hears (key : Nat) (s : Server P) : Server P := if s.key == some key then { s with stopping := true } else s
 
 /-- The threads of a program: one that has everything, and others that only do jobs. Each has a `Machine` of its own. -/
 inductive Role (P : Prog T)
@@ -288,13 +298,16 @@ def Machine.run : Machine P → At P × Bool → Talk (Next P)
         .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout heard, fun _ => none, some key, counts⟩, id + 1, server, none, todo, knock, ears.add key id, told, futures, came⟩
       | .tell key a => .done <|
         match ears[key]? with
-        | none => .go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩
-        | some ids => .go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears.erase key, ids.fold (fun l i => i :: l) told, futures, came⟩
+        | none => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, counts), todo, knock, ears, told, futures, came⟩
+        | some ids => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, counts), todo, knock, ears.erase key, ids.fold (fun l i => i :: l) told, futures, came⟩
       -- The new task waits for nothing, so it runs as soon as this one waits.
       | .split here new => .done <|
         .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent new new new, fun _ => none, none, false⟩, id + 1, server, some (here, counts), todo, knock, ears, told, futures, came⟩
-      | .serve listener most connection err => .done <|
-        .go ⟨epoll, role, all, loop, id, some { listener, most, connection, err }, none, todo, knock, ears, told, futures, came⟩
+      -- All others wait now, so they are all there.
+      | .count a => .done <|
+        .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.counts then n + 1 else n) 0), counts), todo, knock, ears, told, futures, came⟩
+      | .serve listener most key connection after_ => .done <|
+        .go ⟨epoll, role, all, loop, id, some { listener, most, key, connection, after_ }, none, todo, knock, ears, told, futures, came⟩
       | .apart _ _ here => .done <| .go ⟨epoll, role, all, loop, id, server, some (here, counts), todo, knock, ears, told, futures, came⟩
       | .report r => Machine.hear ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ r
       -- Without other threads, or in one of them, it is a task of its own here.
@@ -319,6 +332,11 @@ def Machine.run : Machine P → At P × Bool → Talk (Next P)
           none, todo, knock, ears, told, futures, came⟩
       | .exit status => .done (.exit status)
 
+/-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
+def Machine.stop (m : Machine P) (s : Server P) (how : Ending) : Talk (Next P) :=
+  .call (.epollCtl m.epoll .change s.listener.fd 0 0) fun _ =>
+    .done (.go { m with knock := false, server := none, current := some (s.after_ how, false) })
+
 /-- The listener is ready. -/
 def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
   .call (.accept s.listener.fd) fun
@@ -327,8 +345,7 @@ def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
     | .error e =>
       if acceptAgain.contains e then .done (.go { m with knock := false }) else
       if s.live > 0 then .done (.go { m with knock := false, server := some { s with paused := true } }) else
-      .call (.epollCtl m.epoll .change s.listener.fd 0 0) fun _ =>
-        .done (.go { m with knock := false, server := none, current := some (s.err (.of e), false) })
+      m.stop s (.failed (.of e))
 
 /-- Epoll looks at the listener as long as there is room for another task. -/
 def Machine.look (m : Machine P) : Talk (Machine P) :=
@@ -379,9 +396,9 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
       | some a => .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, w.task.counts), [], knock, ears, told, futures.erase future, came⟩)
       | none => broken "an answer is for somebody else"
     | _, _ => broken "nobody waits for an answer"
-  | m => match m.knock, m.server with
-    | true, some s => m.welcome s
-    | _, server => if server.isNone && m.loop.tasks.isEmpty && m.futures.isEmpty then idle m else m.look.bind Machine.sleep
+  | m => match m.server with
+    | some s => if s.stopping then m.stop s .told else if m.knock then m.welcome s else m.look.bind Machine.sleep
+    | none => if m.loop.tasks.isEmpty && m.futures.isEmpty then idle m else m.look.bind Machine.sleep
 where
   /-- There is no task any more, and nothing that one has asked for. A thread that does jobs waits for the next one. -/
   idle (m : Machine P) : Talk (Next P) := match m.role with

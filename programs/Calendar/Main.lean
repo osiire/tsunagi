@@ -33,7 +33,8 @@ tsu logged main
       startOn
         | failed => giveUp
       sayPlain
-      serve most=1000
+      serveOrTold most=1000 key=9
+        | told => close it=socket; finish
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
@@ -50,7 +51,8 @@ tsu logged main
       startOn
         | failed => giveUp
       sayTls
-      serve most=1000
+      serveOrTold most=1000 key=9
+        | told => close it=socket; finish
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish

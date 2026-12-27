@@ -333,7 +333,8 @@ def Turn.good (busy : Bool) (k : Kernel) (old : List UInt32) (k' : Kernel) : Tur
   | .wait _ ready timeout => ready.good k old k' ∧ timeout.good k old k'
   | .listen _ _ ready told timeout => ready.good k old k' ∧ told.good k old k' ∧ timeout.good k old k'
   | .tell _ a => a.good k old k'
-  | .serve listener _ connection err => busy = false ∧ listener.known = true ∧
+  | .count a => ∀ n, (a n).good k old k'
+  | .serve listener _ _ connection err => busy = false ∧ listener.known = true ∧
       (∀ why, (err why).good k old k' ∧ listener.fd ∈ (err why).fds) ∧
       Holds P.bases k' .listener listener ∧
       ∀ c, (connection c).fds = [c.fd] ∧ ∀ k, Holds P.bases k .connection c → (connection c).all (Holds P.bases k)
@@ -441,7 +442,8 @@ theorem At.node_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
       obtain ⟨⟨o, w⟩, none, rfl⟩ := g
       have := nothing (by simp [o]) w
       exact ⟨by rw [none, this.1, this.2]; rfl, rfl⟩
-    | serve listener most connection err =>
+    | count d => exact fun n => goes (d n) (g n)
+    | serve listener most key connection err =>
       obtain ⟨⟨f, w⟩, free, known, g, holds, conns⟩ := g
       have none := nothing (Bool.or_eq_true_iff.2 (.inr f)) w
       refine ⟨free, known, fun why => ⟨goes (err why) (g why).1, ?_⟩, holds, fun c => ?_⟩
@@ -531,6 +533,7 @@ theorem At.turn_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
     | (_, .wait ..), g => exact ⟨⟨g.1.1, g.1.2.perm p (.refl _)⟩, ⟨g.2.1, g.2.2.perm p (.refl _)⟩⟩
     | (_, .listen ..), g => exact ⟨⟨g.1.1, g.1.2.perm p (.refl _)⟩, ⟨g.2.1.1, g.2.1.2.perm p (.refl _)⟩, ⟨g.2.2.1, g.2.2.2.perm p (.refl _)⟩⟩
     | (_, .tell ..), g => exact ⟨g.1, g.2.perm p (.refl _)⟩
+    | (_, .count _), g => exact fun n => ⟨(g n).1, (g n).2.perm p (.refl _)⟩
     | (_, .serve ..), g => exact ⟨g.1, g.2.1, fun why => ⟨⟨(g.2.2.1 why).1.1, (g.2.2.1 why).1.2.perm p (.refl _)⟩, (g.2.2.1 why).2⟩, g.2.2.2⟩
     | (_, .split ..), g => exact ⟨by have := g.1; rw [this] at p; exact List.nil_perm.1 p, g.2⟩
     | (_, .finish), g => exact ⟨by have := g.1; rw [this] at p; exact List.nil_perm.1 p, g.2⟩
@@ -553,7 +556,7 @@ theorem Has.move {mine mine' : UInt32 → Prop} {l : List UInt32} (h : Has mine 
   ⟨h.1, fun fd => (to fd).trans (h.2 fd)⟩
 
 structure Server.good (k : Kernel) (mine : UInt32 → Prop) (s : Server P) : Prop where
-  owns : ∀ why, Has mine (s.err why).fds ∧ (s.err why).all (Holds P.bases k)
+  owns : ∀ how, Has mine (s.after_ how).fds ∧ (s.after_ how).all (Holds P.bases k)
   listener : Holds P.bases k .listener s.listener
   known : s.listener.known = true
   mine : mine s.listener.fd
@@ -666,6 +669,22 @@ theorem Machine.Rest.later (h : m.Rest k l) : Machine.Rest { m with id := m.id +
     · exact p
   | answer i => exact ⟨fun f => Nat.lt_succ_of_lt (p.1 f), p.2⟩
   | _ => exact p
+
+/-- Numbers of the server that say nothing of what is open. -/
+theorem Machine.Rest.count {m : Machine P} {k : Kernel} {l : List UInt32} (h : m.Rest k l) {s s' : Server P}
+    (f : m.server = some s) (li : s'.listener = s.listener) (c : s'.connection = s.connection) (r : s'.after_ = s.after_) :
+    Machine.Rest { m with server := some s' } k l := h.keep fun x mine _ p => by
+  cases x with
+  | server =>
+    simp only [Machine.part, f] at p
+    exact ⟨by rw [r]; exact p.owns, li ▸ p.listener, li ▸ p.known, by rw [li]; exact p.mine, c ▸ p.connection⟩
+  | _ => exact p
+
+/-- That the server is to end changes nothing in what it has. -/
+theorem Machine.Rest.hears (h : m.Rest k l) (key : Nat) : Machine.Rest { m with server := m.server.map (·.hears key) } k l := by
+  cases f : m.server with
+  | none => exact h.keep fun x mine _ p => by cases x <;> first | exact p | (simp only [Machine.part, f] at p; exact p)
+  | some s => exact h.count f (s' := s.hears key) (by unfold Server.hears; split <;> rfl) (by unfold Server.hears; split <;> rfl) (by unfold Server.hears; split <;> rfl)
 
 /-- The task that runs has changed something. -/
 theorem Machine.Rest.change (h : m.Rest k l) (c : Changed k l k' l') (there : ∀ fd ∈ l', k' fd ≠ none) : m.Rest k' l' := by
@@ -1010,7 +1029,12 @@ theorem Machine.run_safe (m : Machine P) (t : At P × Bool) {k : Kernel}
       (fun how c e => ⟨(g how c e).1, (g how c e).perm gb⟩) (fun _ _ e => by cases e)).keep fun _ _ _ p => p
   match turn, g with
   | .go b, g => cases role <;> exact on b _ _ g
-  | .tell key b, g => cases role <;> (dsimp only; split <;> exact on b _ _ g)
+  | .tell key b, g =>
+    have told_ (ears : Ears) (told : List Nat) :
+        Next.good k' (.go ⟨epoll, role, ⟨cells', pools'⟩, loop, id, server.map (·.hears key), some (b, counts), todo, knock, ears, told, futures, came⟩) :=
+      ⟨Machine.Rest.hears (m := ⟨epoll, role, ⟨cells', pools'⟩, loop, id, server, some (b, counts), todo, knock, ears, told, futures, came⟩) (on b ears told g).1 key, g.1⟩
+    cases role <;> (dsimp only; split <;> exact told_ _ _)
+  | .count b, g => cases role <;> exact on _ _ _ (g _)
   | .wait until_ ready timeout, g =>
     have := waits (onEvent ready timeout timeout) none until_ ears ready g.1 fun
       | .ready, _, e => by cases e; exact g.1
@@ -1101,18 +1125,18 @@ theorem Machine.run_safe (m : Machine P) (t : At P × Bool) {k : Kernel}
         exact ⟨t.keep fun _ _ _ p => p, g.1⟩
       · exact broken_safe _ _
     · exact broken_safe _ _
-  | .serve listener most connection err, ⟨free, known, errs, holds, conns⟩ =>
+  | .serve listener most key connection err, ⟨free, known, errs, holds, conns⟩ =>
     -- Whatever the reason will be, the same things are open.
     have free : server = none := by simpa using free
-    have h' := h.change (errs default).1.2 ((err default).all_open (errs default).1.1)
-    rw [← List.append_nil (err default).fds] at h'
-    suffices Next.good k' (.go ⟨epoll, role, ⟨cells', pools'⟩, loop, id, some { listener, most, connection, err }, none, todo, knock, ears, told, futures, came⟩) by cases role <;> exact this
+    have h' := h.change (errs .told).1.2 ((err .told).all_open (errs .told).1.1)
+    rw [← List.append_nil (err .told).fds] at h'
+    suffices Next.good k' (.go ⟨epoll, role, ⟨cells', pools'⟩, loop, id, some { listener, most, key, connection, after_ := err }, none, todo, knock, ears, told, futures, came⟩) by cases role <;> exact this
     refine h'.give .server (by simp) (fun x mine nc ne p => ?_) fun mine mine' p to _ => ?_
     · cases x <;> first | exact p | exact absurd rfl nc | exact absurd rfl ne
     · subst free
       have has why : Has mine' (err why).fds :=
-        ⟨(errs why).1.2.once, fun fd => by rw [to fd, (At.good.perm (errs default).1 (errs why).1).mem_iff]; exact or_iff_right (p fd)⟩
-      exact ⟨fun why => ⟨has why, (errs why).1.1⟩, holds, known, ((has default).2 _).2 (errs default).2, conns⟩
+        ⟨(errs why).1.2.once, fun fd => by rw [to fd, (At.good.perm (errs .told).1 (errs why).1).mem_iff]; exact or_iff_right (p fd)⟩
+      exact ⟨fun why => ⟨has why, (errs why).1.1⟩, holds, known, ((has .told).2 _).2 (errs .told).2, conns⟩
   | .split here new, ⟨none_, same, ⟨hf, ha⟩, nf, na⟩ =>
     subst same
     suffices Next.good k' (.go ⟨epoll, role, ⟨cells', pools'⟩, loop.park id 0 ⟨onEvent new new new, fun _ => none, none, false⟩, id + 1, server, some (here, counts), todo, knock, ears, told, futures, came⟩) by cases role <;> exact this
@@ -1156,15 +1180,20 @@ theorem Server.look_safe {m : Machine P} {k : Kernel} {l : List UInt32} (h : m.R
     simp [may.eq_def, Kernel.is, he, ep, hl, this, w, Phase.watchable, Phase.isSocket]
   · simp only [after.eq_def, show (Watch.change != Watch.remove) = true from rfl, same_watch hl w, Option.some.injEq] at x; exact x.symm
 
-/-- Numbers of the server that say nothing of what is open. -/
-theorem Machine.Rest.count {m : Machine P} {k : Kernel} {l : List UInt32} (h : m.Rest k l) {s s' : Server P}
-    (f : m.server = some s) (li : s'.listener = s.listener) (c : s'.connection = s.connection) (r : s'.err = s.err) :
-    Machine.Rest { m with server := some s' } k l := h.keep fun x mine _ p => by
-  cases x with
-  | server =>
-    simp only [Machine.part, f] at p
-    exact ⟨by rw [r]; exact p.owns, li ▸ p.listener, li ▸ p.known, by rw [li]; exact p.mine, c ▸ p.connection⟩
-  | _ => exact p
+/-- The task goes on that wanted to serve, and has the listener again. -/
+theorem Machine.stop_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) {s : Server P} (f : m.server = some s) (how : Ending) :
+    (m.stop s how).safe k fun n k' => n.good k' := by
+  obtain ⟨_, g⟩ := h.serves f
+  have after_ : Next.good k (.go { m with knock := false, server := none, current := some (s.after_ how, false) }) := by
+    have ⟨given, q, h⟩ := h.get (m' := { m with knock := false, server := none, current := some (s.after_ how, false) }) .server (by simp)
+      (Q := fun given => given = (s.after_ how).fds) (fun mine p => by
+        simp only [Machine.part, f] at p
+        exact ⟨_, (p.owns how).1.1, fun fd => ((p.owns how).1.2 fd).2, rfl, fun mine' to fd q => ((to fd).1 q).2 (((p.owns how).1.2 fd).1 ((to fd).1 q).1)⟩)
+      fun x mine nc ne p => by cases x <;> first | exact p | exact absurd rfl nc | exact absurd rfl ne
+    subst q; rw [List.append_nil] at h
+    exact ⟨h, (g.owns _).2⟩
+  have l := Server.look_safe h f 0 0
+  exact ⟨l.1, fun a k' e => by rw [l.2 a k' e]; exact after_, fun _ => after_⟩
 
 theorem Machine.welcome_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none_ : m.current = none) {s : Server P} (f : m.server = some s) :
     (m.welcome s).safe k fun n k' => n.good k' := by
@@ -1185,17 +1214,7 @@ theorem Machine.welcome_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (non
     split
     · show Machine.Good _ _
       simp only [Machine.Good, none_]; exact (h.count (s' := { s with paused := true }) f rfl rfl rfl).keep fun _ _ _ p => p
-    -- The task goes on that wanted to serve, and has the listener again.
-    have after_ : Next.good k (.go { m with knock := false, server := none, current := some (s.err (.of e), false) }) := by
-      have ⟨given, q, h⟩ := h.get (m' := { m with knock := false, server := none, current := some (s.err (.of e), false) }) .server (by simp)
-        (Q := fun given => given = (s.err (.of e)).fds) (fun mine p => by
-          simp only [Machine.part, f] at p
-          exact ⟨_, (p.owns (.of e)).1.1, fun fd => ((p.owns (.of e)).1.2 fd).2, rfl, fun mine' to fd q => ((to fd).1 q).2 (((p.owns (.of e)).1.2 fd).1 ((to fd).1 q).1)⟩)
-        fun x mine nc ne p => by cases x <;> first | exact p | exact absurd rfl nc | exact absurd rfl ne
-      subst q; rw [List.append_nil] at h
-      exact ⟨h, (g.owns _).2⟩
-    have l := Server.look_safe h f 0 0
-    exact ⟨l.1, fun a k' e => by rw [l.2 a k' e]; exact after_, fun _ => after_⟩
+    exact Machine.stop_safe h f _
 
 theorem Machine.look_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none_ : m.current = none) :
     m.look.safe k fun m' k' => k' = k ∧ m'.Rest k [] ∧ m'.current = none := by
@@ -1295,11 +1314,20 @@ theorem Machine.step_safe (m : Machine P) {k : Kernel} (h : m.Good k) : m.step.s
       | none => rfl
       | some t => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _⟩ := m; cases q; exact absurd rfl (no _ _ _ _ _ _ _ _ _ _ _ _ _)
     replace h : m.Rest k [] := by unfold Machine.Good at h; rw [none_] at h; exact h
+    have sleeps : (m.look.bind Machine.sleep).safe k fun n k' => n.good k' := by
+      rw [Talk.safe_bind]
+      exact Talk.safe_mono (Machine.look_safe h none_) fun m' k' g => by obtain ⟨rfl, g, n⟩ := g; exact Machine.sleep_safe g n
     split
-    · next f => exact Machine.welcome_safe h none_ f
-    · split
+    · next f =>
+      split
+      · exact Machine.stop_safe h f _
+      split
+      · exact Machine.welcome_safe h none_ f
+      · exact sleeps
+    · next free =>
+      split
       · next over =>
-        simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at over
+        simp only [Bool.and_eq_true] at over
         have clean : Next.good k (.over m.all.pools) := by
           obtain ⟨o, total, mine, parts⟩ := h
           refine ⟨m.epoll, m.role.bell, fun fd ne nb np => (total fd).2 ?_⟩
@@ -1311,9 +1339,9 @@ theorem Machine.step_safe (m : Machine P) {k : Kernel} (h : m.Good k) : m.step.s
             | epoll => exact absurd ((p.1 fd).1 q) ne
             | bell => exact absurd ((p.1 fd).1 q).symm nb
             | current => exact absurd ((mine.2 fd).1 q) (by simp)
-            | server => simp only [Machine.part, over.1.1] at p; exact absurd q (p fd)
+            | server => simp only [Machine.part, free] at p; exact absurd q (p fd)
             | pool => exact absurd ((p.1.2 fd).1 q) np
-            | parked i => simp only [Machine.part, Std.HashMap.getElem?_of_isEmpty over.1.2] at p; exact absurd q (p fd)
+            | parked i => simp only [Machine.part, Std.HashMap.getElem?_of_isEmpty over.1] at p; exact absurd q (p fd)
             | answer i => simp only [Machine.part, Std.HashMap.getElem?_of_isEmpty over.2] at p; exact absurd q (p.2 fd)
         unfold Machine.step.idle
         split
@@ -1325,8 +1353,7 @@ theorem Machine.step_safe (m : Machine P) {k : Kernel} (h : m.Good k) : m.step.s
           have g := h.change (fds ▸ c.1) (Env.all_open _ ja)
           exact ⟨(g.perm new.2.symm).keep fun _ _ _ p => p, new.1⟩
         · exact clean
-      · rw [Talk.safe_bind]
-        exact Talk.safe_mono (Machine.look_safe h none_) fun m' k' g => by obtain ⟨rfl, g, n⟩ := g; exact Machine.sleep_safe g n
+      · exact sleeps
 
 /-- Only epoll and the bell are open, and no task holds anything. -/
 theorem Machine.begins {epoll : UInt32} {role : Role P} (cells : Env T P.world.cells) (current : Option (At P × Bool)) {k : Kernel}

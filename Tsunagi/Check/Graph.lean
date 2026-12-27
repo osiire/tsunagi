@@ -62,6 +62,12 @@ inductive Act : Sig → Type
   Values that are there go to each task as well. No more than `most` tasks run at a time. -/
   | serve : Act ⟨[r "socket" .listener, v "most" .nat],
       [("connection", [r "conn" .connection]), ("err", [r "socket" .listener, v "why" .reason])]⟩
+  /-- The same, until a task says `tell` with this key. Then this task goes on at `told` and has the listener again, so it can close it.
+  The tasks that began with a connection go on: `serving` says how many there are. Who says `tell` before this has begun is not heard. -/
+  | serveOrTold : Act ⟨[r "socket" .listener, v "most" .nat, v "key" .nat],
+      [("connection", [r "conn" .connection]), ("told", [r "socket" .listener]), ("err", [r "socket" .listener, v "why" .reason])]⟩
+  /-- How many tasks are there that began with a connection of `serve` or `serveOrTold`. The one that asks does not count. -/
+  | serving : Act ⟨[], [("ok", [v "tasks" .nat])]⟩
   | connect : Act ⟨[v "address" .address], [("started", [r "conn" .connecting]), ("err", [v "why" .reason])]⟩
   /-- Whether it worked. First wait until the connection is writable: too early counts as `err`. -/
   | connected : Act ⟨[r "conn" .connecting], [("ok", [r "conn" .connection]), ("err", [r "conn" .handle, v "why" .reason])]⟩
@@ -325,7 +331,7 @@ inductive Act : Sig → Type
   | exit : Act ⟨[v "status" .nat], []⟩
 
 /-- Whether another task begins at the first outcome. It gets no resources but those of the outcome. -/
-def Act.forks {s : Sig} : Act s → Bool | .serve | .split => true | _ => false
+def Act.forks {s : Sig} : Act s → Bool | .serve | .serveOrTold | .split => true | _ => false
 
 /-- These concern the whole task and not only the part that they are in: they never come back to it. With
 `exit` the kernel closes all. -/
@@ -337,7 +343,7 @@ def waits (name : String) (d : Direction) : List (String × Sigma Act) :=
 /-- Operations by name. If a name is there more than once, the first that fits counts. -/
 def acts : List (String × Sigma Act) :=
   [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo⟩), ("listen", ⟨_, .listen⟩),
-   ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("connect", ⟨_, .connect⟩),
+   ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("serveOrTold", ⟨_, .serveOrTold⟩), ("serving", ⟨_, .serving⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
    ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("offer", ⟨_, .offer .known⟩), ("offer", ⟨_, .offer .anybody⟩), ("agreed", ⟨_, .agreed .known⟩), ("agreed", ⟨_, .agreed .anybody⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
    ("handshake", ⟨_, .handshake .known⟩), ("handshake", ⟨_, .handshake .anybody⟩), ("endSecure", ⟨_, .endSecure .known⟩), ("endSecure", ⟨_, .endSecure .anybody⟩),

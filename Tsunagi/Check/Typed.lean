@@ -209,7 +209,7 @@ def RawProg.strangers (p : RawProg) : List String :=
 
 /-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
 def onlyFirst : List String :=
-  ["exit", "tell", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
+  ["exit", "tell", "serving", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
    "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
 
 /-- What is wrong with a part that another thread does. Cells and pools belong to all tasks of the first thread, so nothing below

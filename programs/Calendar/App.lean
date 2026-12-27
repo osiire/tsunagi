@@ -212,17 +212,14 @@ tsu part startOn (address : address) -> ok (socket : listener) | failed (why : t
   https.limitIdle most=200
   return ok
 
-/-- ends the program at Ctrl-C and SIGTERM -/
+/-- Ends the program at Ctrl-C and SIGTERM. Requests that are here have eight seconds, since Docker kills after ten. Who listens connects again by itself, to the program that comes after this one. -/
 tsu part untilStopped -> never
-  openSignals
-    | err => breakDown
-  repeat
-    after seconds=3600
-    waitRead conn=signals
-      | timeout => continue
-      | err => close it=signals; breakDown
-    nextSignal
-      | again | reload => continue
-      | err => close it=signals; breakDown
-      -- What somebody was told is on the disk. So there is nothing to do but to write the log.
-      | stop => close it=signals; calendar.stops; log.exit status=0
+  http.untilStopped
+    | failed => breakDown
+  calendar.stops
+  tell key=9
+  https.retire
+  http.drain seconds=8
+    | late => calendar.leaves
+  -- What somebody was told is on the disk. So there is nothing to do but to write the log.
+  log.exit status=0

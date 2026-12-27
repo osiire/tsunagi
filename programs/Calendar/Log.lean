@@ -49,6 +49,7 @@ tsu log started info "the calendars are here" (at_ : text)
 tsu log open_ warn "others can connect, but there is no certificate: who sits on the way can read everything, also the addresses of the calendars"
 tsu log secured info "answers over TLS" (library : text)
 tsu log stops info "was asked to stop"
+tsu log leaves warn "some had no whole answer when the time was over" (tasks : nat)
 tsu log cannotStart error "cannot start" (why : text)
 tsu log broken error "cannot go on" (why : text)
 /-- there is no chance for a new key -/

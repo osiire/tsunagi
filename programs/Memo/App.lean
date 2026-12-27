@@ -18,11 +18,24 @@ namespace memo
 tsu log started info "the memos are here" (at_ : text)
 tsu log secured info "answers over TLS" (library : text)
 tsu log cannotStart error "cannot start" (why : text)
+tsu log stops info "was asked to stop"
+tsu log leaves warn "some had no whole answer when the time was over" (tasks : nat)
 end memo
 /-- ends the program, once the log says why -/
 tsu part giveUp (why : text) -> never
   memo.cannotStart
   log.exit status=1
+
+/-- Ends the program at Ctrl-C and SIGTERM. Requests that are here have eight seconds, since Docker kills after ten. -/
+tsu part untilStopped -> never
+  http.untilStopped
+    | failed => reasonText text=why; giveUp
+  memo.stops
+  tell key=9
+  https.retire
+  http.drain seconds=8
+    | late => memo.leaves
+  log.exit status=0
 
 /-- `foreign`: another site made the browser send this -/
 tsu function route (request : http.Request, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=

@@ -47,6 +47,7 @@ tsu main (outside : outside)
         | new =>
           -- Calls that are there have ten seconds to end.
           untilStopped
+          tell key=9
           grpcTls.drain seconds=10
             | done | late => exit status=0
       split
@@ -62,7 +63,8 @@ tsu main (outside : outside)
                 finish
       net.listenOn
         | failed => print text="the port is in use\n"; exit status=1
-      serve most=1000
+      serveOrTold most=1000 key=9
+        | told => close it=socket; finish
         | err => close it=socket; exit status=1
       grpcTls.serveSecure
       finish
@@ -72,6 +74,7 @@ tsu main (outside : outside)
     | new =>
       -- Calls that are there have ten seconds to end.
       untilStopped
+      tell key=9
       grpc.drain seconds=10
         | done | late => exit status=0
   split
@@ -87,7 +90,8 @@ tsu main (outside : outside)
             finish
   net.listenOn
     | failed => print text="the port is in use\n"; exit status=1
-  serve most=1000
+  serveOrTold most=1000 key=9
+    | told => close it=socket; finish
     | err => close it=socket; exit status=1
   grpc.serveOn
   finish

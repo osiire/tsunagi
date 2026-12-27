@@ -32,6 +32,8 @@ tsu log cannotStart error "cannot start" (why : text)
 tsu log arrived info "somebody has logged in" (oid : text)
 tsu log notIn warn "somebody could not log in" (why : text)
 tsu log stranger warn "somebody who is not in the table wanted to come in" (oid : text)
+tsu log stops info "was asked to stop"
+tsu log leaves warn "some had no whole answer when the time was over" (tasks : nat)
 tsu log noTable error "the table cannot be asked, so nobody gets in" (why : text)
 end staff
 
@@ -112,6 +114,16 @@ tsu part giveUp (why : text) -> never
   staff.cannotStart
   log.exit status=2
 
+/-- Ends the program at Ctrl-C and SIGTERM. Requests that are here have eight seconds, since Docker kills after ten. -/
+tsu part untilStopped -> never
+  http.untilStopped
+    | failed => reasonText text=why; giveUp
+  staff.stops
+  tell key=9
+  http.drain seconds=8
+    | late => staff.leaves
+  log.exit status=0
+
 tsu logged main (outside : outside)
   arguments
     | err => reasonText text=why; giveUp
@@ -129,10 +141,14 @@ tsu logged main (outside : outside)
     | failed => giveUp
   postgresSettings.take config=database
     | failed => giveUp
+  split
+    | new =>
+      untilStopped
   net.listenAt
     | failed => reasonText text=why; giveUp
   staff.started
-  serve most=200
+  serveOrTold most=200 key=9
+    | told => close it=socket; finish
     | err => close it=socket; reasonText text=why; giveUp
   client
   finish

@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18283 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, and so has gRPC with others, `tests/grpc/real.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18283, 18291 and 18292 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, and so has gRPC with others, `tests/grpc/real.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -51,6 +51,8 @@ run pack python3 -B tests/pack.py
 run packapart python3 -B tests/pack.py apart
 run sent python3 -B tests/sent.py 18279
 run senttls python3 -B tests/sent.py 18280 tls
+run drain python3 -B tests/drain.py 18291
+run draintls python3 -B tests/drain.py 18292 tls
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls
 run forms python3 -B tests/forms.py

@@ -150,6 +150,32 @@ Any site can make a browser send us a form, and the browser adds our cookies to 
 - A proxy must pass on the `Host` that the browser wrote. If it does not, browsers that only send `Origin` are refused.
 - What comes with neither header passes, such as `curl`: it has no cookies of a user. A browser that is so old is not protected by this.
 
+## To end well
+
+When a program is replaced by a new one, nobody should lose an answer:
+
+    split
+      | new =>
+        http.untilStopped
+          | failed => exit status=1
+        tell key=9
+        http.drain seconds=8
+          | late => exit status=1
+        exit status=0
+    ...
+    serveOrTold most=100 key=9
+      | told => close it=socket; finish
+      | err => close it=socket; exit status=1
+
+- `http.untilStopped` waits for SIGTERM or Ctrl-C. `tell` with the key of `serveOrTold` closes the door: the key is a number of your choice.
+- `http.drain` lets those go who have no request, and those who listen in `http.waitTold`, which is `over` then. A browser with an `EventSource` connects again by itself. All others get their answer. Who has connected and asked nothing yet has one more second.
+- `late` comes after `seconds`, with how many `tasks` are still there. Docker kills ten seconds after SIGTERM, if nobody has told it otherwise, and systemd after 90. So take less.
+- With `http` and `https` in one program, say `https.retire` and then `http.drain`.
+- A program with a log ends with `log.exit`.
+- Who connects in the moment in which the door closes can be cut off. Only a balancer that sends nobody any more before it stops the program can prevent that.
+
+`../programs/Staff/Main.lean` does this, and so do the memos and the calendars.
+
 ## What it does without being asked
 
 - It refuses what two servers could read in two ways, since a request could be hidden in it: two lengths, a length and chunks, a space before the colon, folded lines, lines that end without CR, two `Host`. It is more strict there than nginx.

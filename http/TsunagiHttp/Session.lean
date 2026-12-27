@@ -42,6 +42,63 @@ tsu function limitIdle (most : nat) -> ok writes mostIdle := ok most
 tsu function goIdle -> ok | full reads mostIdle writes idleClients := if idleClients < mostIdle then ok (idleClients + 1) else full idleClients
 tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
 
+/-! ## The end of a server
+
+Whoever waits must hear that the server is to end: clients without a request with a key of ours, and those who listen with the key of the program. -/
+
+/-- How many wait with a key in `waitTold`. -/
+abbrev Listening := Std.HashMap Nat Nat
+abbrev Keys := List Nat
+tsu cell ending : Bool := false
+tsu cell listening : Listening := ∅
+/-- A number that no program is likely to take for a key of its own. -/
+def endKey : Nat := 2 ^ 48 + 80
+tsu function stays -> yes (key : nat) | no reads ending := if ending then no else yes endKey
+tsu function listens (key : nat) -> ok | no reads ending writes listening :=
+  if ending then no listening else ok (listening.insert key (listening.getD key 0 + 1))
+tsu function listensNoMore (key : nat) -> ok writes listening :=
+  let n := listening.getD key 0
+  ok (if n ≤ 1 then listening.erase key else listening.insert key (n - 1))
+tsu function lastOne (now : Exchange) -> ok (now : Exchange) reads ending := ok (if ending then { now with stays := false } else now)
+tsu function endNow -> ok (key : nat, keys : Keys) reads listening writes ending := ok endKey (listening.toList.map (·.1)) true
+tsu function nextKey (keys : Keys) -> yes (key : nat, keys : Keys) | none := match keys with | k :: l => yes k l | [] => none
+tsu function anybody (tasks : nat) -> yes | no := if tasks == 0 then no else yes
+
+/-- From now on no client stays: whoever has no request is let go, who listens in `waitTold` is cut off, and all others get their answer and nothing more. `drain` does this too, and waits. Who has both `http` and `https` says this for one and `drain` for the other -/
+tsu part retire -> ok
+  endNow
+  tell
+  repeat
+    nextKey
+      | none => return ok
+    tell
+/-- ends well, for example after SIGTERM: `retire`, and then it waits until all tasks that began with a connection are over, or for `seconds`. Meanwhile nobody new should come: see `serveOrTold`. After it the program can `exit`. `late`: so many `tasks` are still there. Do not call it from such a task, as that would wait for itself -/
+tsu part drain (seconds : nat) -> done | late (tasks : nat)
+  retire
+  after
+  repeat
+    serving
+    anybody
+      | no => return done
+    isOver
+      | yes => return late
+    afterMilliseconds milliseconds=20 deadline=soon
+    sleepUntil deadline=soon
+
+/-- waits until the program is asked to end, by Ctrl-C or SIGTERM. This is for a task of its own (`split`), at the beginning of the program -/
+tsu part untilStopped -> stop | failed (why : reason)
+  openSignals
+    | err => return failed
+  repeat
+    after seconds=3600
+    waitRead conn=signals
+      | timeout => continue
+      | err => close it=signals; return failed
+    nextSignal
+      | again | reload => continue
+      | err => close it=signals; return failed
+      | stop => close it=signals; return stop
+
 /-! ## Requests -/
 
 tsu function newClient -> ok (left : Rest) := ok {}
@@ -64,6 +121,9 @@ tsu function beginning (left : Rest) -> there (rest : bytes) | first | idle :=
   if !left.data.isEmpty then there left.data else if left.count == 0 then first else idle
 /-- Whoever sends one request after the other without a pause would keep all other tasks waiting. -/
 tsu function turn (left : Rest) -> others | mine := if left.count % 8 == 7 then others else mine
+tsu function wasThere -> ok (idle : Bool) := ok true
+tsu function isNew -> ok (idle : Bool) := ok false
+tsu function isIdle (idle : Bool) -> yes | no := if idle then yes else no
 /-- lets the other tasks go on -/
 tsu part pause -> done
   after seconds=0
@@ -199,6 +259,24 @@ tsu part sayNo (conn : connection, answer : Answer, now : Exchange) -> done
     | next => client.open it=conn; net.close; return done
   return done
 
+/-- the first piece of a request. A client that has just come may have sent it already, so at the end of the server it has one more second. `idle`: it has had an answer, and nothing of its own can get lost -/
+tsu part firstPiece (conn : connection, deadline : time, idle : Bool) -> got (conn : connection, rest : bytes) | over
+  repeat
+    stays
+      | no =>
+        isIdle
+          | yes => net.close; return over
+        after seconds=1
+        net.receiveBy most=16384 data=rest
+          | eof | late => net.close; return over
+          | failed => close it=conn; return over
+        return got
+    net.receiveOrTold most=16384 data=rest
+      | told => continue
+      | eof | late => net.close; return over
+      | failed => close it=conn; return over
+    return got
+
 /-- the next request. A client that has had an answer may be silent for `idle` seconds. Once it begins, `seconds` are for the whole head, as for its first request. The body is still to come: see `takeBody`. `over`: the client has gone or was silent, or its request made no sense, which it was told; and the connection is closed. `status` is what it was told, such as 400, 408 or 431, or 0 if it was told nothing. `wasRefused` asks for that -/
 tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : owing, request : Request) | over (status : nat)
   client.open it=conn
@@ -209,21 +287,21 @@ tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : o
       goIdle
         | full => justGone; net.close; return over
       after seconds=idle
-      net.receiveBy most=16384 data=rest
-        | eof | late => wakeUp; justGone; net.close; return over
-        | failed => wakeUp; justGone; close it=conn; return over
+      wasThere idle=silent
+      firstPiece idle=silent
+        | over => wakeUp; justGone; return over
       wakeUp
       after
     | first =>
       after
-      net.receiveBy most=16384 data=rest
-        | eof | late => justGone; net.close; return over
-        | failed => justGone; close it=conn; return over
+      isNew idle=silent
+      firstPiece idle=silent
+        | over => justGone; return over
     | there => after
   nothingSeen
   repeat
     requestIn
-      | ok => owing.make it=conn; return got
+      | ok => lastOne; owing.make it=conn; return got
       | bad => statusOf; nobody; sayNo; return over
     net.receiveBy most=16384
       | eof => justGone; net.close; return over
@@ -346,8 +424,15 @@ tsu function early (out : Out, data : bytes) -> ok (out : Out) | tooMuch :=
   let now := { out.now with rest := out.now.rest ++ data }
   let next := now.nextOne
   if next.any (·.size > longestHead) then tooMuch else ok { out with now, next := if out.next.isSome then next else none }
-/-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
-tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
+/-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
+tsu part breakOff (conn : sending) -> done (sent : Sent)
+  sending.open it=conn
+  soFar
+  close it=conn
+  return done
+
+/-- `waitTold`, but nobody hears yet that the server is to end -/
+tsu part waitTold_ (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
   sending.open it=conn
   allHere
     | no =>
@@ -361,13 +446,16 @@ tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : s
       | eof | failed => soFar; close it=conn; return over
     early
       | tooMuch => soFar; close it=conn; return over
-
-/-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
-tsu part breakOff (conn : sending) -> done (sent : Sent)
-  sending.open it=conn
-  soFar
-  close it=conn
-  return done
+/-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. It is also `over` when the server is to end (`drain`): a browser that listens connects again by itself. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
+tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
+  listens
+    | no => breakOff; return over
+  -- Who is woken by the end of the server hears of it when it waits again.
+  waitTold_
+    | over => listensNoMore; return over
+    | timeout => listensNoMore; return timeout
+  listensNoMore
+  return told
 
 /-! ## Files -/
 
