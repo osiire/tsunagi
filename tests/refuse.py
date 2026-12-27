@@ -39,6 +39,14 @@ BAD = [
  ("initialize", 'initialize IO.println "early"\ntsu main\n  exit status=0', 6, "has an `initialize`"),
  ("init", '@[init] def early : IO Unit := IO.println "early"\ntsu main\n  exit status=0', 6, "has an `initialize`"),
  ("initialize after main", 'tsu main\n  exit status=0\ninitialize IO.println "early"', 7, "before `tsu main`"),
+ ("a macro that makes a wrong part", """set_option hygiene false in
+macro "wrong " x:ident : command => `(tsu part $x (conn : connection) -> done
+  print text="a"
+  close it=conn
+  close it=conn
+  return done)
+
+wrong a""", 12, "there is no 'conn'"),
  ("a library twice with one name", "tsu use counts as a\ntsu use counts as a", 6, "already"),
  ("a program that nobody asks how it ended", 'tsu part f (program : place, arguments : texts) -> done\n  start\n    | missing | err => return done\n  close it=toChild\n  close it=fromChild\n  return done', 9, "leaves 'child' (child) open"),
  ("it cannot be closed", 'tsu part f (program : place, arguments : texts) -> done\n  start\n    | missing | err => return done\n  close it=toChild\n  close it=fromChild\n  close it=child\n  return done', 10, "child"),
@@ -107,6 +115,19 @@ tsu part both -> ok (told : one.Told)
   other.pass
   user.pass
   return ok"""),
+ ("a macro that makes a part", """set_option hygiene false in
+macro "twice " x:ident : command => `(tsu part $x -> done
+  repeat
+    after seconds=1
+    isOver
+      | yes => print text="a"; print text="a"; return done
+      | no => sleepUntil; print text="b"; continue)
+twice a
+twice b
+tsu part c -> done
+  a
+  b
+  return done"""),
  ("a library with two states", "tsu use counts as a\ntsu use counts as b\ntsu main\n  a.load name=\".a\"\n    | failed => exit status=1\n  b.load name=\".b\"\n    | failed => exit status=1\n  exit status=0"),
 ]
 env = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
