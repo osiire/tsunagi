@@ -164,11 +164,25 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | In Lean | is |
 |---|---|
 | `json.Value` | a value: `.object [("name", "Ann"), ("age", 7)]`. `j.line` writes it, `json.read text` and `json.readBytes bytes` read it. More is in `http/README.md` |
+| `Decimal` | a number with a point, exact, for money and the like: `12.50`. See below |
 | `sha256.hash bytes`, `sha256.mac key bytes`, `sha256.stretch password salt rounds` | SHA-256, HMAC and PBKDF2, 32 bytes each |
 | `base64.encode bytes`, `base64.decode text` | with `+`, `/` and `=`. What is not just as `encode` writes it is `none` |
 | `hex.encode bytes`, `hex.decode bytes`, `hex.text bytes` | small letters. `decode` takes no large ones; `hex.value` reads one digit of either kind |
 | `digits.padded 2 n`, `digits.read 2 text` | a number with at least, or with just, so many digits |
 | `date.utc seconds`, `date.text year month day` | the `Std.Time.PlainDateTime` in UTC of the seconds since 1970, and `2026-12-27` |
+
+### `Decimal`
+
+    def total (prices : List Decimal) : Decimal := (prices.sum * 1.10).round 2
+    total [12.50, 3, 0.05]    -- 17.11
+
+`+`, `-`, `*`, `max`, `abs` and `sum` lose nothing, and it is proved that they, `<`, `≤` and `==` do the same as with fractions (`Decimal.add_rat` and so on). Whole numbers of Lean become one by themselves.
+
+- It keeps its digits: `12.50` is `⟨1250, 2⟩` and is written as `12.50`. `12.5 == 12.50` is true, but they are not the same value, so compare with `==` and not with `=`. `a.short` drops the zeros at the end.
+- Only two things round. `a.round 2` leaves just 2 digits behind the point. `a.div b 2` divides, and is `none` if `b` is 0; there is no `/`, since `1 / 3` has no end. Both round from the middle away from zero, as PostgreSQL does. For another way say so, `a.round 2 .halfEven`: there are `.halfUp .halfEven .down .up .floor .ceiling`.
+- A sum that was divided and rounded need not fit any more: a third of `10.00` is `3.33`, three times. Give one of them what is left, `10.00 - 3.33 - 3.33`.
+- `Decimal.read "12.50"` reads a text, and is `none` for all but digits with perhaps a `-` and a point. `a.text` writes it, and what it writes is read as the same (`Decimal.read_text`). `a.whole` is the `Int`, if it is one.
+- In JSON it is a number: `.object [("price", price)]`. `j.asDecimal` reads any number exactly. Browsers calculate with numbers that are only near, so if it must be exact there too, send `price.text`.
 
 ## Functions, cells, libraries
 
@@ -186,5 +200,5 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.
 - A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, and `tsunagi-postgres` has `postgres`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
 - **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
-- `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
+- `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`, and with `Tsunagi.Data` also `Decimal` and `Rounding`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
 - A part or a function stands before those that use it. A name that is a word of Lean needs marks: `http.«end»`.

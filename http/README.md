@@ -97,7 +97,7 @@ What came is taken apart with `field`, `asText`, `asInt`, `asBool` and `asList`.
       | some (name, age) => ok (http.Answer.text s!"{name} is {age}\n")
       | none => bad
 
-Whatever `line` writes is read as the same again (`json.read_line`), as long as it keeps to the limits: at most 500 lists and objects within each other, and numbers of at most 1000 characters. The rest is `none`, and so is half a character (`"\ud800"`). If a name is there twice, both are kept, and `field` finds the first, where a browser takes the last. A number with a point or an exponent is `.decimal digits exponent`, so `1.5` is `.decimal 15 (-1)`: nothing is rounded, but it is written as `15e-1`, and `asInt` does not take `1.0`. How long the body may be is for the program to say when it reads it.
+Whatever `line` writes is read as the same again (`json.read_line`), as long as it keeps to the limits: at most 500 lists and objects within each other, and numbers of at most 1000 characters. The rest is `none`, and so is half a character (`"\ud800"`). If a name is there twice, both are kept, and `field` finds the first, where a browser takes the last. A number with a point or an exponent is `.decimal digits exponent`, so `1.5` is `.decimal 15 (-1)`: nothing is rounded, but it is written as `15e-1`, and `asInt` does not take `1.0`. `asDecimal` takes every number, exactly, as a `Decimal`. How long the body may be is for the program to say when it reads it.
 
 ## What it does without being asked
 

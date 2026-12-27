@@ -11,6 +11,7 @@
 - That the other side gets what Linux has taken. If the connection breaks off, it is lost.
 - That what `gzip` packs can be unpacked again, and that it unpacks rightly. `tests/pack.py` compares both with zlib. Proved is only that it never unpacks more than it was told to (`unpacked_most`).
 - That `sha256` and `base64` are right. `tests/postgres.py` compares them with Python.
+- That `Decimal.div` and `round` do as each way to round says. It is proved how near they are for whole numbers (`Decimal.divide_near`, `divide_half`); the rest `tests/exact.py` compares with Python.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
 
 ## Linux
