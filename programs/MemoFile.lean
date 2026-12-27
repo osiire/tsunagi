@@ -5,35 +5,6 @@ public import MemoPages
 @[expose] public section
 open Tsunagi
 
-def packChar : Char → List Char
-  | '\\' => ['\\', '\\'] | '\n' => ['\\', 'n'] | '\t' => ['\\', 't'] | c => [c]
-/-- A text as one line without tabs. -/
-def packed (s : String) : String := String.ofList (s.toList.flatMap packChar)
-def unpacked : List Char → List Char → Option String
-  | '\\' :: '\\' :: rest, out => unpacked rest ('\\' :: out)
-  | '\\' :: 'n' :: rest, out => unpacked rest ('\n' :: out)
-  | '\\' :: 't' :: rest, out => unpacked rest ('\t' :: out)
-  | '\\' :: _, _ => none
-  | c :: rest, out => unpacked rest (c :: out)
-  | [], out => some (String.ofList out.reverse)
-
-theorem unpacked_char (c : Char) (rest out : List Char) :
-    unpacked (packChar c ++ rest) out = unpacked rest (c :: out) := by
-  unfold packChar
-  split
-  · simp [unpacked]
-  · simp [unpacked]
-  · simp [unpacked]
-  · rw [List.singleton_append, unpacked] <;> simp_all
-theorem unpacked_list (l out : List Char) :
-    unpacked (l.flatMap packChar) out = some (String.ofList (out.reverse ++ l)) := by
-  induction l generalizing out with
-  | nil => simp [unpacked]
-  | cons c rest ih => rw [List.flatMap_cons, unpacked_char, ih]; simp
-/-- **Whatever text one writes comes back from the file as it was.** -/
-theorem unpacked_packed (s : String) : unpacked (packed s).toList [] = some s := by
-  simp only [packed, String.toList_ofList]; rw [unpacked_list]; simp
-
 /-- A memo with what is needed often. -/
 structure Kept where
   memo : Memo

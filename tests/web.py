@@ -191,7 +191,7 @@ try:
     a = [l[0].next() for _ in range(20)]; check("in their order", a == [b"id: %d\ndata: %d\n\n" % (i + 3, i) for i in range(20)], a)
     x = Listener(b"Last-Event-ID: 20"); a = [x.next(), x.next()]; check("who comes again hears what it has missed", a == [b"id: 21\ndata: 18\n\n", b"id: 22\ndata: 19\n\n"], a); x.s.close()
     time.sleep(3); say(b"late"); a = l[0].next(); check("after a pause", a == b"id: 23\ndata: late\n\n", a)
-    n = fds(p); [x.s.close() for x in l]; time.sleep(6); check("those who have gone are noticed", fds(p) <= n - 5, (n, fds(p)))
+    n = fds(p); [x.s.close() for x in l]; time.sleep(.3); check("those who have gone are noticed at once", fds(p) <= n - 5, (n, fds(p)))
     # Time
     def silent(data, low, high, want):
         with connect() as s: s.sendall(data); t = time.time(); a = rest(s); t = time.time() - t; return low < t < high and a.count(b"HTTP/1.1 ") == want.count(b"HTTP/1.1 ") and a.startswith(want[:12]), (t, a)

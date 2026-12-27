@@ -1,5 +1,5 @@
 module
-public import TsunagiHttp
+public import Texts
 public import Std.Time.DateTime
 /-! The pages of the memo programs, what a browser may ask for, and the rules by which a memo changes. Nothing here says how memos are kept: that is in `MemoFile.lean` and `MemoPostgres.lean`. -/
 
@@ -34,12 +34,6 @@ theorem esc_safe (s : String) : ∀ c ∈ (esc s).raw.toList, c ≠ '<' ∧ c �
     | (rcases h with rfl | rfl | rfl | rfl <;> decide)
     | (subst h; exact ⟨by assumption, by assumption, by assumption, by assumption⟩)
 
-def hexDigit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (55 + n)
-/-- For a link: all but letters and digits as %XX. -/
-def urlOf (s : String) : String := String.ofList (s.toUTF8.toList.flatMap fun b =>
-  let c := Char.ofNat b.toNat
-  if b < 128 && c.isAlphanum then [c] else ['%', hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
-
 def two (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
 /-- A moment, for people. -/
 def dateOf (seconds : Nat) : String :=
@@ -68,7 +62,7 @@ def linked (fuel : Nat) (start : Bool) (plain : List Char) (cs : List Char) (out
       let tag := tagAt rest
       let t := String.ofList (c :: tag)
       linked fuel false [] (rest.drop tag.length)
-        ((fixed "<a class=\"tag\" href=\"/?q=" ++ esc (urlOf t) ++ fixed "\">" ++ esc t ++ fixed "</a>") :: flush ())
+        ((fixed "<a class=\"tag\" href=\"/?q=" ++ esc (http.fieldText t) ++ fixed "\">" ++ esc t ++ fixed "</a>") :: flush ())
     else linked fuel (c.isWhitespace || c == '　') (c :: plain) rest out
 
 /-! ## Memos -/
@@ -111,18 +105,6 @@ inductive Action
 /-- Our own pages. Other sites can make a browser send requests here, also under a name of their own that
 leads to this computer. -/
 def ours : List String := [s!"127.0.0.1:{port}", s!"localhost:{port}"]
-
-/-- The fields of a form or of an address. -/
-def fields (s : String) : Option (List (String × String)) :=
-  (s.splitOn "&").mapM fun f => do
-    let value (s : String) := (http.decode (s.toUTF8.toList.map fun b => if b == 0x2b then 0x20 else b)).bind fun l =>
-      String.fromUTF8? ⟨l.toArray⟩
-    match f.splitOn "=" with
-    | [k, v] => return (← value k, ← value v)
-    | _ => return (← value f, "")
-/-- Without control characters, and with \n at the end of lines. -/
-def cleaned (s : String) : String :=
-  ((s.replace "\r\n" "\n").toList.filter fun c => c == '\n' || c == '\t' || (c.val ≥ 32 && c.val != 127)) |> String.ofList |>.trimAsciiEnd.toString
 
 def style : String := ":root{color-scheme:light dark;--line:#8884;--soft:#8881;--main:#2563eb}
 *{box-sizing:border-box}body{font:16px/1.65 system-ui,sans-serif;max-width:44rem;margin:0 auto;padding:1rem}
@@ -172,7 +154,7 @@ def homePage (q : String) (skip : Nat) (gone : Option Memo) (found : Found) : ht
     | none => fixed "")
   ++ (if q.isEmpty && skip == 0 then writeForm "" else fixed s!"<p class=\"none\">{found.total} found</p>")
   ++ (if found.memos.isEmpty then fixed "<p class=\"none\">There are no memos.</p>" else all (found.memos.map Memo.html))
-  ++ nav (fixed "/?q=" ++ esc (urlOf q) ++ fixed "&amp;") skip found.total)
+  ++ nav (fixed "/?q=" ++ esc (http.fieldText q) ++ fixed "&amp;") skip found.total)
 def editPage (x : Memo) : Option http.Answer := if x.trash then none else some (pageOf 200 "Edit" "" (editForm x.id x.rev x.text))
 def trashPage (skip : Nat) (found : Found) : http.Answer := pageOf 200 "Trash" "" (fixed "<h2>Trash</h2>" ++
   (if found.memos.isEmpty then fixed "<p class=\"none\">It is empty.</p>" else all (found.memos.map Memo.html)) ++ nav (fixed "/trash?") skip found.total)

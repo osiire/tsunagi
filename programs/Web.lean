@@ -97,8 +97,9 @@ tsu part events (conn : http.owing, request : http.Request) -> over
     news
       | none =>
         after seconds=2
-        waitTold key=1
+        http.waitTold key=1
           | told => continue
+          | over => return over
           | timeout => quiet
     http.more seconds=5
       | tooMuch => http.breakOff; return over

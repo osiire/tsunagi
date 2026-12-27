@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18263 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py` and `tests/postgres/memo.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18270 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -30,7 +30,7 @@ cd "$root" || exit 1
 sed 's/1808\([0-2]\)/1806\1/g' tests/site.py > "$d/site.py"
 files() { PORT=18220 python3 -B tests/files.py "$MADE/files" many && PORT=18220 python3 -B tests/epoll.py "$MADE/files"; }
 fuzz() { sed "s/PROGRAM$/$1/" tests/Fuzz.lean > "$d/p/Fuzz$1.lean"; cd "$d/p" && $low lake env lean "Fuzz$1.lean"; }
-proofs() { $low lake env lean tests/Proofs.lean > "$d/axioms"; ! grep -v "^'.*' \(depends on axioms: \[\(propext\|Classical.choice\|Quot.sound\|, \)*\]\|does not depend on any axioms\)$" "$d/axioms"; }
+proofs() { (cd programs && $low lake env lean ../tests/Proofs.lean) > "$d/axioms"; ! grep -v "^'.*' \(depends on axioms: \[\(propext\|Classical.choice\|Quot.sound\|, \)*\]\|does not depend on any axioms\)$" "$d/axioms"; }
 run files files
 run web python3 -B tests/web.py "$MADE/web" 18263
 run proxy python3 -B tests/proxy.py "$MADE/proxy" 18222 18223
@@ -39,9 +39,15 @@ run tell python3 -B tests/chat.py 18225 tell
 run pool python3 -B tests/chat.py 18228 pool
 memo() { python3 -B tests/memo.py 18231 && python3 -B tests/memo.py 18231 tls; }
 run memo memo
+run calendar python3 -B tests/calendars.py 18264 talk
+run calendarkeep python3 -B tests/calendars.py 18265 keep
+run calendartls python3 -B tests/calendars.py 18267 talk tls
 run site python3 -B "$d/site.py" "$MADE/site" 0
 run pack python3 -B tests/pack.py
 run packapart python3 -B tests/pack.py apart
+run gone python3 -B tests/gone.py 18269
+run gonetls python3 -B tests/gone.py 18270 tls
+run forms python3 -B tests/forms.py
 run refuse python3 -B tests/refuse.py
 run places python3 -B tests/places.py
 run tasks python3 -B tests/network.py 18236

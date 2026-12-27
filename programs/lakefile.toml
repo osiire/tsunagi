@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres"]
 
 [[require]]
 name = "tsunagi"
@@ -16,8 +16,8 @@ path = "../postgres"
 # Libraries for some of the programs.
 [[lean_lib]]
 name = "shared"
-roots = ["Counts", "Lines", "MemoApp"]
-globs = ["Counts", "Lines", "MemoPages", "MemoFile", "MemoApp"]
+roots = ["Counts", "Lines", "Texts", "Certificate", "MemoApp", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "Database"]
+globs = ["Counts", "Lines", "Texts", "Certificate", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "Database", "MemoPages", "MemoFile", "MemoApp"]
 
 [[lean_exe]]
 name = "memo"
@@ -94,3 +94,11 @@ root = "MemoPostgres"
 [[lean_exe]]
 name = "web"
 root = "Web"
+
+[[lean_exe]]
+name = "calendar"
+root = "Calendar"
+
+[[lean_exe]]
+name = "calendarpostgres"
+root = "CalendarPostgres"

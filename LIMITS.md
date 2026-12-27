@@ -29,11 +29,12 @@
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
 - HTTP for servers is HTTP/1.1 and 1.0. There is no HTTP/2, no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
+- `http` writes JSON but does not read it, and does not read forms with files (`multipart/form-data`). That `http.Json` as a whole is right JSON was tried, not proved.
 - A range of a file is reached by reading all that comes before it, since there is no `seek` for a `file`. The other tasks go on meanwhile.
 - `http.replyFile` tells versions of a file apart by its size and the second in which it was changed. It gives no tag to a file that was changed in this second or the one before, but a file that keeps both, for example after `touch -d`, looks the same.
 - `gzip.unpack` needs all of its input at once, and all other tasks wait meanwhile. That is about 10 ms for a megabyte of text, but somebody can write a megabyte that takes more than half a second. So do not take more from strangers than is needed, or take `gzip.unpackApart`: then only one of the other threads is busy with it.
 - `http` packs in other threads, from 1000 bytes on. So each program that answers with `http.reply`, `replyFile` or `replyStream` starts these threads, four if nothing is said, even if it packs nothing, and at least one. If all of them are busy, for example with a slow `apart` of the program, whoever wants something packed waits.
-- Whether a browser that only listens (`EventSource`) has gone is seen only when something is sent to it. Each one holds one of the places of `serve`.
+- `http.waitTold` notices at once that a client has closed the connection. That a computer has vanished without a word, such as a telephone without a network, is seen only when something is sent to it, and then only after some time. A client that ends its side and still listens (`nc -N`) counts as gone. Each browser that listens holds one of the places of `serve`.
 - HTTP for who asks (`httpClient.get`, `programs/Fetch.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy.lean` and `http.relay` also end the connection after each answer.
 - To answer a request from `http.readHead` that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this. With `http.nextRequest` the library sees to it.
 
@@ -41,8 +42,9 @@
 
 - It was tried with 18.7 alone, and over TLS only within one computer, not with a database of a provider.
 - Over TLS there is no certificate for the client, and the password is not tied to the connection (`scram-sha-256-plus`), so all rests on the certificate of the server. Whether that was called back is not asked by itself.
-- No `COPY`, no `LISTEN`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
+- No `COPY`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
 - A connection of the pool that breaks just when it is used again makes a `poolQuery` `lost`, though the server may never have got it. Connections that nobody uses stay open. There is one pool for each program, and one more over TLS.
+- What is said with `NOTIFY` while a connection that listens is broken is lost, as PostgreSQL does not keep it. Nothing connects again by itself: the program must do so, and then read anew what it has in memory. A question that was asked with `query sql="listen ..."` listens too, but what comes is thrown away.
 - A plan (`postgres.Db`) that was in the way of another one is not run again by itself. That it asks the server as it says was tried, not proved.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
 - Passwords are for `scram-sha-256` and in ASCII. Numbers with a point are texts.
@@ -55,3 +57,11 @@
 - `tls.agree` does not ask whether a certificate was called back. `revocation.check` does, with the lists (CRL) but not with OCSP, and fetches them each time.
 - A server is not told that its certificate will soon end, and does not get new ones by itself. Clients cannot be asked for a certificate.
 - The key stays in the memory of the program. Whether others can read its file is not looked at.
+
+## The calendar (`programs/Calendar.lean`)
+
+- Whoever has the address of a calendar can read and change it, and it cannot be taken back or changed. There are no accounts: names are what people say. Anybody who reaches the server can make calendars, up to 1000, and none can be thrown away in the browser.
+- Times are those of a clock on the wall, without a time zone. An event that repeats can only be changed as a whole.
+- Several `CalendarPostgres.lean` on the same tables hear of each other's changes at once, but each shows only its own visitors as here. For each change the others read the whole calendar again, which is slow if it is large. Who changes the tables by hand must raise `seq` in `calendar`; it is then seen after the next change through a program, or when the connection that listens is made anew.
+- Somebody whose computer vanishes without a word is still shown as here for a while: see `http.waitTold` above. A tab that nobody looks at stops to listen after a minute, and gets everything when it is looked at again.
+- The script for the browser is plain JavaScript, and nothing here checks it. It was tried in Chrome alone.

@@ -1,6 +1,6 @@
 module
 public import MemoApp
-public import TsunagiPostgres
+public import Database
 /-! The same as `Memo.lean`, but the memos are in PostgreSQL, in the table `memo`. So several of these programs can run at once on the same
 memos, and other programs can use them too.
 
@@ -107,30 +107,12 @@ tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | co
     | conflict => return conflict
   return done
 
-/-- A page can have `perPage` memos, and each up to a million bytes. -/
-tsu function serverOf (outside : outside, where_ : text, user : text, database : text, password : text) -> ok (server_ : postgres.Server) | bad (text : text) :=
-  let server (place : postgres.Where) : postgres.Server := { place, user, database, password, most := 10, answer := 60000000 }
-  match Address.read where_, Place.of outside where_.toUTF8 with
-  | some a, _ => ok (server (.here a))
-  | none, some p => if where_.startsWith "/" then ok (server (.socket p)) else bad "memo cannot start: DATABASE is neither a socket nor an address\n"
-  | none, none => bad "memo cannot start: DATABASE is neither a socket nor an address\n"
-tsu function noText -> ok (password : text) := ok ""
-tsu function unset -> ok (text : text) := ok "memo cannot start: DATABASE, PGUSER and PGDATABASE must be set\n"
 tsu function cannotAsk (why : text) -> ok (text : text) := ok s!"memo cannot start: {why}\n"
 
 /-- finds the database, and makes the table if there is none -/
 tsu part open_ (outside : outside) -> ok | failed (text : text)
-  environment name="DATABASE" text=where_
-    | missing => unset; return failed
-  environment name="PGUSER" text=user
-    | missing => unset; return failed
-  environment name="PGDATABASE" text=database
-    | missing => unset; return failed
-  environment name="PGPASSWORD" text=password
-    | missing => noText
-  serverOf
-    | bad => return failed
-  postgres.setUpPool
+  database.setUp
+    | failed => cannotAsk; return failed
   planFor
   tables.poolRun seconds=10
     | none | lost | unknown | failed => cannotAsk; return failed
