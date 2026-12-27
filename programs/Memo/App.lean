@@ -1,5 +1,6 @@
 module
 public import Memo.File
+public import Tsunagi.Log
 public import Tsunagi.TlsFiles
 public import TsunagiHttp.Https
 /-! What the memo programs have in common: the clients. Memos are kept by `memoFile`, if nothing else is said. -/
@@ -10,9 +11,18 @@ open Tsunagi
 /-- over TLS or not; `scheme` is how addresses begin then -/
 tsu function plain -> ok (scheme : text) := ok "http://"
 tsu function overTls -> ok (scheme : text) := ok "https://"
-tsu function thePort (scheme : text) -> ok (port : nat, text : text) := ok port s!"memos: {scheme}127.0.0.1:{port}/\n"
+tsu function thePort (scheme : text) -> ok (port : nat, at_ : text) := ok port s!"{scheme}127.0.0.1:{port}/"
 
-tsu function cannotStart (why : reason) -> ok (text : text) := ok s!"memo cannot start: {why.text}\n"
+/-! What the log says, besides what `tlsFiles` has to say. What people wrote is never in it. -/
+namespace memo
+tsu log started info "the memos are here" (at_ : text)
+tsu log secured info "answers over TLS" (library : text)
+tsu log cannotStart error "cannot start" (why : text)
+end memo
+/-- ends the program, once the log says why -/
+tsu part giveUp (why : text) -> never
+  memo.cannotStart
+  log.exit status=1
 
 /-- `foreign`: another site made the browser send this -/
 tsu function route (request : http.Request, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=
@@ -98,9 +108,9 @@ tsu part client (conn : connection, scheme : text) -> done
 
 end app
 
-tsu part startOn (scheme : text) -> ok (socket : listener) | failed (text : text)
+tsu part startOn (scheme : text) -> ok (socket : listener) | failed (why : text)
   thePort
   net.listenOn
-    | failed => cannotStart; return failed
-  print
+    | failed => reasonText text=why; return failed
+  memo.started
   return ok

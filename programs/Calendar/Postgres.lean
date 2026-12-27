@@ -119,11 +119,11 @@ tsu log unknown error "nobody knows whether a change was saved" (why : text)
 tsu log notRead error "a calendar could not be read" (why : text)
 tsu log hears info "hears of what other programs change"
 tsu log deaf warn "does not hear of what other programs change until it can listen again" (why : text)
-tsu function causeOf (problem : postgres.Problem) -> ok (cause : text) := ok s!"{problem.code}: {problem.message}"
 
 tsu function outcomeOf (result : Done) -> ok (outcome : desk.Outcome) := ok result.outcome
 
-tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
+/-- for the log and for the browser: it has nothing of what is in the rows -/
+tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.safeText
 tsu function noAnswer (why : text) -> ok (answer : http.Answer) := ok (calendar.Outcome.failed why).answer
 tsu function noMore -> ok (why : text) := ok "there is no room in the database now"
 tsu function failure (why : text) -> ok (outcome : desk.Outcome) := ok (.failed why)
@@ -136,7 +136,7 @@ tsu part fetch_ (key : text) -> yes (kept : room.Calendar) | no | failed (why : 
   wholes.poolRun seconds=10
     | none => noMore; notRead; return failed
     | lost | unknown | failed => notRead; return failed
-    | refused => causeOf; notRead why=cause; whyOf; return failed
+    | refused => whyOf; notRead; return failed
   store
     | no => return no
   tell key=3
@@ -164,7 +164,7 @@ tsu part settle (wish : desk.Wish) -> ok (outcome : desk.Outcome)
   changes.poolRun seconds=10
     | none => noMore; notSaved; failure; return ok
     | failed => notSaved; failure; return ok
-    | refused => causeOf; notSaved why=cause; whyOf; failure; return ok
+    | refused => whyOf; notSaved; failure; return ok
     | lost | unknown =>
       deskTable.unknown
       unsure
@@ -267,52 +267,45 @@ end deskTable
 tsu use app as tableApp with desk as deskTable
 tsu use app as safeTableApp with desk as deskTable, http as https, connection as served
 
-tsu main (outside : outside)
+tsu logged main (outside : outside)
   nameProcess name="calendar"
-  log.load
-    | bad => print; exit status=2
-  split
-    | new => log.keep; finish
-  split
-    | new => log.renew; finish
   arguments
-    | err => reasonText text=why; giveUp; finish
+    | err => reasonText text=why; giveUp
   where_
     | bad => usage_; print; exit status=2
   split
     | new =>
       untilStopped
-      finish
   deskTable.open_
-    | failed => giveUp; finish
+    | failed => giveUp
   split
     | new =>
       deskTable.follow
-  certificates.load
-    | bad => plainly; giveUp; finish
+  tlsFiles.load
+    | bad => giveUp
     | none =>
       startOn
-        | failed => giveUp; finish
+        | failed => giveUp
       sayPlain
       serve most=1000
-        | err => close it=socket; breakDown; finish
+        | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       -- Without an address the client has gone already.
       peerAddress address=client
         | err => close it=conn; finish
+      access.ofClient
       tableApp.client
       finish
     | tls =>
       split
         | new =>
-          certificates.renew
-          finish
+          tlsFiles.renew
       startOn
-        | failed => giveUp; finish
+        | failed => giveUp
       sayTls
       serve most=1000
-        | err => close it=socket; breakDown; finish
+        | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       -- Without an address the client has gone already.
@@ -323,5 +316,6 @@ tsu main (outside : outside)
       -- Another thread signs, so that who listens already does not wait.
       tlsServer.agreeApart seconds=10
         | failed => access.noTls; finish
+      access.ofClient
       safeTableApp.client
       finish

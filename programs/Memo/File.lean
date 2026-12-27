@@ -60,10 +60,10 @@ tsu cell memos : Memos := {}
 /-- `bad`: no file of this program, so it must not be written over -/
 tsu function restore (data : bytes) -> ok | bad writes memos :=
   match readFile data with | some m => ok m | none => bad memos
-tsu function cannotRead (why : reason) -> ok (text : text) := ok s!"memo cannot start: {why.text}\n"
-tsu function unreadable -> ok (text : text) := ok "memo cannot start: .memos is not a file of this program. It stops, so as not to write over it.\n"
+tsu function cannotRead (why : reason) -> ok (why : text) := ok why.text
+tsu function unreadable -> ok (why : text) := ok ".memos is not a file of this program. It stops, so as not to write over it"
 /-- what was saved before -/
-tsu part remember -> ok | failed (text : text)
+tsu part remember -> ok | failed (why : text)
   loadFile name=".memos"
     | missing => return ok
     | err => cannotRead; return failed

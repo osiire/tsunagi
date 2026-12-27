@@ -152,6 +152,10 @@ inductive Act : Sig → Type
   /-- The moment in so many seconds. -/
   | after : Act ⟨[v "seconds" .nat], [("ok", [v "deadline" .time])]⟩
   | afterMilliseconds : Act ⟨[v "milliseconds" .nat], [("ok", [v "deadline" .time])]⟩
+  /-- This moment, for `elapsed`. -/
+  | now : Act ⟨[], [("ok", [v "began" .time])]⟩
+  /-- How long ago a moment was. The clock behind it never jumps. -/
+  | elapsed : Act ⟨[v "began" .time], [("ok", [v "milliseconds" .nat])]⟩
   /-- Whether this moment is over. -/
   | isOver : Act ⟨[v "deadline" .time], [("yes", []), ("no", [])]⟩
   | openFile (reach : Linux.Reach) : Act ⟨[v "path" reach.val], [("ok", [r "file" .file]), ("missing", []), ("err", [v "why" .reason])]⟩
@@ -343,7 +347,7 @@ def acts : List (String × Sigma Act) :=
    ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("clockMilliseconds", ⟨_, .clockMilliseconds⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
    ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
    ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("split", ⟨_, .split⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
-   ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
+   ("now", ⟨_, .now⟩), ("elapsed", ⟨_, .elapsed⟩), ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
    ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("random", ⟨_, .random⟩),
    ("openSignals", ⟨_, .openSignals⟩), ("nextSignal", ⟨_, .nextSignal⟩), ("listDirectory", ⟨_, .listDirectory .below⟩), ("listDirectory", ⟨_, .listDirectory .anywhere⟩),
    ("fileInfo", ⟨_, .fileInfo .below⟩), ("fileInfo", ⟨_, .fileInfo .anywhere⟩), ("makeDirectory", ⟨_, .makeDirectory .below⟩), ("makeDirectory", ⟨_, .makeDirectory .anywhere⟩), ("removeFile", ⟨_, .removeFile .below⟩), ("removeFile", ⟨_, .removeFile .anywhere⟩),

@@ -55,7 +55,7 @@ tsu main
       | over => finish
 ```
 
-The types keep the order. `welcome` makes a `client` of a connection, and `nextRequest` makes it `owing`. Only an answer makes it a `client` again, so none is forgotten, none is given twice, and nobody asks for the next request before. **`over` always means that the connection is closed already**, and that the client was told why if it did something wrong.
+The types keep the order. `welcome` makes a `client` of a connection, and `nextRequest` makes it `owing`. Only an answer makes it a `client` again, so none is forgotten, none is given twice, and nobody asks for the next request before. **`over` always means that the connection is closed already**, and that the client was told why if it did something wrong. For a log there is more to know, see below.
 
 | Words | For |
 |---|---|
@@ -71,6 +71,40 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
 
 Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. Other threads do that (`apart`), so nobody else waits meanwhile; `tsu threads 8` says how many there are. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
+
+### For a log
+
+`tsu log` (see `../Tsunagi/README.md`) can say all that a client got, also what the program never saw:
+
+```lean
+tsu log answered info "answered" (request : http.Request, sent : http.Sent, milliseconds : nat)
+tsu log refused info "this was no request" (context : log.Fields, status : nat)
+tsu function known (request : http.Request) -> ok (request : http.Request) :=
+  ok { request with context := request.context.and "path" request.path }
+
+tsu part client (conn : connection, context : log.Fields) -> done
+  http.welcomeAs
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over =>
+        http.wasRefused
+          | yes => refused; return done
+          | no => return done
+    now
+    known
+    answerTo
+    http.reply seconds=10
+      | over => elapsed; answered; return done
+    elapsed
+    answered
+```
+
+    2026-12-27T14:43:12.123Z info  answered answered client="127.0.0.1:50312" path="/hello" status=200 bytes=171 whole=true milliseconds=0
+
+- `welcomeAs` takes a `log.Fields`, such as one with the address of the client. It is in the `context` of each request of this client, and a line that takes a `request` shows what is in there, and nothing else: what a client wrote can be secret. The program adds what may be seen, and that is gone with the next request.
+- `reply`, `replyFile` and `last` give `sent`, with `next` and with `over`: the `status` that the client really got (304 if it has the same already), the `bytes` with the head, and `whole`. So `over` with `whole=true` is a normal end. With `whole=false` the client went before it had all, and a piece that was on its way then is not in `bytes`. An answer from `reply` that is not long and packed is one piece. `more`, `replyStream` and `waitTold` have it where they end the connection, and `breakOff` too.
+- `nextRequest` and `takeBody` give a `status` with `over`: what the client was told (400, 408, 413, 431 and so on), or 0 if it has gone or was silent. `http.wasRefused` asks for that.
+- With `over`, the connection is closed already, and `elapsed` has the time for that in it. Over TLS that can be ten seconds, if the client reads nothing.
 
 ## Forms and JSON
 

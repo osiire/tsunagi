@@ -38,6 +38,11 @@ def ask(method, path, fields=None, c=None, **headers):
 def new(name="家族"): k = ask("POST", "/new", {"name": name})[1]["key"]; keys.add(k); return k
 def sign(key): return hashlib.sha256(key.encode()).hexdigest()[:8]
 def logged(): return open(LOG, encoding="utf-8").read()
+def says(*words):
+    """Whether a line has all of these. It is written by another thread, so it may come after the answer."""
+    end = time.time() + 5
+    while not (good := any(all(w in l for w in words) for l in logged().splitlines())) and time.time() < end: time.sleep(.02)
+    return good
 def event(id, rev=0, **more): return {"id": id, "rev": rev, "title": "歯医者", "start": "2026-12-28T10:00", "stop": "2026-12-28T11:00", "repeats": "", "till": "", "color": 1, "note": "", "author": "あき", **more}
 def put(key, e, c=None): return ask("POST", f"/c/{key}/put", e, c)[:2]
 def remove(key, id, rev): return ask("POST", f"/c/{key}/remove", {"id": id, "rev": rev, "author": "Ken"})[:2]
@@ -112,11 +117,14 @@ try:
         check("iCalendar", s == 200 and h["Content-Type"].startswith("text/calendar") and all(len(l.encode()) <= 75 for l in b.split("\r\n")) and "\n" not in b.replace("\r\n", "") and "SUMMARY:旅行\\, 遠い\\;所\\\\" + "長" * 60 + "\r\n" in long and "DTEND;VALUE=DATE:20270101\r\n" in long and "DESCRIPTION:x\\ny\r\n" in long and "DTSTART:20261228T100000\r\n" in long and "RRULE:FREQ=WEEKLY;UNTIL=20270131T235959\r\n" in long, b)
         check("wrong words", subprocess.run([ELF, "here"], cwd=work, capture_output=True, timeout=10).returncode == 2)
         # the log
+        for data, status in ((b"nonsense\r\n\r\n", 400), (b"GET /c/" + key.encode() + b" HTTP/1.1\r\nHost: x\r\nA: " + b"b" * 70000 + b"\r\n\r\n", 431)):
+            c = client(); c.connect(); c.sock.sendall(data); check(f"refused by http: {status}", c.sock.recv(99).startswith(b"HTTP/1.1 %d " % status)); c.close()
         time.sleep(.3); check("Ctrl-C ends it", stop(signal.SIGINT) == 0); text = logged(); l = [json.loads(x) for x in text.splitlines()]
         of = lambda name, **more: [x for x in l if x["name"] == name and all(x[k] == v for k, v in more.items())]
-        said = collections.Counter(x["status"] for x in of("access.answered")) + collections.Counter({413: len(of("access.unread"))})
+        said = collections.Counter(x["status"] for x in of("access.answered") + of("access.unread"))
         check("each request is in the log once, with what the client got", said == answers, (said, answers))
-        check("each who listened too, and who went", len(of("access.listens")) == len([x for x in of("access.left") if x["seconds"] < 60]) == listened, (len(of("access.listens")), len(of("access.left")), listened))
+        check("and what was no request", sorted(x["status"] for x in of("access.refused")) == [400, 431] and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("access.refused")), of("access.refused"))
+        check("each who listened too, and who went", len(of("access.listens")) == len([x for x in of("access.left") if x["milliseconds"] < 60000 and x["status"] == 200 and x["bytes"] > 100 and not x["whole"]]) == listened, (len(of("access.listens")), len(of("access.left")), listened))
         check("by its sign, one finds what belongs to a calendar", of("access.answered", what="put", calendar=sign(key), status=409, method="POST") and of("access.answered", what="calendar.ics", calendar=sign(k), status=200) and not of("access.answered", what="new", calendar=sign(key)), l[5:8])
         check("where it is and that it was stopped", of("calendar.started", at_=("https" if TLS else "http") + f"://{HOST}/") and of("calendar.stops") and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("access.answered")) and all(0 <= x["milliseconds"] < 20000 for x in of("access.answered")))
         check("nothing went wrong", not [x for x in l if x["level"] == "error"], [x for x in l if x["level"] == "error"][:3])
@@ -194,11 +202,11 @@ try:
             check("the file is written anew", any(b < a for a, b in zip(sizes, sizes[1:])), (max(sizes), sizes[-1])); print(f"the longest wait was {slow * 1000:.0f} ms")
             before = whole(k), whole(key); stop(); start(); check("and nothing is lost by that", (whole(k), whole(key)) == before and len(before[0]) == 403 and before[0]["eventlarge0"]["title"] == "798", (len(before[0]), len(whole(k))))
             # it cannot save
-            os.chmod(work + "/.calendars", 0o400); s, x = put(key, event("eventseven")); os.chmod(work + "/.calendars", 0o600); check("if it cannot save, it says so", s == 503 and "could not be saved" in x and "eventseven" not in whole(key), (s, x)); check("and the log says why", " error desk.notSaved " in logged() and "why=" in logged().split("desk.notSaved")[1].split("\n")[0], logged()[-500:]); check("and goes on", put(key, event("eventseven"))[0] == 200)
+            os.chmod(work + "/.calendars", 0o400); s, x = put(key, event("eventseven")); os.chmod(work + "/.calendars", 0o600); check("if it cannot save, it says so", s == 503 and "could not be saved" in x and "eventseven" not in whole(key), (s, x)); check("and the log says why", says(" error desk.notSaved ", "why="), logged()[-500:]); check("and goes on", put(key, event("eventseven"))[0] == 200)
             stop(); good = open(work + "/.calendars", "rb").read()
             for name, data in (("half a record", good + good[27:60]), ("noise", good + os.urandom(50))):
                 w = folder(); open(w + "/.calendars", "wb").write(data); start(w); have = whole(key); put(key, event("eventafter")); stop(); start(w)
-                check(f"{name} at the end", len(have) == 5 and "eventafter" in whole(key) and open(w + "/.calendars.cut", "rb").read() == data[len(good):], have); check("and the log says so", f" warn  desk.cutOff " in logged() and f"bytes={len(data) - len(good)}\n" in logged()); stop()
+                check(f"{name} at the end", len(have) == 5 and "eventafter" in whole(key) and open(w + "/.calendars.cut", "rb").read() == data[len(good):], have); check("and the log says so", says(" warn  desk.cutOff ", f"bytes={len(data) - len(good)}")); stop()
             for name, data in (("empty", b""), ("another file", b"hello\n")):
                 w = folder(); open(w + "/.calendars", "wb").write(data); r = subprocess.run([ELF, HOST], cwd=w, capture_output=True, timeout=10); check(f"does not write over a file that is {name}", r.returncode == 1 and open(w + "/.calendars", "rb").read() == data and b" error calendar.cannotStart " in r.stdout, r.stdout)
     # Whoever has an address can change the calendar. So this is about all lines of all that was done above.

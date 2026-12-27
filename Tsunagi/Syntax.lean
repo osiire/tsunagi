@@ -474,7 +474,7 @@ partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (aft
     match s with
     | `(tsuStmt| return $x:ident) =>
       let x' := x.getId.toString (escape := false)
-      unless w.exits.contains x' do throwErrorAt x "there is no `{x'}` to return, only {if w.exits.isEmpty then "none: main ends with `finish` or `exit`" else ", ".intercalate w.exits}"
+      unless w.exits.contains x' do throwErrorAt x "there is no `{x'}` to return, only {if w.exits.isEmpty then "none: this ends with `finish` or `exit`, or goes on for ever" else ", ".intercalate w.exits}"
     | `(tsuStmt| break) | `(tsuStmt| continue) => pure ()
     | `(tsuStmt| repeat $b) =>
       let begin ← first s none
@@ -620,7 +620,11 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu part $sig:tsuSig $[apart%$apart]? $b:tsuBlock) := stx | throwUnsupportedSyntax
   let (x, needs, exits) ← readSig sig
-  addPart x (← newName x) needs exits b apart.isSome
+  -- `never` is no outcome: whoever calls this has nothing to say about what comes after it.
+  let never := exits.map (·.1) == ["never"]
+  if never && !(exits.all (·.2.isEmpty)) then throwErrorAt x "what never returns gives nothing back"
+  if never then if let some a := apart then throwErrorAt a "it would never come back from the other thread"
+  addPart x (← newName x) needs (if never then [] else exits) b apart.isSome
 
 @[command_elab tsuThreads] def elabThreads : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu threads $n:num) := stx | throwUnsupportedSyntax
@@ -654,7 +658,7 @@ def beginsEarly (m : Name) : IO Bool := do
 /-- What comes after `tsu main` is not looked at any more, so nothing may. -/
 initialize addLinter { run := fun stx => do
   if (items.getEntries (← getEnv)).any (·.name == "main") then
-    unless [``tsuMain, ``tsuHelp, ``Command.end, ``Command.eoi].contains stx.getKind do
+    unless [``tsuMain, `Tsunagi.log.tsuLogged, ``tsuHelp, ``Command.end, ``Command.eoi].contains stx.getKind do
       logErrorAt stx "write this before `tsu main`, which has to be the last" }
 
 /-! ## The program -/

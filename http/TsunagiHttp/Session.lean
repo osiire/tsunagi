@@ -24,6 +24,8 @@ namespace Tsunagi.http
 structure Rest where
   data : ByteArray := .empty
   count : Nat := 0
+  /-- What the log shows of this client, in each of its requests. -/
+  context : log.Fields := {}
 
 /-- a connection without a request that waits for its answer -/
 tsu state client of connection with left : Rest
@@ -43,10 +45,17 @@ tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
 /-! ## Requests -/
 
 tsu function newClient -> ok (left : Rest) := ok {}
+tsu function clientWith (context : log.Fields) -> ok (left : Rest) := ok { context }
 /-- a client, who may now ask. From here on `nextRequest` goes on with it -/
 tsu part welcome (conn : connection) -> ok (conn : client)
   httpDoor.atOnce
   newClient
+  client.make it=conn
+  return ok
+/-- the same, and each line of the log that takes a `request` of this client shows what is in `context`, such as its address -/
+tsu part welcomeAs (conn : connection, context : log.Fields) -> ok (conn : client)
+  httpDoor.atOnce
+  clientWith
   client.make it=conn
   return ok
 
@@ -74,7 +83,7 @@ tsu function requestIn (rest : bytes, seen : nat, left : Rest) -> ok (now : Exch
   | .end i =>
     if i > longestHead then no tooLong else
     match requestOf (rest.extract 0 (i - 4)) (rest.extract i rest.size) with
-    | .ok now => ok { now with count := left.count } now.request
+    | .ok now => let request := { now.request with context := left.context }; ok { now with count := left.count, request } request
     | .error r => no r
 
 tsu function tooLate -> ok (answer : Answer) := ok (.text "This took too long.\n" 408)
@@ -82,29 +91,31 @@ tsu function nothingSeen -> ok (seen : nat) := ok 0
 
 /-- The status that a program may send. The others, such as 100, are no answers. -/
 def sound (a : Answer) : Answer := if a.status < 200 || a.status > 599 then .text "error\n" 500 else a
-tsu function afterwards (out : Out) -> stay (left : Rest) | leave (now : Exchange) :=
-  match out.next with | some rest => stay ⟨rest, out.now.count + 1⟩ | none => leave out.now
+/-- what a client has left that stays after an answer -/
+def Exchange.left (now : Exchange) (rest : ByteArray) : Rest := ⟨rest, now.count + 1, now.request.context⟩
+tsu function afterwards (out : Out) -> stay (left : Rest, sent : Sent) | leave (now : Exchange, sent : Sent) :=
+  match out.next with | some rest => stay (out.now.left rest) out.ended | none => leave out.now out.ended
 
-tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) -> ok (conn : sending) | over
+tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) -> ok (conn : sending) | over (sent : Sent)
   net.sendAll
-    | failed => close it=conn; return over
+    | failed => without; close it=conn; return over
   sending.make it=conn
   return ok
 
-/-- ends an answer in pieces, and the client may ask again. `over`: the connection is closed, since the client did not want to stay, or something of the body is missing, and the client can see that -/
-tsu part last (conn : sending, seconds : nat) -> next (conn : client) | over
+/-- ends an answer in pieces, and the client may ask again. `over`: the connection is closed, since the client did not want to stay, or something of the body is missing, and the client can see that. `sent` says which it was -/
+tsu part last (conn : sending, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent)
   sending.open it=conn
   finishing
-    | short => close it=conn; return over
+    | short => soFar; close it=conn; return over
     | send => net.sendAll
-        | failed => close it=conn; return over
+        | failed => soFar; close it=conn; return over
   afterwards
     | leave => leave; return over
   client.make it=conn
   return next
 
 /-- the bytes of an answer, and whether the connection stays after it. `pack`: `data` has to be packed first, and `packedAnswer` puts it into the answer. `pieces`: it is packed and long, so it goes out piece by piece -/
-tsu function answerIn (now : Exchange, answer : Answer, today : nat) -> stay (data : bytes, left : Rest) | leave (data : bytes) | pack (answer : Answer, data : bytes) | pieces (data : bytes, out : Out, body : bytes) :=
+tsu function answerIn (now : Exchange, answer : Answer, today : nat) -> stay (data : bytes, left : Rest, sent : Sent) | leave (data : bytes, sent : Sent) | pack (answer : Answer, data : bytes) | pieces (data : bytes, out : Out, body : bytes) :=
   let a := sound answer
   let can := a.canPack && a.body.size ≥ leastPacked
   let a := if can then a.varies else a
@@ -119,11 +130,16 @@ tsu function answerIn (now : Exchange, answer : Answer, today : nat) -> stay (da
   let head := headBytes a (.size a.body.size) next.isSome now.request.old today
   let data := if now.head || bodiless a.status then head else head ++ a.body
   if long then
-    let out : Out := { left := some whole.size, chunked := true, bare := now.head, now, pack := some {}, next }
-    pieces (headBytes a .chunks next.isSome now.request.old today ++ out.start) out (if now.head then .empty else whole)
-  else match next with
-  | some rest => stay data ⟨rest, now.count + 1⟩
-  | none => leave data
+    let out : Out := { sent := { status := a.status }, left := some whole.size, chunked := true, bare := now.head, now, pack := some {}, next }
+    let head := headBytes a .chunks next.isSome now.request.old today ++ out.start
+    pieces head (out.adds head) (if now.head then .empty else whole)
+  else
+  let sent : Sent := { status := a.status, bytes := data.size, whole := true }
+  match next with
+  | some rest => stay data (now.left rest) sent
+  | none => leave data sent
+/-- the client has gone, and has nothing of the answer, or nobody knows how much -/
+tsu function broken (sent : Sent) -> ok (sent : Sent) := ok { sent with bytes := 0, whole := false }
 
 /-- It says already how it is packed, so `answerIn` does not do it once more. -/
 tsu function packedAnswer (answer : Answer, data : bytes) -> ok (answer : Answer) := ok { answer with body := data }
@@ -131,7 +147,7 @@ tsu function packedAnswer (answer : Answer, data : bytes) -> ok (answer : Answer
 /-- the next piece of what is there as a whole -/
 tsu function pieceOf (body : bytes, place : nat) -> ok (data : bytes, place : nat) | done :=
   if place ≥ body.size then done else ok (body.extract place (place + 65536)) (place + 65536)
-tsu part packPieces (conn : sending, body : bytes, seconds : nat) -> next (conn : client) | over
+tsu part packPieces (conn : sending, body : bytes, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent)
   nothingSeen seen=place
   repeat
     pieceOf
@@ -143,8 +159,8 @@ tsu part packPieces (conn : sending, body : bytes, seconds : nat) -> next (conn 
     | over => return over
   return next
 
-/-- a whole answer. `next`: the client may ask again. `over`: it has not all of the answer, or did not want to stay, and the connection is closed. The client has `seconds` for each piece that it takes -/
-tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : client) | over
+/-- a whole answer. `next`: the client may ask again. `over`: it has not all of the answer, or did not want to stay, and the connection is closed. `sent` has the status that the client really got, how many bytes, and whether that was all. The client has `seconds` for each piece that it takes -/
+tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent)
   owing.open it=conn
   clock seconds=today
   repeat
@@ -152,7 +168,7 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
       | pack => gzip.packApart; packedAnswer; continue
       | leave =>
         net.sendAll
-          | failed => close it=conn; return over
+          | failed => broken; close it=conn; return over
         leave
         return over
       | pieces =>
@@ -162,13 +178,19 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
           | over => return over
         return next
     net.sendAll
-      | failed => close it=conn; return over
+      | failed => broken; close it=conn; return over
     client.make it=conn
     return next
 
 /-- nobody knows where the next request would begin -/
 tsu function lose (now : Exchange) -> ok (now : Exchange) := ok { now with body := .lost, stays := false }
 tsu function nobody -> ok (now : Exchange) := ok { body := .lost }
+/-- the status of such an answer, for whoever keeps a log -/
+tsu function statusOf (answer : Answer) -> ok (status : nat) := ok answer.status
+/-- nobody said no: the client has gone, or was silent for so long that it is no use to say anything -/
+tsu function justGone -> ok (status : nat) := ok 0
+/-- for the `status` of `nextRequest` and `takeBody`: whether something was wrong, and the client was told -/
+tsu function wasRefused (status : nat) -> yes | no := if status == 0 then no else yes
 /-- says no, and closes. What the client still sends is not read -/
 tsu part sayNo (conn : connection, answer : Answer, now : Exchange) -> done
   lose
@@ -177,36 +199,36 @@ tsu part sayNo (conn : connection, answer : Answer, now : Exchange) -> done
     | next => client.open it=conn; net.close; return done
   return done
 
-/-- the next request. A client that has had an answer may be silent for `idle` seconds. Once it begins, `seconds` are for the whole head, as for its first request. The body is still to come: see `takeBody`. `over`: the client has gone or was silent, or its request made no sense, which it was told; and the connection is closed -/
-tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : owing, request : Request) | over
+/-- the next request. A client that has had an answer may be silent for `idle` seconds. Once it begins, `seconds` are for the whole head, as for its first request. The body is still to come: see `takeBody`. `over`: the client has gone or was silent, or its request made no sense, which it was told; and the connection is closed. `status` is what it was told, such as 400, 408 or 431, or 0 if it was told nothing. `wasRefused` asks for that -/
+tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : owing, request : Request) | over (status : nat)
   client.open it=conn
   turn
     | others => pause
   beginning
     | idle =>
       goIdle
-        | full => net.close; return over
+        | full => justGone; net.close; return over
       after seconds=idle
       net.receiveBy most=16384 data=rest
-        | eof | late => wakeUp; net.close; return over
-        | failed => wakeUp; close it=conn; return over
+        | eof | late => wakeUp; justGone; net.close; return over
+        | failed => wakeUp; justGone; close it=conn; return over
       wakeUp
       after
     | first =>
       after
       net.receiveBy most=16384 data=rest
-        | eof | late => net.close; return over
-        | failed => close it=conn; return over
+        | eof | late => justGone; net.close; return over
+        | failed => justGone; close it=conn; return over
     | there => after
   nothingSeen
   repeat
     requestIn
       | ok => owing.make it=conn; return got
-      | bad => nobody; sayNo; return over
+      | bad => statusOf; nobody; sayNo; return over
     net.receiveBy most=16384
-      | eof => net.close; return over
-      | late => tooLate; nobody; sayNo; return over
-      | failed => close it=conn; return over
+      | eof => justGone; net.close; return over
+      | late => tooLate; statusOf; nobody; sayNo; return over
+      | failed => justGone; close it=conn; return over
     join first=rest second=data data=rest
 
 /-! ## Bodies -/
@@ -253,30 +275,31 @@ tsu function together (pieces : Pieces) -> ok (body : bytes) := ok pieces.togeth
 tsu function tooLarge -> ok (answer : Answer) := ok (.text "The body is too long.\n" 413)
 tsu function senseless -> ok (answer : Answer) := ok (.text "This body makes no sense.\n" 400)
 
-/-- the whole body, at most `most` bytes, and empty if there is none. `seconds` is for all of it. `over`: it was too long, too late or made no sense, which the client was told, or the client has gone; and the connection is closed -/
-tsu part takeBody (conn : owing, most : nat, seconds : nat) -> got (conn : owing, body : bytes) | over
+/-- the whole body, at most `most` bytes, and empty if there is none. `seconds` is for all of it. `over`: it was too long, too late or made no sense, which the client was told, or the client has gone; and the connection is closed. `status` is what it was told, 413, 408 or 400, or 0 if it has gone -/
+tsu part takeBody (conn : owing, most : nat, seconds : nat) -> got (conn : owing, body : bytes) | over (status : nat)
   owing.open it=conn
   lengthFits
-    | no => tooLarge; sayNo; return over
+    | no => tooLarge; statusOf; sayNo; return over
   owing.make it=conn
   after
   noPieces
   repeat
     takePiece
       | whole => together; return got
-      | gone => close it=conn; return over
-      | bad => owing.open it=conn; senseless; sayNo; return over
-      | late => owing.open it=conn; tooLate; sayNo; return over
+      | gone => justGone; close it=conn; return over
+      | bad => owing.open it=conn; senseless; statusOf; sayNo; return over
+      | late => owing.open it=conn; tooLate; statusOf; sayNo; return over
     addPiece
-      | tooMuch => owing.open it=conn; tooLarge; sayNo; return over
+      | tooMuch => owing.open it=conn; tooLarge; statusOf; sayNo; return over
 
 /-! ## Answers in pieces -/
 
 /-- the head for a body of `size` bytes. If `answer` says `packs`, that is decided already -/
 tsu function sizedHead (now : Exchange, answer : Answer, size : nat, today : nat) -> ok (data : bytes, out : Out) :=
   let next := if now.stays then now.nextOne else none
-  let out : Out := { left := some size, chunked := answer.packs, bare := now.head || bodiless answer.status, now, next, pack := if answer.packs then some {} else none }
-  ok (headBytes answer (if answer.packs then .chunks else .size size) next.isSome now.request.old today ++ out.start) out
+  let out : Out := { sent := { status := answer.status }, left := some size, chunked := answer.packs, bare := now.head || bodiless answer.status, now, next, pack := if answer.packs then some {} else none }
+  let head := headBytes answer (if answer.packs then .chunks else .size size) next.isSome now.request.old today ++ out.start
+  ok head (out.adds head)
 /-- the head for a body whose length nobody knows yet, and its first piece. `long`: that has to be packed first, so it comes after the head. HTTP/1.0 has no chunks: there the body ends with the connection -/
 tsu function streamHead (now : Exchange, answer : Answer, today : nat) -> ok (data : bytes, out : Out) | long (data : bytes, out : Out, first : bytes) :=
   let a := sound answer
@@ -287,13 +310,13 @@ tsu function streamHead (now : Exchange, answer : Answer, today : nat) -> ok (da
   let first := a.body
   let a := if a.canPack then a.varies else a
   let a := if packs then a.weak.isPacked else a
-  let out : Out := { chunked := !old, bare, now, next, pack := if packs then some {} else none }
+  let out : Out := { sent := { status := a.status }, chunked := !old, bare, now, next, pack := if packs then some {} else none }
   let head := headBytes a (if old then .close else .chunks) next.isSome old today ++ out.start
-  if (out.toPack first).isSome then long head out first else
+  if (out.toPack first).isSome then long head (out.adds head) first else
   let (after, data) := out.wrap first
-  ok (head ++ data) after
+  ok (head ++ data) (after.adds (head ++ data))
 /-- begins an answer whose length is not known yet. What `answer` has as its body is the first piece, `more` sends the others, and `last` ends it. If it goes out packed, hand over pieces of some kilobytes, since each is packed for itself. Another thread does that, unless they are shorter than 1000 bytes -/
-tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn : sending) | over
+tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn : sending) | over (sent : Sent)
   owing.open it=conn
   clock seconds=today
   streamHead
@@ -301,7 +324,7 @@ tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn 
       sendHead
         | over => return over
       more data=first
-        | tooMuch => sending.open it=conn; close it=conn; return over
+        | tooMuch => sending.open it=conn; soFar; close it=conn; return over
         | failed => return over
       return ok
   sendHead
@@ -324,7 +347,7 @@ tsu function early (out : Out, data : bytes) -> ok (out : Out) | tooMuch :=
   let next := now.nextOne
   if next.any (·.size > longestHead) then tooMuch else ok { out with now, next := if out.next.isSome then next else none }
 /-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
-tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over
+tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
   sending.open it=conn
   allHere
     | no =>
@@ -335,13 +358,14 @@ tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : s
     net.receiveOrTold most=4096
       | told => sending.make it=conn; return told
       | late => sending.make it=conn; return timeout
-      | eof | failed => close it=conn; return over
+      | eof | failed => soFar; close it=conn; return over
     early
-      | tooMuch => close it=conn; return over
+      | tooMuch => soFar; close it=conn; return over
 
 /-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
-tsu part breakOff (conn : sending) -> done
+tsu part breakOff (conn : sending) -> done (sent : Sent)
   sending.open it=conn
+  soFar
   close it=conn
   return done
 
@@ -398,8 +422,8 @@ tsu part skip (file : file, first : nat) -> ok (file : file) | short (file : fil
       | short | err => return short
     pause
 
-/-- answers with a file, or with what the client has not of it: 304 if it has the same already, 206 for a range, and text goes out packed to those who can unpack it. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405 -/
-tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> next (conn : client) | over | missing (conn : owing)
+/-- answers with a file, or with what the client has not of it: 304 if it has the same already, 206 for a range, and text goes out packed to those who can unpack it. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405. `sent` is as with `reply` -/
+tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
   owing.open it=conn
   readsOnly
     | no =>
@@ -439,9 +463,9 @@ tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> n
       last
         | over => return over
       return next
-  skip
-    | short => close it=file; close it=conn; return over
   sizedHead
+  skip
+    | short => without; close it=file; close it=conn; return over
   sendHead
     | over => close it=file; return over
   repeat

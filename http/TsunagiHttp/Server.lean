@@ -56,13 +56,17 @@ tsu function portion (out : Out, data : bytes) -> ok (out : Out, data : bytes) |
   if out.bare || data.isEmpty then nothing out
   else match out.toPack data with
   | some packing => pack out packing data
-  | none => let (out, data) := out.wrap data; ok out data
-tsu function packedPortion (out : Out, packing : gzip.Packing, data : bytes) -> ok (out : Out, data : bytes) := let (out, data) := out.packed packing data; ok out data
+  | none => let (out, data) := out.wrap data; ok (out.adds data) data
+tsu function packedPortion (out : Out, packing : gzip.Packing, data : bytes) -> ok (out : Out, data : bytes) := let (out, data) := out.packed packing data; ok (out.adds data) data
 /-- what comes behind the whole body. `short`: some of it is missing -/
 tsu function finishing (out : Out) -> send (data : bytes) | nothing | short :=
   if out.bare then nothing
   else if out.left.any (· > 0) then short
   else if out.chunked then send out.stop else nothing
+/-- what the client has of an answer that breaks off between two pieces -/
+tsu function soFar (out : Out) -> ok (sent : Sent) := ok out.sent
+/-- the same, if `data` was on its way -/
+tsu function without (out : Out, data : bytes) -> ok (sent : Sent) := ok { out.sent with bytes := out.sent.bytes - data.size }
 tsu function nowOf (out : Out) -> ok (now : Exchange) := ok out.now
 
 /-- whether something of the client may still be on its way -/
@@ -154,7 +158,7 @@ tsu part refuse (conn : owing, status : nat, body : text) -> done
   net.closeGently seconds=2
   return done
 
-tsu function outOf (now : Exchange, size : nat) -> ok (out : Out) := ok { left := some size, bare := now.head, now }
+tsu function outOf (now : Exchange, status : nat, size : nat, data : bytes) -> ok (out : Out) := ok { sent := { status, bytes := data.size }, left := some size, bare := now.head, now }
 /-- sends the head of an answer of `size` bytes, which `more` sends and `end` ends; `failed`: the connection is closed -/
 tsu part begin (conn : owing, status : nat, type : text, size : nat, seconds : nat) -> ok (conn : sending) | failed
   head
@@ -165,15 +169,15 @@ tsu part begin (conn : owing, status : nat, type : text, size : nat, seconds : n
   sending.make it=conn
   return ok
 
-/-- sends a piece; `tooMuch`: there would be more than the head said, and nothing of the piece is sent; `failed`: the connection is closed -/
-tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sending) | tooMuch (conn : sending) | failed
+/-- sends a piece; `tooMuch`: there would be more than the head said, and nothing of the piece is sent; `failed`: the connection is closed, and `sent` says what the client has -/
+tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sending) | tooMuch (conn : sending) | failed (sent : Sent)
   sending.open it=conn
   portion
     | tooMuch => sending.make it=conn; return tooMuch
     | nothing => sending.make it=conn; return ok
     | pack => gzip.pieceApart; packedPortion
   net.sendAll
-    | failed => close it=conn; return failed
+    | failed => without; close it=conn; return failed
   sending.make it=conn
   return ok
 

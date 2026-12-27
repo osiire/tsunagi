@@ -75,6 +75,8 @@ tsu function planTo (act : Action, seconds : nat) -> ok (plan : changes.Plan) :=
 tsu function planFor -> ok (plan : tables.Plan) := ok table
 
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
+/-- the same for the log -/
+tsu function logWhy (problem : postgres.Problem) -> ok (why : text) := ok problem.safeText
 tsu function noPage (why : text) -> ok (answer : http.Answer) :=
   ok (pageOf 503 "Memos" "" (notice (fixed "<strong>The database does not answer.</strong> " ++ esc why)))
 tsu function pageIn (result : MaybePage) -> ok (answer : http.Answer) | missing := match result with | some p => ok p | none => missing
@@ -104,16 +106,14 @@ tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | co
     | conflict => return conflict
   return done
 
-tsu function cannotAsk (why : text) -> ok (text : text) := ok s!"memo cannot start: {why}\n"
-
 /-- finds the database, and makes the table if there is none -/
-tsu part open_ (outside : outside) -> ok | failed (text : text)
+tsu part open_ (outside : outside) -> ok | failed (why : text)
   postgresSettings.setUp most=10 answer=60000000
-    | failed => cannotAsk; return failed
+    | failed => return failed
   planFor
   tables.poolRun seconds=10
-    | none | lost | unknown | failed => cannotAsk; return failed
-    | refused => whyOf; cannotAsk; return failed
+    | none | lost | unknown | failed => return failed
+    | refused => logWhy; return failed
   return ok
 
 end memoTable
@@ -121,31 +121,29 @@ end memoTable
 tsu use app as tableApp with memoFile as memoTable
 tsu use app as safeTableApp with memoFile as memoTable, http as https, connection as served
 
-tsu main (outside : outside)
+tsu logged main (outside : outside)
   memoTable.open_
-    | failed => print; exit status=1
+    | failed => giveUp
   tlsFiles.load
-    | bad => print; exit status=1
+    | bad => giveUp
     | none =>
       plain
       startOn
-        | failed => print; exit status=1
+        | failed => giveUp
       serve most=200
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; reasonText text=why; giveUp
       tableApp.client
       finish
     | tls =>
       split
         | new =>
           tlsFiles.renew
-          finish
       overTls
       startOn
-        | failed => print; exit status=1
-      tlsFiles.securedBy
-      print
+        | failed => giveUp
+      memo.secured library=version
       serve most=200
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; reasonText text=why; giveUp
       tlsServer.currentIdentity
         | missing => close it=conn; finish
       tlsServer.agree seconds=10

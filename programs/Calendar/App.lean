@@ -67,7 +67,7 @@ tsu function quiet -> ok (data : bytes) := ok http.quietEvent
 namespace app
 
 /-- tells one browser all that is new, until it goes -/
-tsu part listen (conn : http.owing, key : text, seen : nat) -> over
+tsu part listen (conn : http.owing, key : text, seen : nat) -> over (sent : http.Sent)
   beginning
   http.replyStream seconds=10
     | over => return over
@@ -85,22 +85,20 @@ tsu part listen (conn : http.owing, key : text, seen : nat) -> over
       | failed => return over
 
 /-- the same, and the others see that somebody is here -/
-tsu part events (conn : http.owing, key : text, name : text, seen : nat, client : address, calendar : Secret) -> over
-  afterMilliseconds milliseconds=0 deadline=began
+tsu part events (conn : http.owing, key : text, name : text, seen : nat, request : http.Request) -> over
+  now
   access.listens
   room.enter
   tell key=3
   listen
   room.leave
   tell key=3
-  afterMilliseconds milliseconds=0 deadline=ended
-  access.between
+  elapsed
   access.left
   return over
 
 /-- the answer to a request. `over` is in the log already -/
-tsu part answer (conn : http.owing, request : http.Request, client : address) -> done (conn : http.owing, answer : http.Answer) | over
-  access.asked
+tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http.owing, answer : http.Answer) | over
   route
     | page => page; return done
     | script => script; return done
@@ -141,21 +139,24 @@ tsu part answer (conn : http.owing, request : http.Request, client : address) ->
       events
       return over
 
-/-- one client, from its first word to the end. What `http` refuses itself, since it is no request, is not in the log -/
-tsu part client (conn : connection, client : address) -> done
-  http.welcome
+/-- one client, from its first word to the end. `context` is what the log shows of it -/
+tsu part client (conn : connection, context : log.Fields) -> done
+  http.welcomeAs
   repeat
     http.nextRequest idle=60 seconds=10
-      | over => return done
-    afterMilliseconds milliseconds=0 deadline=began
+      | over =>
+        http.wasRefused
+          | yes => access.refused
+          | no => return done
+        return done
+    now
+    access.asked
     answer
       | over => return done
-    access.tally
     http.reply seconds=20
       -- Most often since the client did not want to stay.
-      | over => afterMilliseconds milliseconds=0 deadline=ended; access.between; access.answered; return done
-    afterMilliseconds milliseconds=0 deadline=ended
-    access.between
+      | over => elapsed; access.answered; return done
+    elapsed
     access.answered
 
 end app
@@ -172,7 +173,6 @@ def isHere (a : Address) : Bool := a.text.startsWith "127." || a.text.startsWith
 tsu function placeOf_ (address : address) -> here (at_ : text) | everywhere (at_ : text) := if isHere address then here address.text else everywhere address.text
 tsu function overHttp (at_ : text) -> ok (at_ : text) := ok s!"http://{at_}/"
 tsu function overTls (address : address) -> ok (at_ : text) := ok s!"https://{address.text}/"
-tsu function plainly (text : text) -> ok (why : text) := ok text.trimAscii.toString
 
 /-- says in the log where the calendars are. `library`: whose secrets it has -/
 tsu part sayPlain (address : address) -> ok
@@ -190,13 +190,11 @@ tsu part sayTls (address : address, version : text) -> ok
 /-- ends the program, once the log says why -/
 tsu part giveUp (why : text) -> never
   calendar.cannotStart
-  log.exit status=1 seconds=5
-  return never
+  log.exit status=1
 tsu part breakDown (why : reason) -> never
   reasonText text=why
   calendar.broken
-  log.exit status=1 seconds=5
-  return never
+  log.exit status=1
 
 /-- takes the port, and gives away the rights that are not needed from now on -/
 tsu part startOn (address : address) -> ok (socket : listener) | failed (why : text)
@@ -217,14 +215,14 @@ tsu part startOn (address : address) -> ok (socket : listener) | failed (why : t
 /-- ends the program at Ctrl-C and SIGTERM -/
 tsu part untilStopped -> never
   openSignals
-    | err => breakDown; return never
+    | err => breakDown
   repeat
     after seconds=3600
     waitRead conn=signals
       | timeout => continue
-      | err => close it=signals; breakDown; return never
+      | err => close it=signals; breakDown
     nextSignal
       | again | reload => continue
-      | err => close it=signals; breakDown; return never
+      | err => close it=signals; breakDown
       -- What somebody was told is on the disk. So there is nothing to do but to write the log.
-      | stop => close it=signals; calendar.stops; log.exit status=0 seconds=5; return never
+      | stop => close it=signals; calendar.stops; log.exit status=0

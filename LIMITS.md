@@ -24,6 +24,7 @@
 - `log` (`Tsunagi.Log`) writes to the standard output only. It makes no files of its own and does not cut or remove old ones: that is for systemd, Docker or whoever reads. What still waits is lost if the program is killed or breaks down. A line can be missing with nobody saying so if writing failed and nothing was logged after that.
 - After an error while writing, `log` does not know how much of a piece was taken, so up to all of its lines may be missing. This happens if somebody has made the standard output `O_NONBLOCK`. The line `log.unsure` says how many at most.
 - If nobody reads what `log` writes, one of the other threads waits there and does nothing else. Without `log.keep`, `log.exit` waits for the reader without a limit.
+- A `log.Fields` can have any names in it, as nobody checks them when the program is built. If a line takes two of them, and both have the same name in them, it is there twice.
 - A name in `.log.conf` that no line has, such as `level shop.ordr`, is no error, since the program has no list of its names. Nothing can be logged from what is `apart`.
 - `killChild` ends the program that was started, not those that it has started in turn. They do not end by themselves when this program ends.
 - After `kill -9` the terminal stays as it was changed.
@@ -46,6 +47,8 @@
 - `http.waitTold` notices at once that a client has closed the connection. That a computer has vanished without a word, such as a telephone without a network, is seen only when something is sent to it, and then only after some time. A client that ends its side and still listens (`nc -N`) counts as gone. Each browser that listens holds one of the places of `serve`.
 - HTTP for who asks (`httpClient.get`, `programs/Fetch/Main.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy/Main.lean` and `http.relay` also end the connection after each answer.
 - To answer a request from `http.readHead` that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this. With `http.nextRequest` the library sees to it.
+- `http` knows what Linux took of an answer, not what the client has read. If the client goes in the middle of a piece, `bytes` leaves out that piece as a whole, and an answer from `http.reply` is mostly one piece. The parts for one request to a connection (`http.answer`, `http.sendFile` and so on) do not say it at all.
+- `problem.safeText` in `postgres` goes by the code. A function in the database that raises an error of its own with a code of PostgreSQL's can still put a value into its message.
 
 ## PostgreSQL
 
@@ -93,5 +96,5 @@
 - Times are those of a clock on the wall, without a time zone. An event that repeats can only be changed as a whole.
 - Several `Calendar/Postgres.lean` on the same tables hear of each other's changes at once, but each shows only its own visitors as here. For each change the others read the whole calendar again, which is slow if it is large. Who changes the tables by hand must raise `seq` in `calendar`; it is then seen after the next change through a program, or when the connection that listens is made anew.
 - Somebody whose computer vanishes without a word is still shown as here for a while: see `http.waitTold` above. A tab that nobody looks at stops to listen after a minute, and gets everything when it is looked at again.
-- The log has no path, no key and nothing that people wrote, but a sign for each calendar (`Calendar/Log.lean`) and the address of each client. Whoever has a key can find out what was done with its calendar. Behind a proxy the address is that of the proxy. What `http` refuses before the program sees it, such as a head that is too long, is not in the log. If a client goes in the middle of an answer, its line looks like all others.
+- The log has no path, no key and nothing that people wrote, but a sign for each calendar (`Calendar/Log.lean`) and the address of each client. Whoever has a key can find out what was done with its calendar. Behind a proxy the address is that of the proxy. A client that goes without a request, or is silent for too long, is not in the log.
 - The script for the browser is plain JavaScript, and nothing here checks it. It was tried in Chrome alone.

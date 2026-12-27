@@ -267,6 +267,14 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← Call.now.ask with
     | .ok now => return .did ⟨0, ⟨now + ms⟩, ()⟩
     | .error _ => return .did ⟨0, ⟨0⟩, ()⟩
+  | _, .now, _ => do
+    match ← Call.now.ask with
+    | .ok now => return .did ⟨0, ⟨now⟩, ()⟩
+    | .error _ => return .did ⟨0, ⟨0⟩, ()⟩
+  | _, .elapsed, (t, _) => do
+    match ← Call.now.ask with
+    | .ok now => return .did ⟨0, now - t.ms, ()⟩
+    | .error _ => return .did ⟨0, 0, ()⟩
   | _, .isOver, (t, _) => do
     match ← Call.now.ask with
     | .ok now => return .did (if t.ms ≤ now then ⟨0, ()⟩ else ⟨1, ()⟩)
@@ -791,7 +799,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     refine ⟨fun fd k' h => ?_, fun _ => good_same once rfl trivial⟩
     obtain ⟨free, rfl⟩ := give_some h
     exact good_new _ free rfl ⟨⟨_, Kernel.set_same .., rfl, rfl, nothing⟩, trivial⟩
-  case after | afterMilliseconds =>
+  case after | afterMilliseconds | now | elapsed =>
     simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, after.eq_def, failed, true_and]
     exact ⟨fun _ _ h => by cases h; exact good_same once rfl trivial, fun _ => good_same once rfl trivial⟩
   case isOver =>

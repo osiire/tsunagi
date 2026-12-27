@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """log.py [NAME...]: what `Tsunagi.Log` writes: the order of the lines, slow readers and none, levels, `.log.conf`, and what a line looks like. Needs no port. With NAMEs, only these of its functions."""
 import build, concurrent.futures, datetime, fcntl, json, os, re, signal, subprocess, sys, tempfile, time
-HEAD = "module\npublic import Tsunagi public import Tsunagi.Log\npublic section\nopen Tsunagi\n"
+HEAD = "module\npublic import Tsunagi public import Tsunagi.Log public import Tsunagi.Data.Decimal\npublic section\nopen Tsunagi\n"
 PROGRAM = r'''
 structure Order where
   number : Nat
@@ -56,22 +56,22 @@ tsu main
   arguments
     | err => exit status=9
   log.load
-    | bad => write
+    | bad => endOf; write
         | ok | err => exit status=1
   mode
     | alone => first; repeat
         count
-          | over => log.exit status=0 seconds=3; finish
+          | over => log.exitWithin status=0 seconds=3
         shop.order.accepted
     | many =>
       split
-        | new => log.keep; finish
+        | new => log.keep
       lines
-      log.exit status=0; finish
+      log.exitWithin status=0
     -- Nothing waits meanwhile, so nobody can write.
     | burst =>
       split
-        | new => log.keep; finish
+        | new => log.keep
       first
       repeat
         count
@@ -80,40 +80,71 @@ tsu main
       after seconds=1
       sleepUntil
       shopping.broken
-      log.exit status=0 seconds=5; finish
+      log.exit status=0
     | odd =>
       strange
       shop.order.odd
-      log.exit status=0 seconds=5; finish
+      log.exit status=0
     | names =>
       five
       shop.order.names
-      log.exit status=0 seconds=5; finish
+      log.exit status=0
     | levels =>
       log.setLevels
         | bad => endOf; write
             | ok | err => exit status=1
       every
-      log.exit status=3 seconds=5; finish
+      log.exit status=3
     -- What another thread gives back is logged where it is taken.
     | two =>
       split
-        | new => log.keep; finish
+        | new => log.keep
       first
       repeat
         count
-          | over => log.exit status=0 seconds=5; finish
+          | over => log.exit status=0
         third id=id
         shop.order.accepted
     | wait =>
       split
-        | new => log.keep; finish
-      split
-        | new => log.renew; finish
+        | new => log.keep
       repeat
         every
         after seconds=1
         sleepUntil
+'''
+# `tsu logged main`, values for many lines, what libraries log, and how long something took.
+SHORT = r'''
+namespace Tsunagi.shelf
+tsu log fell warn "a book fell" (n : nat)
+end Tsunagi.shelf
+structure Two where
+  a : Nat
+instance : log.Spread Two := ⟨fun t => [("a", log.shown t.a), ("b", log.shown (t.a + 1))]⟩
+tsu log both info "both" (context : log.Fields, two : Two, id : nat)
+tsu log mine info "mine" (id : nat, context : log.Fields)
+tsu log quiet debug "quiet" (context : log.Fields)
+tsu log took info "took" (milliseconds : nat)
+-- Takes a while, so that one can see when it is done.
+def slow (n : Nat) : Nat := (Nat.fold 60000000 (fun i _ a => (a * 31 + i) % 1000003) n) * 2
+tsu function things -> ok (context : log.Fields, two : Two, id : nat) :=
+  ok (((({} : log.Fields).and "client" "old").and "level" 5).and "client" "c\nd" |>.also fun _ => [("id", 7), ("time", 1), ("x", if slow 9 == 1 then 1 else .null)]) ⟨3⟩ 9
+tsu function which (arguments : texts) -> quiet | loud := if arguments.isEmpty then loud else quiet
+MAIN
+  things
+  arguments
+    | err => exit status=9
+  which
+    | quiet => quiet; quiet; log.exit status=0
+  Tsunagi.shelf.fell n=1
+  both
+  mine
+  now
+  afterMilliseconds milliseconds=150
+  sleepUntil
+  elapsed
+  took
+  log.exit status=4
 '''
 failed = 0
 def say(good, name, more=""):
@@ -197,11 +228,27 @@ def gone(d):
         open(w + "/.log.conf", "w").write("level = debug"); p = subprocess.Popen([d + "/log", "wait"], cwd=w, stdout=o)
         try: time.sleep(1); os.remove(w + "/.log.conf"); time.sleep(12); last = names(open(w + "/out", "rb").read())[-12:]; say(p.poll() is None and "shop.order.looked" in last, "the file is taken away: all stays", str(last))
         finally: p.kill(); p.wait()
+def short(d):
+    def run(*args, conf=None, name="short"):
+        with tempfile.TemporaryDirectory() as w:
+            if conf: open(w + "/.log.conf", "w").write(conf)
+            r = subprocess.run([d + "/" + name, *args], cwd=w, capture_output=True, text=True, timeout=30); return r.returncode, r.stdout, r.stderr
+    c, out, err = run(conf="format = json"); l = [json.loads(x, object_pairs_hook=lambda p: p) for x in out.splitlines()]; rest = [x[3:] for x in l]
+    say(c == 4 and [dict(x)["name"] for x in l] == ["shelf.fell", "both", "mine", "took"], "`tsu logged main` writes all, and libraries log too", (c, out, err))
+    say(rest[1] == [("message", "both"), ("level_", 5), ("client", "c\nd"), ("time_", 1), ("x", None), ("a", 3), ("b", 4), ("id", 9)], "values for many lines: each as one of its own, none twice, and the line's own count", rest[1])
+    say(rest[2] == [("message", "mine"), ("id", 9), ("level_", 5), ("client", "c\nd"), ("time_", 1), ("x", None)], "in the order of the declaration", rest[2]); 
+    at = [datetime.datetime.fromisoformat(dict(x)["time"]).timestamp() for x in l]; say(at[1] - at[0] > .08 and at[2] - at[1] < (at[1] - at[0]) / 4 and not err, "they are made once", at)
+    ms = dict(l[3])["milliseconds"]; say(150 <= ms < 1000, "`elapsed`", ms)
+    t = time.time(); c, out, err = run("quiet"); t = time.time() - t; say((c, out, err) == (0, "", "") and t < (at[1] - at[0]) / 2, "nothing is made for a line that is switched off", (c, out, err, t, at))
+    c, out, err = run(conf="level = inof"); say(c == 2 and re.fullmatch(STAMP + r" error log\.cannotStart cannot start why=\"\.log\.conf: line 1: there is no level 'inof'.*\"\n", out) and not err, "a mistake in the file: `tsu logged main` says it in the log", (c, out, err))
+    c, out, err = run(name="plain"); say(c == 4 and "shelf.fell" not in out and len(out.splitlines()) == 3 and not err, "without a log in the program, that of libraries is thrown away", (c, out, err))
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
-        ok, out = build.build(d, "log", PROGRAM, HEAD)
-        if not ok or "warning" in out: print("FAIL builds", out); sys.exit(1)
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            built = list(pool.map(lambda p: build.build(d, *p, HEAD), [("log", PROGRAM), ("short", SHORT.replace("MAIN", "tsu logged main")), ("plain", SHORT.replace("MAIN", "tsu main"))]))
+        for ok, out in built:
+            if not ok or "warning" in out: print("FAIL builds", out); sys.exit(1)
         # They mostly wait, so they run together.
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            for j in [pool.submit(f, d) for f in (order, lost, stuck, nasty, levels, conf, renew, gone) if not sys.argv[1:] or f.__name__ in sys.argv[1:]]: j.result()
+            for j in [pool.submit(f, d) for f in (order, lost, stuck, nasty, levels, conf, renew, gone, short) if not sys.argv[1:] or f.__name__ in sys.argv[1:]]: j.result()
     print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

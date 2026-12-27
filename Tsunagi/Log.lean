@@ -1,7 +1,6 @@
 module
 public import Tsunagi.Syntax
 public import Tsunagi.Data.Date
-public import Tsunagi.Data.Decimal
 public import Tsunagi.Data.Json
 /-! What a program tells whoever runs it, line by line on the standard output. `tsu log accepted info "order accepted" (id : nat)` makes a part `accepted`, which takes `id` and adds a line to what waits. `keep`, in a task of its own, has another
 thread write it. So nobody waits for a slow reader, and the lines stay in the order in which they were logged.
@@ -131,20 +130,36 @@ def putFields : List (String × json.Value) → ByteArray → ByteArray
   | [], b => b
   | (name, v) :: rest, b => putFields rest (putValue v ((put (b.push 32) name).push 61))
 
-/-- How a value of a type stands in a line. To log values of a type of your own, make an instance: `instance : log.Shown Order := ⟨fun o => o.number⟩`. -/
-class Shown (α : Type) where
-  shown : α → json.Value
 export Shown (shown)
 instance : Shown json.Value := ⟨id⟩
 instance : Shown Nat := ⟨fun n => .int n⟩
 instance : Shown Int := ⟨.int⟩
 instance : Shown Bool := ⟨.bool⟩
 instance : Shown String := ⟨.text⟩
-instance : Shown Decimal := ⟨Decimal.json⟩
 instance : Shown Linux.Reason := ⟨fun why => .text why.text⟩
 instance : Shown Address := ⟨fun a => .text a.text⟩
 instance {α : Type} [Shown α] : Shown (List α) := ⟨fun l => .list (l.map shown)⟩
 instance {α : Type} [Shown α] : Shown (Option α) := ⟨fun | some a => shown a | none => .null⟩
+
+/-- Values with their names, for all lines that have to do with the same thing, such as a client or a request. A line that takes them has each as a value of its own. What they look like is only found out when the first line is written. -/
+structure Fields where
+  all : Thunk (List (String × json.Value)) := .mk fun _ => []
+/-- What each line has already. -/
+def reserved : List String := ["time", "level", "name", "message"]
+/-- One more value. If there is one with this name, the new one takes its place. A name that each line has already gets a `_` behind it. -/
+def Fields.and {α : Type} [Shown α] (f : Fields) (name : String) (value : α) : Fields :=
+  ⟨.mk fun _ => let name := if reserved.contains name then name ++ "_" else name; f.all.get.filter (·.1 != name) ++ [(name, shown value)]⟩
+/-- The same with several, that are found out together: `f.also fun _ => [("what", shown what)]`. Take this if it takes long, since nothing is done if no line is written. -/
+def Fields.also (f : Fields) (more : Unit → List (String × json.Value)) : Fields :=
+  ⟨.mk fun _ => (more ()).foldl (init := f.all.get) fun l (name, value) => let name := if reserved.contains name then name ++ "_" else name; l.filter (·.1 != name) ++ [(name, value)]⟩
+
+/-- A type of which a line shows several values, each with its name, and not one. -/
+class Spread (α : Type) where
+  spread : α → List (String × json.Value)
+instance : Spread Fields := ⟨(·.all.get)⟩
+/-- `own`: the names that the line has itself. Those count. -/
+def spreadOver {α : Type} [Spread α] (own : List String) (value : α) (rest : List (String × json.Value)) : List (String × json.Value) :=
+  (Spread.spread value).foldr (init := rest) fun one l => if own.contains one.1 then l else one :: l
 
 structure Event where
   name : String
@@ -268,6 +283,8 @@ structure State where
   unsure : Nat := 0
   /-- Whether `keep` is there. -/
   kept : Bool := false
+  /-- Whether the program wants a log: it has said `load` or `keep`. If not, nobody would write what libraries log. -/
+  used : Bool := false
   /-- The second of the last line, and how it is written: lines often come in the same one. -/
   second : Nat := 0
   shown : String := "1970-01-01T00:00:00"
@@ -282,9 +299,9 @@ def State.stamp (s : State) (milliseconds : Nat) : String := s!"{s.shown}.{digit
 
 /-- The state is taken apart, so that `waiting` grows in place. -/
 def State.push : State → ByteArray → State
-  | ⟨settings, waiting, lines, lost, away, unsure, kept, second, shown⟩, line =>
-    if lost = 0 ∧ waiting.size + line.size ≤ settings.most then ⟨settings, waiting ++ line, lines + 1, 0, away, unsure, kept, second, shown⟩
-    else ⟨settings, waiting, lines, lost + 1, away, unsure, kept, second, shown⟩
+  | ⟨settings, waiting, lines, lost, away, unsure, kept, used, second, shown⟩, line =>
+    if lost = 0 ∧ waiting.size + line.size ≤ settings.most then ⟨settings, waiting ++ line, lines + 1, 0, away, unsure, kept, used, second, shown⟩
+    else ⟨settings, waiting, lines, lost + 1, away, unsure, kept, used, second, shown⟩
 def State.add (s : State) (e : Event) (milliseconds : Nat) : State :=
   let s := s.at milliseconds
   if s.lost > 0 then { s with lost := s.lost + 1 } else
@@ -330,14 +347,14 @@ tsu cell seen : bytes := .empty
 /-- the key with which tasks tell `keep` and `exit` that something has changed. It is large, so that it is not one of the program -/
 tsu function changes -> ok (key : nat) := ok 0x6c6f67006c6f67
 tsu function on (name : text, level : nat) -> yes | no reads state := if (state.settings.least name).rank ≤ level then yes else no
+/-- the same for what libraries log -/
+tsu function onInLibrary (name : text, level : nat) -> yes | no reads state := if state.used && (state.settings.least name).rank ≤ level then yes else no
 tsu function add (event : Event, milliseconds : nat) -> ok | first writes state :=
   if state.lines == 0 && state.lost == 0 then first (state.add event milliseconds) else ok (state.add event milliseconds)
 /-- `tsu log accepted info "order accepted" (id : nat, user : text)` makes a part `accepted` that needs `id` and `user`. If its level is on, it adds a line, and it never waits. Its name in the line is that of the namespace and its own. The types of what it
-takes need a `Shown`. -/
+takes need a `Shown`. A `log.Fields` stands there with all that is in it. -/
 syntax (name := tsuLog) (docComment)? "tsu " &"log " ident ppSpace ident ppSpace str (ppSpace Core.tsuCtx)? : command
 
-/-- What stands in each line already. -/
-meta def taken : List String := ["time", "level", "name", "message"]
 -- All in one part: each call of another one would cost about as much as to write the line.
 open Lean in
 set_option hygiene false in
@@ -354,16 +371,20 @@ macro_rules
         | _ => Macro.throwUnsupported
     for ((y, _), i) in fields.zipIdx do
       let word := y.getId.toString
-      if taken.contains word then Macro.throwErrorAt y s!"each line has a '{word}' already. Take another name"
+      if ["time", "level", "name", "message"].contains word then Macro.throwErrorAt y s!"each line has a '{word}' already. Take another name"
       if (fields.toList.take i).any (·.1.getId == y.getId) then Macro.throwErrorAt y s!"'{word}' is there twice"
     let whole := ((← Macro.getCurrNamespace) ++ x.getId).toString (escape := false)
     let name := Syntax.mkStrLit (if whole.startsWith "Tsunagi." then (whole.drop 8).toString else whole)
-    let shown ← fields.mapM fun (y, t) => withRef t `(($(Syntax.mkStrLit y.getId.toString), Tsunagi.log.shown $y))
+    let own ← `([$(fields.map fun (y, _) => Syntax.mkStrLit y.getId.toString),*])
+    -- The second one last, so that it is `Shown` that is asked for if there is neither.
+    let shown ← fields.foldrM (init := ← `(([] : List (String × Tsunagi.json.Value)))) fun (y, t) rest => withRef t
+      `((by first | exact Tsunagi.log.spreadOver $own $y $rest | exact ($(Syntax.mkStrLit y.getId.toString), Tsunagi.log.shown $y) :: $rest))
+    let on := mkIdent (if whole.startsWith "Tsunagi." then `Tsunagi.log.onInLibrary else `Tsunagi.log.on)
     let made := mkIdentFrom x (x.getId ++ `event)
     `(tsu function $made:ident $[$needs]? -> madeEvent (event : Tsunagi.log.Event) :=
-        madeEvent { name := $name, level := $(mkIdentFrom level (`Tsunagi.log.Level ++ level.getId)):ident, message := $message, fields := [$shown,*] }
+        madeEvent { name := $name, level := $(mkIdentFrom level (`Tsunagi.log.Level ++ level.getId)):ident, message := $message, fields := $shown }
       tsu part $x:ident $[$needs]? -> ok
-        Tsunagi.log.on name=$name:str level=$(Syntax.mkNumLit (toString rank)):num
+        $on:ident name=$name:str level=$(Syntax.mkNumLit (toString rank)):num
           | no => return ok
         $made:ident
         Tsunagi.clockMilliseconds
@@ -390,7 +411,7 @@ theorem take_alone (s : State) (milliseconds : Nat) (data : ByteArray) (h : (tak
       exact ⟨by simpa using nobody, by simp⟩
 tsu function wrote -> ok writes state := ok { state with away := .none }
 tsu function failed -> ok writes state := ok { state with away := .none, unsure := state.unsure + state.away.getD 0 }
-tsu function here -> ok writes state := ok { state with kept := true }
+tsu function here -> ok writes state := ok { state with kept := true, used := true }
 tsu function isKept -> yes | no reads state := if state.kept then yes else no
 tsu function idle -> yes | no reads state := if state.lines == 0 && state.lost == 0 && state.away.isNone then yes else no
 tsu part out (data : bytes) -> ok | failed apart
@@ -410,9 +431,52 @@ tsu part step -> ok | failed | none | busy
   tell
   return ok
 
-/-- writes the lines, as long as the program runs. It is for a task of its own: `split`, and there `log.keep; finish` -/
+/-! ## Settings: the file `.log.conf` in the directory where the program runs -/
+
+tsu function configure (data : bytes) -> ok | bad (why : text) writes state, seen := match Settings.read data with
+  | .ok settings => ok { state with settings } data
+  | .error why => bad s!".log.conf: {why}" state data
+tsu function isNew (data : bytes) -> yes | no reads seen := if seen == data then no else yes
+tsu function unreadable (why : reason) -> ok (why : text) := ok s!".log.conf cannot be read: {why.text}"
+tsu function wanted -> ok writes state := ok { state with used := true }
+
+/-- takes the settings from `.log.conf`. Without such a file all stays as it is: lines of text from `info` on, and at most 8 MB that wait. `bad`: there is a mistake in it, and nothing has changed -/
+tsu part load -> ok | bad (why : text)
+  wanted
+  loadFile name=".log.conf"
+    | missing => return ok
+    | err => unreadable; return bad
+  configure
+    | bad => return bad
+  return ok
+
+/-- other levels while the program runs, such as `info, shop.order=debug`. If `.log.conf` changes after that, what is in it counts -/
+tsu function setLevels (levels : text) -> ok | bad (why : text) writes state := match state.settings.withLevels levels with
+  | .ok settings => ok { state with settings }
+  | .error why => bad why state
+
+tsu log renewed info "there are new settings in .log.conf, which are used from now on"
+tsu log notRenewed error "there is a mistake in .log.conf, so the settings from before stay" (why : text)
+tsu log cannotStart error "cannot start" (why : text)
+
+/-- looks every ten seconds whether `.log.conf` has changed. If there is a mistake in it, or no file any more, all stays as it is -/
+tsu part watch -> never
+  repeat
+    after seconds=10
+    sleepUntil
+    loadFile name=".log.conf"
+      | missing | err => continue
+    isNew
+      | no => continue
+    configure
+      | bad => notRenewed; continue
+    renewed
+
+/-- writes the lines, as long as the program runs, and takes new settings when `.log.conf` changes. It is for a task of its own: `split`, and there `log.keep` -/
 tsu part keep -> never
   here
+  split
+    | new => watch
   repeat
     step
       | ok => continue
@@ -425,7 +489,7 @@ tsu part keep -> never
       | failed => afterMilliseconds milliseconds=100; sleepUntil
 
 /-- ends the program when all lines are written, or after so many seconds if nobody reads them. Without `keep` it writes them itself, and then waits for the reader as long as it takes -/
-tsu part exit (status : nat, seconds : nat) -> never
+tsu part exitWithin (status : nat, seconds : nat) -> never
   after deadline=last
   repeat
     isKept
@@ -441,44 +505,30 @@ tsu part exit (status : nat, seconds : nat) -> never
     changes
     waitTold deadline=last
       | timeout => Tsunagi.exit
+/-- ends the program when all lines are written, or after five seconds if nobody reads them -/
+tsu part exit (status : nat) -> never
+  exitWithin seconds=5
 
-/-! ## Settings: the file `.log.conf` in the directory where the program runs -/
-
-tsu function configure (data : bytes) -> ok | bad (why : text) writes state, seen := match Settings.read data with
-  | .ok settings => ok { state with settings } data
-  | .error why => bad s!".log.conf: {why}" state data
-tsu function isNew (data : bytes) -> yes | no reads seen := if seen == data then no else yes
-tsu function unreadable (why : reason) -> ok (text : text) := ok s!".log.conf cannot be read: {why.text}\n"
-tsu function lineOf (why : text) -> ok (text : text) := ok (why ++ "\n")
-
-/-- takes the settings from `.log.conf`. Without such a file all stays as it is: lines of text from `info` on, and at most 8 MB that wait. `bad`: `text` is a line that says what is wrong, and nothing has changed -/
-tsu part load -> ok | bad (text : text)
-  loadFile name=".log.conf"
-    | missing => return ok
-    | err => unreadable; return bad
-  configure
-    | bad => lineOf; return bad
-  return ok
-
-/-- other levels while the program runs, such as `info, shop.order=debug`. If `.log.conf` changes after that, what is in it counts -/
-tsu function setLevels (levels : text) -> ok | bad (why : text) writes state := match state.settings.withLevels levels with
-  | .ok settings => ok { state with settings }
-  | .error why => bad why state
-
-tsu log renewed info "there are new settings in .log.conf, which are used from now on"
-tsu log notRenewed error "there is a mistake in .log.conf, so the settings from before stay" (why : text)
-
-/-- looks every ten seconds whether `.log.conf` has changed. If there is a mistake in it, or no file any more, all stays as it is. It is for a task of its own -/
-tsu part renew -> never
-  repeat
-    after seconds=10
-    sleepUntil
-    loadFile name=".log.conf"
-      | missing | err => continue
-    isNew
-      | no => continue
-    configure
-      | bad => notRenewed; continue
-    renewed
+open Lean in
+/-- `tsu logged main` is `tsu main` with a log: it takes the settings from `.log.conf`, and a task of its own writes the lines. If there is a mistake in that file, it logs that and ends with the status 2. End it with `log.exit status=0`. -/
+syntax (name := tsuLogged) (docComment)? "tsu " &"logged " &"main" (ppSpace Core.tsuCtx)? ppLine Core.tsuBlock : command
+open Lean in
+set_option hygiene false in
+macro_rules
+  | `($[$_:docComment]? tsu logged main%$x $[$needs:tsuCtx]? $b:tsuBlock) => do
+    let l := match b with
+      | `(Core.tsuBlock| $[$s]*) => s
+      | _ => b.raw[0].getSepArgs.map (⟨·⟩)
+    let begin ← `(Core.tsuBlock|
+      Tsunagi.log.load
+        | bad => Tsunagi.log.cannotStart; Tsunagi.log.exit status=2
+      split
+        | new => Tsunagi.log.keep)
+    let first := match begin with
+      | `(Core.tsuBlock| $[$s]*) => s
+      | _ => begin.raw[0].getSepArgs.map (⟨·⟩)
+    let all := first ++ l
+    `(tsu main%$x $[$needs]?
+        $[$all]*)
 
 end Tsunagi.log

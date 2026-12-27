@@ -13,53 +13,45 @@ open Tsunagi
 
 tsu use app as safeApp with http as https, connection as served
 
-tsu main
+tsu logged main
   nameProcess name="calendar"
-  log.load
-    | bad => print; exit status=2
-  split
-    | new => log.keep; finish
-  split
-    | new => log.renew; finish
   arguments
-    | err => reasonText text=why; giveUp; finish
+    | err => reasonText text=why; giveUp
   where_
     | bad => usage_; print; exit status=2
   split
     | new =>
       untilStopped
-      finish
   split
     | new =>
       desk.keep
       giveUp
-      finish
   desk.waitOpen
-  certificates.load
-    | bad => plainly; giveUp; finish
+  tlsFiles.load
+    | bad => giveUp
     | none =>
       startOn
-        | failed => giveUp; finish
+        | failed => giveUp
       sayPlain
       serve most=1000
-        | err => close it=socket; breakDown; finish
+        | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       -- Without an address the client has gone already.
       peerAddress address=client
         | err => close it=conn; finish
+      access.ofClient
       app.client
       finish
     | tls =>
       split
         | new =>
-          certificates.renew
-          finish
+          tlsFiles.renew
       startOn
-        | failed => giveUp; finish
+        | failed => giveUp
       sayTls
       serve most=1000
-        | err => close it=socket; breakDown; finish
+        | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       -- Without an address the client has gone already.
@@ -70,5 +62,6 @@ tsu main
       -- Another thread signs, so that who listens already does not wait.
       tlsServer.agreeApart seconds=10
         | failed => access.noTls; finish
+      access.ofClient
       safeApp.client
       finish

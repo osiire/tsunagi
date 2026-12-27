@@ -9,31 +9,29 @@ open Tsunagi
 
 tsu use app as safeApp with http as https, connection as served
 
-tsu main
+tsu logged main
   memoFile.remember
-    | failed => print; exit status=1
+    | failed => giveUp
   tlsFiles.load
-    | bad => print; exit status=1
+    | bad => giveUp
     | none =>
       plain
       startOn
-        | failed => print; exit status=1
+        | failed => giveUp
       serve most=200
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; reasonText text=why; giveUp
       app.client
       finish
     | tls =>
       split
         | new =>
           tlsFiles.renew
-          finish
       overTls
       startOn
-        | failed => print; exit status=1
-      tlsFiles.securedBy
-      print
+        | failed => giveUp
+      memo.secured library=version
       serve most=200
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; reasonText text=why; giveUp
       tlsServer.currentIdentity
         | missing => close it=conn; finish
       tlsServer.agree seconds=10

@@ -1,4 +1,5 @@
 module
+public import Tsunagi.Log
 /-! The messages of PostgreSQL (protocol 3.0): one byte says which kind, four say how long it is, then comes the rest. What is written so is
 read as the same again, whatever stands before and behind it: that is proved here. -/
 
@@ -108,6 +109,15 @@ structure Problem where
   deriving Repr, DecidableEq, Inhabited
 def Problem.text (p : Problem) : String := (if p.code.isEmpty then "" else s!"{p.code}: ") ++ p.message 
   ++ (if p.detail.isEmpty then "" else s!" ({p.detail})") ++ (match p.position with | some n => s!" at sign {n}" | none => "") ++ if p.hint.isEmpty then "" else s!" hint: {p.hint}"
+
+/-- Whether PostgreSQL's own messages with this code only name tables, columns, rules and people of the database, and have no value in them. `22P02` for example says `invalid input syntax for type integer: "..."`, and `42601` has a piece of the SQL text. -/
+def saysNoValue (code : String) : Bool :=
+  ["08", "23", "25", "26", "28", "3D", "3F", "40", "42", "53", "55", "57", "58"].contains (code.take 2).toString && !["42601", "42602", "42622"].contains code
+/-- For a log, where nobody should find what is in the rows: the code, the message if PostgreSQL puts no value into those of this kind, and which table, column and rule it is about. `detail`, `hint` and `context` are left out always. A function in the database that raises an error with a code of PostgreSQL's own can still say what it likes. -/
+def Problem.safeText (p : Problem) : String :=
+  let names := [("table", p.table), ("column", p.column), ("constraint", p.constraint)].filterMap fun (what, name) => if name.isEmpty then none else some s!"{what} {name}"
+  (if p.code.isEmpty then "a problem without a code" else p.code) ++ (if saysNoValue p.code then s!": {p.message}" else "") ++ (if names.isEmpty then "" else s!" ({", ".intercalate names})")
+instance : log.Shown Problem := ⟨fun p => .text p.safeText⟩
 
 /-- The body of an `ErrorResponse`: a letter and a text, many times, then a zero. Before we have said that we want UTF-8, it can be anything. -/
 def problemIn (b : ByteArray) : Problem :=

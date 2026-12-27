@@ -126,6 +126,15 @@ with tempfile.TemporaryDirectory() as d:
             import re
             if not re.fullmatch(r"-?[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)?", w) or len(w.split("e")[-1]) > 9 and "e" in w or float(w) == float("inf"): return "-"
             return str(bits(float(w)))
+        # What a log may show of a problem: never a value.
+        ok, out = build.check(d, "problems", """def said (code message : String) (more : postgres.Problem := {}) : String := { more with code, message, detail := "Key (name)=(SECRET) exists.", hint := "SECRET", context := "SECRET" : postgres.Problem }.safeText
+#guard said "23505" "duplicate key value violates unique constraint \\"a\\"" { table := "guest", constraint := "a" } == "23505: duplicate key value violates unique constraint \\"a\\" (table guest, constraint a)"
+#guard said "22P02" "invalid input syntax for type integer: SECRET" { column := "age" } == "22P02 (column age)"
+#guard ["42601", "42602", "42622", "22001", "P0001", "XX000", "2", "99999"].all fun code => said code "SECRET" == code
+#guard said "" "SECRET" == "a problem without a code"
+#guard said "40P01" "deadlock detected" == "40P01: deadlock detected"
+#guard ({ code := "22P02", message := "SECRET", detail := "SECRET" : postgres.Problem } |> log.shown) matches .text "22P02"
+""", HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres ")); check("a problem in a log has no value in it", ok, out)
         ok, out = build.check(d, "floats", f"""#eval do for l in (← IO.FS.lines "{d}/floats") do let s := postgres.floatText (.ofBits (.ofNat l.toNat!)); IO.println s!"= {{s}} {{((postgres.floatIn s).map Float.toBits).getD 1}}"
 #eval do for l in ((← IO.FS.readFile "{d}/words").splitOn "\\n") do IO.println s!"= {{((postgres.floatIn l).map fun (f : Float) => toString f.toBits).getD "-"}}"
 """, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres ")); l = [x[2:] for x in out.splitlines() if x.startswith("= ")]

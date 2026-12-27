@@ -74,3 +74,10 @@ def Value.members : List (String × Value) → List String
 end
 
 end Tsunagi.json
+
+-- Here and not in `Tsunagi.Log`, so that types such as `Decimal` can say it without a log, and the log without them.
+namespace Tsunagi.log
+/-- How a value of a type stands in a line. To log values of a type of your own, make an instance: `instance : log.Shown Order := ⟨fun o => o.number⟩`. -/
+class Shown (α : Type) where
+  shown : α → json.Value
+end Tsunagi.log

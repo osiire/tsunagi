@@ -89,6 +89,7 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
 - `split` begins a second task at its outcome `new`, and the first goes on at `here`. Nothing may be open there. To give something open to another task, put it into a pool and `tell`. `sleepUntil` and `waitTold` only wait.
 - A wait ends with `ready` if there is something, even when its time is over. So a stream that never pauses never leads to `timeout`. If the whole must end in time, ask `isOver` too.
 - Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
+- A part that goes on for ever, or ends the task or the program, says `-> never`: `tsu part keep -> never`. Then nothing comes after a call of it, as with `finish` and `exit`, and nothing may be open there. Only `main` and other such parts can call it, since the caller of any other part may hold something open.
 - `--` begins a comment. `/-- .. -/` before a part or a function says what it does.
 
 ## Other threads
@@ -131,27 +132,28 @@ All tasks run in one thread. What takes long there holds up the others: a calcul
     tsu log accepted info "order accepted" (id : nat, user : text)
     end shop.order
 
-    tsu main
-      log.load
-        | bad => write
-            | ok | err => exit status=1
-      split
-        | new => log.keep; finish
-      split
-        | new => log.renew; finish
+    tsu logged main
       ...
       shop.order.accepted
       ...
-      log.exit status=0 seconds=5; finish
+      log.exit status=0
 
     2026-12-27T14:43:12.123Z info  shop.order.accepted order accepted id=43 user="ann"
     {"time":"2026-12-27T14:43:12.123Z","level":"info","name":"shop.order.accepted","message":"order accepted","id":43,"user":"ann"}
 
 - The part takes its values as any other does, `shop.order.accepted id=n`. One that is missing or has another type is an error at that line. The name in the line is that of the namespace and its own, also in a copy that `tsu use` has made. The levels are `trace debug info warn error`.
 - A value can be a `nat`, a `text`, an `address`, a `reason`, `Int`, `Bool`, `Decimal`, a `json.Value`, and a list or an `Option` of these. For a type of your own say how it looks: `instance : log.Shown Order := ⟨fun o => o.number⟩`. There is none for `bytes`. Do not log what is secret: nobody notices.
-- Lines go to the standard output, in the order in which they were logged. So a program whose output is for others to read should not log. To log never waits. `log.keep` writes them, in a task of its own and with one of the other threads, so a slow reader holds up nobody. Without `keep` all of them wait for `log.exit`.
-- End the program with `log.exit`, which writes what still waits, but does not wait longer than `seconds` for `keep`. What waits is lost with a plain `exit`. As `keep` never ends, the program does not end by itself.
+- Lines go to the standard output, in the order in which they were logged. So a program whose output is for others to read should not log. To log never waits. `tsu logged main` is `tsu main` with two things before it: `log.load`, and `log.keep` in a task of its own (`split`), which writes the lines with one of the other threads, so a slow reader holds up nobody. If there is a mistake in the settings, it logs that and ends with the status 2. In a plain `tsu main` you can do both yourself. Without `keep` all lines wait for `log.exit`.
+- End the program with `log.exit`, which writes what still waits, but does not wait longer than five seconds for `keep`. `log.exitWithin status=0 seconds=20` has another time. Nothing comes after either of them, as with `exit`. What waits is lost with a plain `exit`. As `keep` never ends, the program does not end by itself.
 - If more waits than `most` bytes, new lines are thrown away until the next piece is written. Then a line `log.lost` stands at that place and says how many there were. After an error while writing, `log.unsure` says how many may be missing. A task that logs and never waits lets nobody write meanwhile.
+- What many lines have in common is said once, in a `log.Fields`. A line that takes one shows each value in it as one of its own:
+
+      tsu function ofClient (client : address) -> ok (context : log.Fields) := ok (({} : log.Fields).and "client" client)
+      tsu log arrived info "somebody is here" (context : log.Fields, seats : nat)
+
+  `f.and "name" value` adds one, `f.also fun _ => [("name", log.shown value)]` several. With `also`, nothing is calculated before the first line is written, and then only once. So what takes long costs nothing if the level is off. If a name is there twice, the later one counts, and that of the line itself before all others. For a type of your own with several values, make an instance of `log.Spread`. `http.Request` has one, see `http/README.md`.
+- To log how long something took, say `now` before it, and `elapsed` after it, which gives `milliseconds`.
+- **A library never writes by itself, neither to stderr nor to stdout.** It gives back what happened, or logs it like a program, as `tlsFiles.renewed` does; `level tlsFiles = off` silences that. If the program has no log, which means neither `load` nor `keep`, such lines are thrown away.
 - What is `apart` cannot log, since there are no cells there. Let it give back what there is to say, and log that where you take it.
 - Whatever stands in a value, a line stays one line, and has nothing in it that a terminal obeys. This is proved (`log.Event.line_one`).
 
@@ -165,7 +167,7 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
     # for this name and all below it; the longest one counts
     level shop.order = debug
 
-`log.load` takes them, and is `bad` with the line of the mistake if there is one. `log.renew`, in a task of its own, looks every ten seconds whether the file has changed. If there is a mistake in it then, it logs that and all stays as it was. `log.setLevels levels="info, shop.order=debug"` changes the levels from the program, until the file changes again.
+`log.load` takes them, and is `bad` with the line of the mistake if there is one. `log.keep` looks every ten seconds whether the file has changed. If there is a mistake in it then, it logs that and all stays as it was. `log.setLevels levels="info, shop.order=debug"` changes the levels from the program, until the file changes again.
 
 ## What Linux can do here
 
@@ -183,7 +185,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 |---|---|---|
 | TCP | `bindTo` or `socket reuse bind bindAll`, then `listen accept serve connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress`. Better take `net` | `Site/`, `Proxy/` |
 | TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation`. `tls.agreeOn protocols=protocols` also agrees on what is spoken over it (ALPN), such as `h2`, by way of `offer agreed`; `tlsServer.agreeOn` does the same for a server | `Fetch/` |
-| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. It prints what has become of that; `programs/Calendar/Log.lean` has it in the log instead. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo/App.lean` |
+| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. What has become of that is in the log, as `tlsFiles.renewed` or `tlsFiles.notRenewed`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo/App.lean` |
 | gzip | `public import Tsunagi.Gzip`. `gzip.pack data=text` packs all at once, and `gzip.begin piece finish` piece by piece. Written in Lean, about 16 MB a second, and the other tasks wait meanwhile. `gzip.unpack most=1000000` unpacks what is there as a whole, and stops at `most` bytes. `packApart pieceApart unpackApart` do the same in another thread, and only the task that asks waits | `tests/pack.py` |
 | names of computers | `dns.server dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names/`, `Fetch/` |
 | the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status/` |
@@ -197,7 +199,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store/` |
 | the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter/` |
 | to be careful | `confine harden limitMemory limitOpen limitProcesses limitFileSize limitProcessor nameProcess` | `Status/` |
-| the rest | `random clock clockMilliseconds after afterMilliseconds isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
+| the rest | `random clock clockMilliseconds after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
 

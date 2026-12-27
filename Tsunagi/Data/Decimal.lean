@@ -245,6 +245,7 @@ theorem read_text (a : Decimal) : read a.text = some a := by
 /-- As a number, written `1250e-2`. A browser reads it as one that is only near. Who needs it exactly there sends the `text`. -/
 def json (a : Decimal) : Tsunagi.json.Value := if a.scale = 0 then .int a.digits else .decimal a.digits (-a.scale)
 instance : Coe Decimal Tsunagi.json.Value := ⟨json⟩
+instance : Tsunagi.log.Shown Decimal := ⟨json⟩
 end Decimal
 
 /-- Any number, exactly as it was written, `12`, `12.50` or `1e3`. `none` also for more than 1000 zeros, since `1e999999999` would fill the memory. -/

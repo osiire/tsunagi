@@ -10,10 +10,6 @@ open Tsunagi
 
 /-- The sign of a calendar: `printf %s KEY | sha256sum | cut -c1-8`. What cannot be a key has none. -/
 def signOf (key : String) : String := if key.utf8ByteSize == 32 then ((hex.text (sha256.hash key.toUTF8)).take 8).toString else ""
-/-- A key, of which a line shows only the sign. The sign takes longer than all else in a line, and is made only if the line is written. -/
-structure Secret where
-  key : String
-instance : log.Shown Secret := ⟨fun s => .text (signOf s.key)⟩
 
 namespace access
 
@@ -27,18 +23,22 @@ def about (r : http.Request) : String × String := match r.path.splitOn "/" with
   | ["", "c", key, what] => (if ["events", "calendar.ics", "put", "remove", "name"].contains what then what else "unknown", key)
   | _ => ("unknown", "")
 
-/-- `status`: what the client gets, which is 304 if it has the same already -/
-tsu function tally (request : http.Request, answer : http.Answer) -> ok (method : text, what : text, calendar : Secret, status : nat) :=
-  let (what, key) := about request
-  ok (request.method.take 10).toString what ⟨key⟩ (request.fresh (http.sound answer)).status
-tsu function asked (request : http.Request) -> ok (what : text, calendar : Secret) := let (what, key) := about request; ok what ⟨key⟩
-tsu function between (began : time, ended : time) -> ok (milliseconds : nat, seconds : nat) := let ms := ended.ms - began.ms; ok ms (ms / 1000)
+/-- what all lines about a client show -/
+tsu function ofClient (client : address) -> ok (context : log.Fields) := ok (({} : log.Fields).and "client" client)
+/-- what all lines about a request show. The sign takes longer than all else in a line, and is made only if one is written -/
+tsu function asked (request : http.Request) -> ok (request : http.Request) :=
+  ok { request with context := request.context.also fun _ =>
+    let (what, key) := about request
+    [("method", log.shown (request.method.take 10).toString), ("what", log.shown what), ("calendar", log.shown (signOf key))] }
 
-/-- `milliseconds`: from the end of the head of the request until Linux had all of the answer, or the client has gone -/
-tsu log answered info "answered" (client : address, method : text, what : text, calendar : Secret, status : nat, milliseconds : nat)
-tsu log listens info "somebody listens" (client : address, calendar : Secret)
-tsu log left info "listens no more" (client : address, calendar : Secret, seconds : nat)
-tsu log unread warn "the body was too long, too late or made no sense, or the client has gone" (client : address, what : text, calendar : Secret)
+/-- `status` is what the client got, which is 304 if it has the same already. `milliseconds`: from the end of the head of the request until Linux had all of the answer, or the client has gone. If the connection does not stay, the time to close it is in it too -/
+tsu log answered info "answered" (request : http.Request, sent : http.Sent, milliseconds : nat)
+tsu log listens info "somebody listens" (request : http.Request)
+tsu log left info "listens no more" (request : http.Request, sent : http.Sent, milliseconds : nat)
+/-- with the status 0 the client has gone before it was told anything -/
+tsu log unread warn "the body was too long, too late or made no sense, or the client has gone" (request : http.Request, status : nat)
+/-- no request that anybody could answer. Anybody can cause it, so it is no warning -/
+tsu log refused info "this was no request, or it took too long" (context : log.Fields, status : nat)
 /-- anybody can cause it, and scanners do so all the time -/
 tsu log noTls debug "no agreement over TLS" (client : address)
 
@@ -54,21 +54,3 @@ tsu log broken error "cannot go on" (why : text)
 /-- there is no chance for a new key -/
 tsu log noKey error "Linux gives no random bytes" (why : reason)
 end calendar
-
-/-! What `tlsFiles` has to say about the certificate goes into the log too. -/
-namespace certificate
-tsu log renewed info "certificate" (what : text)
-tsu log bad error "certificate" (what : text)
-end certificate
-namespace certificateNews
-tsu function lineOf (text : text) -> ok (what : text) := ok text.trimAscii.toString
-tsu part good (text : text) -> ok
-  lineOf
-  certificate.renewed
-  return ok
-tsu part bad (text : text) -> ok
-  lineOf
-  certificate.bad
-  return ok
-end certificateNews
-tsu use tlsFiles as certificates with tlsNews as certificateNews

@@ -44,8 +44,8 @@ server = None
 def start(where=None, wait=True):
     global server
     files(where or work)
-    server = subprocess.Popen([d + "/memo"], cwd=where or work, env=env(where or work), stderr=subprocess.PIPE)
-    if wait: server.stderr.readline()
+    server = subprocess.Popen([d + "/memo"], cwd=where or work, env=env(where or work), stdout=subprocess.PIPE)
+    if wait: server.stdout.readline()
 def stop(sig=signal.SIGKILL): server.send_signal(sig); server.wait()
 def ask(method, path, body=None, host=None, **headers):
     c = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=10, context=trust) if TLS else http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
@@ -148,7 +148,7 @@ try:
     # again
     before = get("/")[1]; stop(); start(); check("the same after a new start", get("/")[1] == before)
     other = subprocess.run([d + "/memo"], cwd=work, env=env(work), capture_output=True, timeout=10)
-    check("a second one says why it cannot start", other.returncode == 1 and "in use" in other.stderr.decode(), other.stderr.decode())
+    check("a second one says why it cannot start", other.returncode == 1 and " error memo.cannotStart " in other.stdout.decode() and "in use" in other.stdout.decode() and not other.stderr, other)
     # many at once, and the end comes at any moment: what was confirmed is there
     for turn in range(4):
         said, lock = [], threading.Lock()
@@ -181,12 +181,12 @@ try:
     # a damaged file
     if TABLE:
         w = tempfile.mkdtemp(dir=d); sql("create table memo (x int); insert into memo values (1)", database(w))
-        p = subprocess.run([d + "/memo"], cwd=w, env=env(w), capture_output=True, timeout=10); check("does not take the table of another", p.returncode == 1 and "42703" in p.stderr.decode() and sql("select x from memo", database(w)) == "1\n", p.stderr)
+        p = subprocess.run([d + "/memo"], cwd=w, env=env(w), capture_output=True, timeout=10); check("does not take the table of another", p.returncode == 1 and "42703" in p.stdout.decode() and sql("select x from memo", database(w)) == "1\n", p.stderr)
     good = b"" if TABLE else open(work + "/.memos", "rb").read()
     for name, data in [] if TABLE else [("cut off", good[:-5]), ("empty", b""), ("another file", b"hello\n"), ("no text", good + b"\xff\n")]:
         w = tempfile.mkdtemp(dir=d); open(w + "/.memos", "wb").write(data)
         p = subprocess.run([d + "/memo"], cwd=w, capture_output=True, timeout=10)
-        check(f"does not write over a file that is {name}", p.returncode == 1 and "not a file of this program" in p.stderr.decode() and open(w + "/.memos", "rb").read() == data, p.stderr)
+        check(f"does not write over a file that is {name}", p.returncode == 1 and "not a file of this program" in p.stdout.decode() and open(w + "/.memos", "rb").read() == data, p)
     # the same as a model in Python, with any characters
     w = tempfile.mkdtemp(dir=d); start(w); rnd = random.Random(5); model = {}; trash = {}; revs = {}; nxt = 1
     alphabet = "ab #\\nt\n\t<&\"'%+=;あ漢😀\u3000Ａ/:h"
@@ -218,10 +218,10 @@ try:
         w = tempfile.mkdtemp(dir=d); start(w); old = open(d + "/cert").read(); mine = connect()
         def make(n): subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=" + n, "-days", "9", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", f"{d}/{n}.key", "-out", f"{d}/{n}.pem"], check=True, capture_output=True)
         def now(): return ssl.get_server_certificate(("127.0.0.1", PORT))
-        def said(): return [server.stderr.readline().decode() for _ in range(1)][0]
+        def said(): return [server.stdout.readline().decode() for _ in range(1)][0]
         make("next"); check("the version of OpenSSL is said", "OpenSSL" in said()); check("the first certificate", now() == old)
-        shutil.copy(d + "/next.pem", w + "/.certificate.pem"); line = said(); check("a new certificate with the old key: all stays", "from before stays" in line and now() == old, line)
-        shutil.copy(d + "/next.key", w + "/.key.pem"); line = said(); check("with its key it is taken", "new certificate" in line and now() == open(d + "/next.pem").read(), line)
+        shutil.copy(d + "/next.pem", w + "/.certificate.pem"); line = said(); check("a new certificate with the old key: all stays", " tlsFiles.notRenewed " in line and now() == old, line)
+        shutil.copy(d + "/next.key", w + "/.key.pem"); line = said(); check("with its key it is taken", " tlsFiles.renewed " in line and now() == open(d + "/next.pem").read(), line)
         try: mine.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % PORT); answer = mine.recv(99)
         except OSError as e: answer = repr(e).encode()
         check("who was there before has the time that everybody has", b" 200 " in answer or answer == b"", answer)

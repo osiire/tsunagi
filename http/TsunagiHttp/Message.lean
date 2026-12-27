@@ -1,6 +1,7 @@
 module
 public import TsunagiHttp.Words
 public import Tsunagi.Gzip
+public import Tsunagi.Log
 public import Tsunagi.Data.Date
 /-! HTTP/1.1 as RFC 9110 and RFC 9112 have it, without any connection: what a request says, where its body ends, and the bytes of an answer.
 
@@ -21,6 +22,10 @@ structure Request where
   headers : List (String × String) := []
   /-- HTTP/1.0. -/
   old : Bool := false
+  /-- What a line of the log shows of this request. At first that is what the program gave to `welcomeAs`, and nothing of what the client wrote, since that may be secret. The program adds what may be seen: `{ request with context := request.context.and "path" request.path }`. -/
+  context : log.Fields := {}
+
+instance : log.Spread Request := ⟨(·.context.all.get)⟩
 
 /-- All values of a header, in their order. The name is in small letters. -/
 def Request.all (r : Request) (name : String) : List String := (r.headers.filter (·.1 == name)).map (·.2)
@@ -348,8 +353,21 @@ def headBytes (a : Answer) (length : Length) (stays old : Bool) (today : Nat) : 
 def chunkOf (data : ByteArray) : ByteArray :=
   if data.isEmpty then .empty else (String.ofList (Nat.toDigits 16 data.size) ++ "\r\n").toUTF8 ++ data ++ "\r\n".toUTF8
 
+/-- What became of an answer. In a line of the log it is `status=200 bytes=1234 whole=true`. -/
+structure Sent where
+  /-- What the client got, which is 304 if it has the same already, and not always what the program said. -/
+  status : Nat := 0
+  /-- What Linux took of it, with the head. If the client has gone in the middle of a piece, that piece is not in it. -/
+  bytes : Nat := 0
+  /-- Whether Linux took all of it. What a client that goes then has really read, nobody knows. -/
+  whole : Bool := false
+  deriving Repr, DecidableEq
+instance : log.Spread Sent := ⟨fun s => [("status", log.shown s.status), ("bytes", log.shown s.bytes), ("whole", log.shown s.whole)]⟩
+
 /-- An answer whose head is sent. -/
 structure Out where
+  /-- With the piece that goes out just now. -/
+  sent : Sent := {}
   /-- How much of the body is missing, if that was said. -/
   left : Option Nat := none
   chunked : Bool := false
@@ -377,6 +395,9 @@ def Out.start (out : Out) : ByteArray := if out.pack.isSome && !out.bare then ch
 /-- What comes behind the last one. -/
 def Out.stop (out : Out) : ByteArray :=
   (match out.pack with | some p => chunkOf p.stop | none => .empty) ++ (if out.chunked then "0\r\n\r\n".toUTF8 else .empty)
+def Out.adds (out : Out) (data : ByteArray) : Out := { out with sent := { out.sent with bytes := out.sent.bytes + data.size } }
+/-- After the last piece and what comes behind it. -/
+def Out.ended (out : Out) : Sent := { out.sent with bytes := out.sent.bytes + (if out.chunked && !out.bare then out.stop.size else 0), whole := true }
 
 /-! ## What the client has already -/
 

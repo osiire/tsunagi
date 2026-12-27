@@ -41,8 +41,8 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         # Also as HTTPS. Each has databases of its own.
         same = [pool.submit(subprocess.run, [sys.executable, "-B", build.ROOT + "/tests/memo.py", str(port), "postgres", *more], env={**env(NAMES[0]), "SERVER": NAMES[0], "MADE": made, "PREFIX": prefix}, capture_output=True, text=True) for port, made, prefix, more in [(PORT, both[0][0], "a", []), (PORT + 4, both[2][0], "b", ["tls"])]]
 
-        def start(): servers.append(subprocess.Popen([both[1][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stderr=subprocess.PIPE)); return servers[-1].stderr.readline()
-        check("it starts", b"memos:" in start())
+        def start(): servers.append(subprocess.Popen([both[1][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stdout=subprocess.PIPE)); return servers[-1].stdout.readline()
+        check("it starts", b" memo.started " in start())
         # Many at once: all are answered, with no more than 10 connections.
         most = [0]; busy = [True]
         def count():
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         t = time.time(); s, page = ask("GET", "/"); check(f"a page of 50 MB ({time.time() - t:.1f} s)", s == 200 and page.count(big) == 50, s)
         # Two programs may run on the same memos.
         for f, n in zip(same, ("", ", over https")): r = f.result(); print("--- tests/memo.py"); print("\n".join(l for l in r.stdout.splitlines() if not l.startswith("ok ")) + r.stderr[-2000:]); check("the same as with the file" + n, r.returncode == 0)
-        p = subprocess.Popen([both[0][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stderr=subprocess.PIPE); servers.append(p); p.stderr.readline()
+        p = subprocess.Popen([both[0][0] + "/memopostgres"], cwd=d, env=env(NAMES[1]), stdout=subprocess.PIPE); servers.append(p); p.stdout.readline()
         l = list(pool.map(lambda k: ask("POST", "/save", {"id": 1, "rev": 1, "text": f"two-{k}"}, PORT + k % 2)[0], range(8))); check("two programs, one memo", sorted(l) == [303] + [409] * 7, l)
     finally:
         for p in servers: p.kill(); p.wait()
