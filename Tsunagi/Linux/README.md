@@ -40,9 +40,19 @@ def main : IO Unit := do
 | `Files.lean`, `Replace.lean` | Files and directories, and `Checked`. `replace` keeps who may read a file |
 | `Children.lean`, `More.lean` | Starting other programs, connections inside of the computer, watching directories |
 
+## Kernels
+
+The table agreed with these, all on one computer with x86-64:
+
+| System | Kernel | Last compared | Where | Tests |
+|---|---|---|---|---|
+| Ubuntu 26.04 LTS | 7.0.0-56.56 | 2026-12-26 | the computer itself | all (`tests/all.sh`) |
+| Ubuntu 26.10 | 7.3.0-23.23 | 2026-12-27 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
+| Fedora 45 | 7.3.11-300.fc45 | 2026-12-27 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
+
 ## Limits
 
-- **That the table is right cannot be proved.** It was compared with three kernels, Ubuntu 7.0.0-56.56 and 7.3.0-23.23 and Fedora 7.3.11, by random calls (`tests/linux/real.sh`).
+- **That the table is right cannot be proved.** It was compared with the kernels below, by random calls (`tests/linux/real.sh`).
 - `Talk.run` also runs a `Talk` without a proof. Where it matters, ask for a `Checked`.
 - There are 71 calls, and 13 more for TLS. Those are not the kernel but the OpenSSL of the computer, and are not compared; `tls.c` is linked only into programs that use it. There are no threads, no shared memory, no `sendfile`, and no way to change the owner or the time of a file.
 - `spawn` (starting another program) and `confine` (landlock) are one function in `sys.c` that makes several system calls. Their order is not part of the proof.

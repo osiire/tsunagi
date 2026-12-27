@@ -43,6 +43,7 @@ It needs Linux 7.0 or later on x86-64, `cc` and the headers of libc (`libc6-dev`
     lake build                          # checks the proofs, and builds the library
     (cd programs && lake build memo)    # makes programs/.lake/build/bin/memo
     ./tests/all.sh                      # all tests, also of the table against the kernel that runs here
+    ./tests/linux/vm.sh                 # the table against newer kernels, in virtual machines; needs KVM and QEMU
 
 ## What is proved, and what is not
 
@@ -52,7 +53,7 @@ For every program that passes the checks, for every answer that the table allows
 - all that is open belongs to exactly one task, or to the server. Nothing is lost;
 - what it sends reaches Linux once, whole and in its order.
 
-The proofs use only the three usual axioms of Lean. They stand on the table. That the table is right cannot be proved: it was compared with a real kernel by random calls, until now Ubuntu 7.0.0-56.56 and 7.3.0-23.23, and Fedora 7.3.11. `LIMITS.md` says more, and what else is missing.
+The proofs use only the three usual axioms of Lean. They stand on the table. That the table is right cannot be proved: it was compared with real kernels by random calls, and [these are the ones](Tsunagi/Linux/README.md#kernels). `LIMITS.md` says more, and what else is missing.
 
 ## License
 

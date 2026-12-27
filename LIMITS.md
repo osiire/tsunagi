@@ -2,7 +2,7 @@
 
 ## What the proofs do not say
 
-- That the table (`Tsunagi/Linux/Spec.lean`) is right. `tests/linux/real.sh` makes random calls on the kernel that runs, and looks whether the answers are in the table. That was done with Ubuntu 7.0.0-56.56, and in virtual machines with Ubuntu 7.3.0-23.23 and Fedora 7.3.11-300.fc45, all on one computer. On 7.3 only this comparison was made, not the other tests. The proofs hold also for error numbers that are not in the table, but not if a call that succeeds comes to mean something else.
+- That the table (`Tsunagi/Linux/Spec.lean`) is right. `tests/linux/real.sh` makes random calls on the kernel that runs, and looks whether the answers are in the table. That was done with [these kernels](Tsunagi/Linux/README.md#kernels), all on one computer, and with most of them only this comparison was made, not the other tests. The proofs hold also for error numbers that are not in the table, but not if a call that succeeds comes to mean something else.
 - That the C code (`Tsunagi/Linux/sys.c`, `tls.c`), the compiler and the runtime of Lean are right. When a program starts, the runtime makes calls of its own that the table does not know.
 - That a program ever gets on or comes to an end.
 - What comes in: that a program puts together rightly what it has received, or what a file holds.
