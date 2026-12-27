@@ -9,7 +9,9 @@ namespace Tsunagi.postgres
 /-- What to ask one after the other, up to an `α`. Better use `Db.query` and the others below than `ask` and `attempt`. -/
 inductive Db (α : Type) where
   | done (a : α)
-  /-- Ends here, and nothing is kept. -/
+  /-- Ends with `a` too, but nothing of what was changed is kept. If more comes after it, that is not kept either. -/
+  | undone (a : α)
+  /-- Ends here without an `α`, and nothing is kept. -/
   | failed (why : String)
   | ask (sql : String) (values : Values) (next : Rows → Db α)
   /-- Goes on if it is refused. -/
@@ -18,8 +20,15 @@ inductive Db (α : Type) where
 namespace Db
 variable {α β : Type}
 
+/-- The same, but nothing is kept. -/
+def dropped : Db α → Db α
+  | .done a | .undone a => .undone a
+  | .failed why => .failed why
+  | .ask sql values next => .ask sql values fun r => (next r).dropped
+  | .attempt sql values next => .attempt sql values fun r => (next r).dropped
 def bind : Db α → (α → Db β) → Db β
   | .done a, f => f a
+  | .undone a, f => (f a).dropped
   | .failed why, _ => .failed why
   | .ask sql values next, f => .ask sql values fun r => (next r).bind f
   | .attempt sql values next, f => .attempt sql values fun r => (next r).bind f
@@ -29,11 +38,21 @@ instance : Monad Db where
 
 theorem bind_done (x : Db α) : x.bind .done = x := by
   induction x with
-  | done | failed => rfl
+  | done | undone | failed => rfl
   | ask _ _ _ h | attempt _ _ _ h => simp only [bind, h]
+theorem dropped_dropped (x : Db α) : x.dropped.dropped = x.dropped := by
+  induction x with
+  | done | undone | failed => rfl
+  | ask _ _ _ h | attempt _ _ _ h => simp only [dropped, h]
+theorem dropped_bind (x : Db α) (f : α → Db β) : x.dropped.bind f = (x.bind f).dropped := by
+  induction x with
+  | done | failed => rfl
+  | undone => simp only [dropped, bind, dropped_dropped]
+  | ask _ _ _ h | attempt _ _ _ h => simp only [dropped, bind, h]
 theorem bind_bind {γ : Type} (x : Db α) (f : α → Db β) (g : β → Db γ) : (x.bind f).bind g = x.bind fun a => (f a).bind g := by
   induction x with
   | done | failed => rfl
+  | undone => simp only [bind, dropped_bind]
   | ask _ _ _ h | attempt _ _ _ h => simp only [bind, h]
 instance : LawfulMonad Db := .mk' Db (id_map := bind_done) (pure_bind := fun _ _ => rfl) (bind_assoc := bind_bind)
 
@@ -45,15 +64,15 @@ def tryQuery (sql : String) (values : Values := []) : Db (Except Problem Rows) :
 def change (sql : String) (values : Values := []) : Db Nat := return (← query sql values).count
 /-- All rows, each read with `read`. It fails if one is not as expected. -/
 def all (sql : String) (values : Values) (read : Row → Option α) : Db (List α) := do
-  match (← query sql values).all read with | some l => return l | none => .failed s!"a row is not as expected: {sql}"
+  match (← query sql values).all read with | some l => return l | none => .failed "the database has a row that is not as expected"
 /-- The only row, or `none` if there is no row. It fails if there are more, or if it is not as expected. -/
 def one? (sql : String) (values : Values) (read : Row → Option α) : Db (Option α) := do
-  match ← all sql values read with | [] => return none | [a] => return some a | _ => .failed s!"there is more than one row: {sql}"
+  match ← all sql values read with | [] => return none | [a] => return some a | _ => .failed "the database has more than one row where there should be one"
 
-/-- What becomes of it if `answer` answers in place of a server, for tests and proofs. `σ` is what that one remembers. If it fails, what `answer` has
-done is not taken back: that only PostgreSQL does. -/
+/-- What becomes of it if `answer` answers in place of a server, for tests and proofs. `σ` is what that one remembers. What `answer` has
+done is never taken back: that only PostgreSQL does. -/
 def pretend {σ : Type} (answer : σ → String → Values → Except Problem Rows × σ) : Db α → σ → Except String α × σ
-  | .done a, s => (.ok a, s)
+  | .done a, s | .undone a, s => (.ok a, s)
   | .failed why, s => (.error why, s)
   | .ask sql values next, s => match answer s sql values with
     | (.ok rows, s) => (next rows).pretend answer s
@@ -87,25 +106,41 @@ macro_rules
 namespace $name
 $named
 abbrev Plan := Tsunagi.postgres.Db $type
-tsu function step (plan : Plan) -> ask (sql : text, values : Tsunagi.postgres.Values) | attempt (sql : text, values : Tsunagi.postgres.Values) | done (result : $result:ident) | failed (why : text) :=
+tsu function step (plan : Plan) -> ask (sql : text, values : Tsunagi.postgres.Values) | attempt (sql : text, values : Tsunagi.postgres.Values) | done (result : $result:ident) | undone (result : $result:ident) | failed (why : text) :=
   match plan with
   | .ask sql values _ => ask sql values
   | .attempt sql values _ => attempt sql values
   | .done a => done a
+  | .undone a => undone a
   | .failed why => failed why
 tsu function went (plan : Plan, rows : Tsunagi.postgres.Rows) -> ok (plan : Plan) :=
   ok (match plan with | .ask _ _ next => next rows | .attempt _ _ next => next (.ok rows) | plan => plan)
 tsu function wentNot (plan : Plan, problem : Tsunagi.postgres.Problem) -> ok (plan : Plan) :=
   ok (match plan with | .attempt _ _ next => next (.error problem) | plan => plan)
 
-/-- all of the plan in one transaction. `failed`: the plan said so. `refused`: the server did. After both, and after `lost`, nothing is kept. `unknown`: it
+/-- all of the plan in one transaction, which begins together with the first question. `failed`: the plan said so. `refused`: the server did. After both, and after `lost`, nothing is kept. `unknown`: it
 broke at the end, and nobody knows. `seconds` is for each question -/
 tsu part run (conn : Tsunagi.postgres.ready, plan : Plan, seconds : nat) -> done (conn : Tsunagi.postgres.ready, result : $result:ident)
     | failed (conn : Tsunagi.postgres.ready, why : text) | refused (conn : Tsunagi.postgres.ready, problem : Tsunagi.postgres.Problem) | lost (why : text) | unknown (why : text)
-  Tsunagi.postgres.begin
-    | lost => return lost
+  step
+    | done | undone => return done
+    | failed => return failed
+    | attempt => Tsunagi.postgres.begin
+        | lost => return lost
+    | ask =>
+      Tsunagi.postgres.beginWith
+        | refused =>
+          Tsunagi.postgres.undo
+            | lost => return lost
+          return refused
+        | none | lost => return lost
+      went
   repeat
     step
+      | undone =>
+        Tsunagi.postgres.rollback
+          | lost => return lost
+        return done
       | done =>
         Tsunagi.postgres.commit
           | ok => return done
@@ -142,10 +177,20 @@ tsu part run (conn : Tsunagi.postgres.ready, plan : Plan, seconds : nat) -> done
 /-- the same on a connection of the pool. `none`: there was no connection, and nothing was asked. `seconds` is also for waiting for one -/
 tsu part poolRun (plan : Plan, seconds : nat) -> done (result : $result:ident) | failed (why : text) | refused (problem : Tsunagi.postgres.Problem)
     | none (why : text) | lost (why : text) | unknown (why : text)
-  Tsunagi.postgres.poolBegin
-    | none => return none
+  step
+    | done | undone => return done
+    | failed => return failed
+    | attempt => Tsunagi.postgres.poolBegin
+        | none => return none
+    | ask =>
+      Tsunagi.postgres.poolBeginWith
+        | refused => Tsunagi.postgres.poolUndo; return refused
+        | none => return none
+        | lost => return lost
+      went
   repeat
     step
+      | undone => Tsunagi.postgres.poolRollback; return done
       | done =>
         Tsunagi.postgres.poolCommit
           | ok => return done

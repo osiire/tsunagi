@@ -63,7 +63,7 @@ tsu main
 
 | It is | when | and then there is |
 |---|---|---|
-| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `limitAnswers`, `close` |
+| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `beginWith`, `limitAnswers`, `close` |
 | `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback`, `mark`, `unmark` |
 | `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo`, and `undoToMark` if there was a `mark` |
 
@@ -104,7 +104,8 @@ What to ask next often depends on the last answer. That can be written in plain 
 
 or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMoves with postgres as postgresTls`.
 
-- **A plan is one transaction.** It is all kept at `done`, and nothing of it after `failed` (the plan said so), `refused` (the server did) and `lost`. `unknown` is as above.
+- **A plan is one transaction.** It is sent together with the first question, so it costs one question more, for the end. It is all kept at `done`, and nothing of it after `failed` (the plan said so), `refused` (the server did) and `lost`. `unknown` is as above.
+- `.undone a` ends with `a` as well, but nothing is kept: for example if somebody else has changed the same before. Then there is no `unknown`. To throw all away and have no `a`, there is `.failed`.
 - `Db.query` gives the rows, `Db.all` and `Db.one?` read them, and `Db.change` says how many were changed.
 - After `Db.tryQuery` the plan goes on also if it is refused, and gets the `problem`: for example to take another name if one is there already. It sets a mark (`SAVEPOINT`), so it asks the server two things more.
 - Between two questions other tasks run, but the transaction stays open. In a plan there is only the database: for files or other servers use parts.
@@ -113,7 +114,7 @@ or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMov
 
 `../programs/MemoPostgres.lean` is an example.
 
-`mark`, `unmark` and `undoToMark` do the same as `tryQuery` for parts, and `poolMark`, `poolUnmark` and `poolUndoToMark` for the pool.
+For parts, `beginWith` sends `BEGIN` and the first question at once, as `poolBeginWith` does for the pool. `mark`, `unmark` and `undoToMark` do the same as `tryQuery`, and `poolMark`, `poolUnmark` and `poolUndoToMark` for the pool.
 
 ## Many at once: the pool
 

@@ -75,9 +75,9 @@ with tempfile.TemporaryDirectory() as d:
         def plan(*steps, **more): r = subprocess.run([d + "/db", *steps], env={"PASSWORD": PASSWORD, "DATABASE": there, **more}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr
         for more, n in [({}, ""), ({"POOL": "1"}, " of the pool")]:
             sql("drop table if exists purse; create table purse (name text primary key, cents bigint not null check (cents >= 0))")
-            out = plan("all", "add ann 100", "add bob 5", "add ann 7", "add ann 8", "move ann bob 30", "move ann bob 80", "move ann zed 1", "all", "ask", "many", "ask selec", "ask ?selec ?selec", "move ann bob 70", "add ann 1", "add ann 1", "all", **more)
-            want = ["done [] 0", "done [ann] 0", "done [bob] 0", "done [ann2] 0", "done [ann3] 0", "done [ann, bob] 2", "failed ann has not so much", "done [ann, zed] 1", "done [ann, ann2, ann3, bob] 119", None, "failed there is more than one row: select generate_series(1, 2)",
-                    "refused 42601", "done [42601, 42601] 0", "failed ann has not so much", "done [ann4] 0", "failed all names are taken", "done [ann, ann2, ann3, ann4, bob] 120"]
+            out = plan("all", "add ann 100", "add bob 5", "add ann 7", "add ann 8", "move ann bob 30", "move ann bob 80", "move ann zed 1", "all", "ask", "many", "ask selec", "ask ?selec ?selec", "ask zero", "move ann bob 70", "add ann 1", "add ann 1", "peek bob", "all", **more)
+            want = ["done [] 0", "done [ann] 0", "done [bob] 0", "done [ann2] 0", "done [ann3] 0", "done [ann, bob] 2", "failed ann has not so much", "done [ann, zed] 1", "done [ann, ann2, ann3, bob] 119", None, "failed the database has more than one row where there should be one",
+                    "refused 42601", "done [42601, 42601] 0", "refused ", "failed ann has not so much", "done [ann4] 0", "failed all names are taken", "done [] 1", "done [ann, ann2, ann3, ann4, bob] 120"]
             l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
         # Two that change the same rows in another order wait for each other, until the server looks for that, by default after a second.
         sql("alter system set deadlock_timeout = '20ms'"); sql("select pg_reload_conf()"); time.sleep(.3)

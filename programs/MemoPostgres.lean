@@ -59,9 +59,9 @@ def doing (act : Action) (now : Nat) : postgres.Db Done := do
   | .purge id =>
     let _ ← postgres.Db.query "delete from memo where id = $1" [.nat id]
     return .goTo "/trash"
-  | .nothing to => return .goTo to
-  | .missing => return .missing
-  | .conflict page => return .conflict page
+  | .nothing to => .undone (.goTo to)
+  | .missing => .undone .missing
+  | .conflict page => .undone (.conflict page)
 
 /-- Makes the table if there is none, and sees whether it is ours. -/
 def table : postgres.Db Nat := do
@@ -78,8 +78,6 @@ tsu function planTo (act : Action, seconds : nat) -> ok (plan : changes.Plan) :=
 tsu function planFor -> ok (plan : tables.Plan) := ok table
 
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
-/-- instead of what the plan says, as that has SQL in it -/
-tsu function strange -> ok (why : text) := ok "The table is not as this program has made it."
 tsu function noPage (why : text) -> ok (data : bytes) :=
   ok (pageOf "503 Service Unavailable" "Memos" "" (notice (fixed "<strong>The database does not answer.</strong> " ++ esc why)))
 tsu function pageIn (result : MaybePage) -> ok (data : bytes) | missing := match result with | some p => ok p | none => missing
@@ -87,9 +85,8 @@ tsu function pageIn (result : MaybePage) -> ok (data : bytes) | missing := match
 tsu part render (view : View) -> ok (data : bytes) | missing | failed (data : bytes)
   planOf
   pages.poolRun seconds=10
-    | none | lost | unknown => noPage; return failed
+    | none | lost | unknown | failed => noPage; return failed
     | refused => whyOf; noPage; return failed
-    | failed => strange; noPage; return failed
   pageIn
     | missing => return missing
   return ok
@@ -102,9 +99,8 @@ tsu function said (result : Done) -> done (to : text) | missing | conflict (data
 tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (data : bytes) | failed (data : bytes)
   planTo
   changes.poolRun seconds=10
-    | none | lost => notSaved; return failed
+    | none | lost | failed => notSaved; return failed
     | refused => whyOf; notSaved; return failed
-    | failed => strange; notSaved; return failed
     | unknown => unsure; return failed
   said
     | missing => return missing
@@ -137,9 +133,8 @@ tsu part open_ (outside : outside) -> ok | failed (text : text)
   postgres.setUpPool
   planFor
   tables.poolRun seconds=10
-    | none | lost | unknown => cannotAsk; return failed
+    | none | lost | unknown | failed => cannotAsk; return failed
     | refused => whyOf; cannotAsk; return failed
-    | failed => strange; cannotAsk; return failed
   return ok
 
 end memoTable

@@ -93,12 +93,10 @@ tsu function lastWords (answer : Answer) -> ok (why : text) :=
 tsu function lastWordsOr (answer : Answer, why : reason) -> ok (why : text) :=
   ok (match answer.problem with | some p => s!"the server has ended the connection: {p.text}" | none => why.text)
 
-/-- one question, which is in `data`, and its whole answer; `lost`: the connection is closed -/
-tsu part exchange (conn : connection, session : Session, data : bytes, seconds : nat)
+/-- the whole answer to one question that was sent; `lost`: the connection is closed -/
+tsu part hear (conn : connection, session : Session, seconds : nat)
     -> idle (conn : connection, session : Session, rows : Rows) | inside (conn : connection, session : Session, rows : Rows)
     | refused (conn : connection, session : Session, problem : Problem) | spoilt (conn : connection, session : Session, problem : Problem) | lost (why : text)
-  net.sendAll
-    | failed => close it=conn; textOf; return lost
   after
   noAnswer
   repeat
@@ -116,6 +114,19 @@ tsu part exchange (conn : connection, session : Session, data : bytes, seconds :
           | eof => close it=conn; lastWords; return lost
           | late => close it=conn; tooSlow; return lost
           | failed => close it=conn; lastWordsOr; return lost
+
+/-- one question, which is in `data`, and its whole answer -/
+tsu part exchange (conn : connection, session : Session, data : bytes, seconds : nat)
+    -> idle (conn : connection, session : Session, rows : Rows) | inside (conn : connection, session : Session, rows : Rows)
+    | refused (conn : connection, session : Session, problem : Problem) | spoilt (conn : connection, session : Session, problem : Problem) | lost (why : text)
+  net.sendAll
+    | failed => close it=conn; textOf; return lost
+  hear
+    | idle => return idle
+    | inside => return inside
+    | refused => return refused
+    | spoilt => return spoilt
+    | lost => return lost
 
 tsu function outOfStep -> ok (why : text) := ok "a transaction was begun or ended with a question; there is `begin`, `commit` and `rollback` for that"
 tsu function whyOf (problem : Problem) -> ok (why : text) := ok problem.text
@@ -221,6 +232,26 @@ tsu part undoToMark (conn : spoilt, seconds : nat) -> ok (conn : begun) | lost (
   unmark
     | lost => return lost
   return ok
+
+tsu function beginning (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
+  match question "BEGIN" [], question sql values with | .ok a, .ok b => ok (a ++ b) | .error p, _ | _, .error p => bad p
+/-- `begin` and then `queryIn`, but both are sent at once, so it takes no longer than one of them.
+`none`: it broke before it had begun. Nothing is kept after `lost` either -/
+tsu part beginWith (conn : ready, sql : text, values : Values, seconds : nat)
+    -> rows (conn : begun, rows : Rows) | refused (conn : spoilt, problem : Problem) | none (why : text) | lost (why : text)
+  ready.open it=conn
+  beginning
+    -- Nothing was sent. `ROLLBACK` is answered in the same way if nothing has begun.
+    | bad => spoilt.make it=conn; return refused
+  exchange
+    | lost => return none
+    | idle => close it=conn; outOfStep; return none
+    | refused | spoilt => close it=conn; whyOf; return none
+    | inside => hear
+        | lost => return lost
+        | idle | refused => close it=conn; outOfStep; return lost
+        | inside => begun.make it=conn; return rows
+        | spoilt => spoilt.make it=conn; return refused
 
 tsu function limited (session : Session, most : nat) -> ok (session : Session) := ok { session with most }
 /-- from now on, an answer on this connection may have `most` bytes, counted as the server sends it; at first it is 16777216 (16 MB). With a longer one the connection is `lost`. All of an answer is kept in memory -/

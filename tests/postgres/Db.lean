@@ -32,12 +32,17 @@ def planOf (s : String) : told.Plan := match s.splitOn " " with
   | ["many"] => do
     let _ ← postgres.Db.one? "select generate_series(1, 2)" [] (·.get 0 : postgres.Row → Option Nat)
     return ⟨[], 0⟩
-  -- One word for each question: `in...` works with the server of the tests, and `bad` does not. `?` tries it, `!` gives up.
+  | ["peek", name] => do
+    let n ← postgres.Db.change "delete from purse where name = $1" [.text name]
+    .undone ⟨[], n⟩
+  -- One word for each question: `in...` works with the server of the tests, and `bad` does not. `?` tries it, `!` gives up, and with `~` nothing is kept.
   | "ask" :: l => do
     let mut n := 0
     let mut words := []
     for w in l do
       if w == "!" then .failed "given up"
+      else if w == "~" then .undone ()
+      else if w == "zero" then let _ ← postgres.Db.query "in\x00"
       else if w.startsWith "?" then match ← postgres.Db.tryQuery (w.drop 1).toString with
         | .ok _ => n := n + 1
         | .error p => words := words ++ [p.code]
