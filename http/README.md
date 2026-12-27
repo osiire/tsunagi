@@ -65,13 +65,30 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 | `http.reply` | a whole answer, an `http.Answer` |
 | `http.replyFile` | a file. A client that has it already gets a 304, and one that asks for a range gets that |
 | `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
+| `http.waitTold` | waits in the middle of such an answer for a `tell`, and notices if the client goes |
 | `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
 
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
 
 Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. Other threads do that (`apart`), so nobody else waits meanwhile; `tsu threads 8` says how many there are. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
 
-What it does without being asked:
+## Forms and JSON
+
+| In Lean | is |
+|---|---|
+| `http.formOf body` | the fields of a form, `[("name", "Ann Lee"), ("city", "Köln")]`. `f.lookup "name"` finds one. `none`: this is no form |
+| `request.fields` | the same of what comes after `?` |
+| `http.fieldText text` | a text for an address, `"/?q=" ++ http.fieldText q`. Whatever is in it, it is read as the same again (`fieldValue_fieldText`) |
+| `http.Json` | a value to answer with. Texts, numbers, `true` and `false` are written as they are |
+
+    tsu function found (body : bytes) -> ok (answer : http.Answer) | bad :=
+      match (http.formOf body).bind (·.lookup "name") with
+      | some name => ok (http.Json.answer (.object [("name", name), ("age", 7), ("tags", .list ["a", "b"])]))
+      | none => bad
+
+`j.answer 404` has another status, `j.event "news"` is an event for browsers that listen (see below), and `j.line` is the text. What people wrote cannot end the text that it stands in, nor begin a tag or a line (`jsonChars_safe`). There is nothing here that reads JSON: let the browser send a form, `new URLSearchParams({name})`.
+
+## What it does without being asked
 
 - It refuses what two servers could read in two ways, since a request could be hidden in it: two lengths, a length and chunks, a space before the colon, folded lines, lines that end without CR, two `Host`. It is more strict there than nginx.
 - A head may have 16 KB and 100 headers, and a target 8 KB.
@@ -91,14 +108,15 @@ What it does without being asked:
       news
         | none =>
           after seconds=15
-          waitTold key=1
+          http.waitTold key=1
             | told => continue
+            | over => return over
             | timeout => quiet
       http.more seconds=5
         | tooMuch => http.breakOff; return over
         | failed => return over
 
-`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `quiet` gives `http.quietEvent`: it means nothing, but without it nobody would see that a browser has gone. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
+`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `http.waitTold` also ends if the browser goes, at once: then it is `over`, and its place in `serve` is free again. `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. What a client asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. If the request has a body, take it first (`takeBody`): otherwise it is not noticed that the client goes. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
 
 ## One request for each connection
 

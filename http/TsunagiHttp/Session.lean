@@ -316,6 +316,29 @@ def event (data : String) (name id : String := "") : ByteArray :=
 /-- Says nothing. Now and then something has to be sent, or nobody sees that a browser has gone. -/
 def quietEvent : ByteArray := ":\n\n".toUTF8
 
+/-- whether all of the request is here, so that what still comes is something new -/
+tsu function allHere (out : Out) -> yes | no := if out.now.nextOne.isSome then yes else no
+/-- keeps what the client asks for already, before it has all of this answer -/
+tsu function early (out : Out, data : bytes) -> ok (out : Out) | tooMuch :=
+  let now := { out.now with rest := out.now.rest ++ data }
+  let next := now.nextOne
+  if next.any (·.size > longestHead) then tooMuch else ok { out with now, next := if out.next.isSome then next else none }
+/-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
+tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over
+  sending.open it=conn
+  allHere
+    | no =>
+      Tsunagi.waitTold
+        | told => sending.make it=conn; return told
+        | timeout => sending.make it=conn; return timeout
+  repeat
+    net.receiveOrTold most=4096
+      | told => sending.make it=conn; return told
+      | late => sending.make it=conn; return timeout
+      | eof | failed => close it=conn; return over
+    early
+      | tooMuch => close it=conn; return over
+
 /-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
 tsu part breakOff (conn : sending) -> done
   sending.open it=conn
