@@ -57,6 +57,8 @@ It needs Linux 7.0 or later on x86-64, `cc` and the headers of libc (`libc6-dev`
 
 ## What is proved, and what is not
 
+![The proof is made once, for every typed program. To build a program is to make a typed one, or to get an error at a line. When it runs, only calls and answers are left.](assets/architecture.png)
+
 For every program that passes the checks, for every answer that the table allows, and at every moment (`Tsunagi/Run/Safe.lean`):
 
 - it makes only calls that it may make. It never touches what is closed or belongs to another task;

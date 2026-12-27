@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1070" viewBox="0 0 1600 1070" role="img" aria-label="How Tsunagi fits together">
+<title>How Tsunagi fits together</title>
+<defs><marker id="i" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1C2738"/></marker><marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#E2492F"/></marker><marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1F7A5C"/></marker><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#B86A00"/></marker></defs>
+<rect width="1600" height="1070" fill="#FFF"/>
+<rect x="30" y="30" width="1540" height="232" rx="20" fill="#F3F5F8"/>
+<text x="60" y="64" font-size="19" fill="#5B6675" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Once, when Tsunagi itself is built</text>
+<rect x="60" y="80" width="700" height="160" rx="14" fill="#FFF4E0" stroke="#B86A00" stroke-width="2.5"/>
+<text x="80" y="116" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">The table</text>
+<text x="80" y="146" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">When a call may be made, what Linux can answer, and what is open after that.</text>
+<text x="80" y="170" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Compared with real kernels by random calls, not proved.</text>
+<text x="80" y="224" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Linux/Spec.lean</text>
+<rect x="840" y="80" width="700" height="160" rx="14" fill="#E9F5F0" stroke="#1F7A5C" stroke-width="2.5"/>
+<text x="860" y="116" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">The proof, for every typed program there can be</text>
+<text x="860" y="146" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">For every answer that the table allows: it makes only calls that it may make,</text>
+<text x="860" y="170" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">loses nothing that is open, and what it sends reaches Linux once and in order.</text>
+<text x="860" y="224" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Run/Safe.lean, Perform.lean</text>
+<path d="M766 160H832" fill="none" stroke="#1F7A5C" stroke-width="3" marker-end="url(#g)"/>
+<text x="799" y="145" font-size="16" fill="#1F7A5C" font-weight="700" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">basis of</text>
+<rect x="30" y="330" width="1540" height="336" rx="20" fill="#F3F5F8"/>
+<text x="60" y="364" font-size="19" fill="#5B6675" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">When you build your program</text>
+<rect x="60" y="384" width="310" height="160" rx="14" fill="#FFF" stroke="#1C2738" stroke-width="2.5"/>
+<text x="80" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Your program</text>
+<text x="80" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Linux in tsu, the rest in plain Lean.</text>
+<text x="80" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Libraries in tsu: net, dns, tls,</text>
+<text x="80" y="498" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">http, postgres</text>
+<rect x="450" y="384" width="310" height="160" rx="14" fill="#FFF" stroke="#8A94A3" stroke-width="2.5" stroke-dasharray="8 6"/>
+<text x="470" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Graph</text>
+<text x="470" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Text becomes operations, and</text>
+<text x="470" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">where each outcome leads</text>
+<text x="470" y="528" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Syntax.lean</text>
+<rect x="840" y="384" width="310" height="160" rx="14" fill="#FFF" stroke="#8A94A3" stroke-width="2.5" stroke-dasharray="8 6"/>
+<text x="860" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Look for mistakes</text>
+<text x="860" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">What is open at each line?</text>
+<text x="860" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Is every answer handled?</text>
+<text x="860" y="528" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Check/Infer.lean</text>
+<rect x="1230" y="384" width="310" height="160" rx="14" fill="#E9F5F0" stroke="#1F7A5C" stroke-width="2.5"/>
+<text x="1250" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Typed program</text>
+<text x="1250" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Right by its type, whatever</text>
+<text x="1250" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">the step before did</text>
+<text x="1250" y="528" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Check/Typed.lean</text>
+<path d="M376 464H442" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<path d="M766 464H832" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<path d="M1156 464H1222" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<path d="M1385 246V376" fill="none" stroke="#1F7A5C" stroke-width="3" marker-end="url(#g)"/>
+<text x="1370" y="303" font-size="18" fill="#1F7A5C" font-weight="700" text-anchor="end" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">holds for it, with nothing more to prove</text>
+<path d="M995 550V588" fill="none" stroke="#E2492F" stroke-width="3" marker-end="url(#r)"/>
+<rect x="840" y="598" width="310" height="48" rx="24" fill="#E2492F"/>
+<text x="995" y="629" font-size="18" fill="#FFF" font-weight="700" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">An error at its line, no program</text>
+<rect x="30" y="738" width="1150" height="244" rx="20" fill="#F3F5F8"/>
+<path d="M1385 550V702H215V782" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<rect x="672" y="686" width="256" height="32" fill="#FFF"/>
+<text x="800" y="708" font-size="18" fill="#1C2738" font-weight="700" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">is built into the executable</text>
+<text x="235" y="773" font-size="19" fill="#5B6675" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">When it runs: nothing is left to check against the table</text>
+<rect x="60" y="794" width="700" height="160" rx="14" fill="#E9F5F0" stroke="#1F7A5C" stroke-width="2.5"/>
+<text x="80" y="830" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Your executable</text>
+<text x="80" y="860" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Your program with its tasks and event loop. It makes its calls and goes on</text>
+<text x="80" y="884" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">with the answers. The types, the table and the proof are not needed any more.</text>
+<text x="80" y="938" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Run/Machine.lean, Perform.lean</text>
+<rect x="840" y="794" width="310" height="160" rx="14" fill="#FFF4E0" stroke="#B86A00" stroke-width="2.5"/>
+<text x="860" y="830" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">The calls</text>
+<text x="860" y="860" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Most are one system call each.</text>
+<text x="860" y="884" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">For TLS: OpenSSL</text>
+<text x="860" y="938" font-size="16" fill="#5B6675" font-weight="400" text-anchor="start" font-family="'Ubuntu Mono','DejaVu Sans Mono',monospace">Tsunagi/Linux/sys.c, tls.c</text>
+<rect x="1230" y="794" width="310" height="160" rx="14" fill="#1C2738" stroke="#1C2738" stroke-width="2.5"/>
+<text x="1250" y="830" font-size="23" fill="#FFF" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Linux</text>
+<text x="1250" y="860" font-size="18" fill="#FFF" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">7.0 or later, x86-64</text>
+<path d="M766 856H832" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<path d="M834 898H768" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<text x="799" y="844" font-size="15" fill="#1C2738" font-weight="400" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">call</text>
+<text x="799" y="924" font-size="15" fill="#1C2738" font-weight="400" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">answer</text>
+<path d="M1156 856H1222" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<path d="M1224 898H1158" fill="none" stroke="#1C2738" stroke-width="3" marker-end="url(#i)"/>
+<text x="1189" y="844" font-size="15" fill="#1C2738" font-weight="400" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">call</text>
+<text x="1189" y="924" font-size="15" fill="#1C2738" font-weight="400" text-anchor="middle" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">answer</text>
+<rect x="60" y="1012" width="34" height="22" rx="6" fill="#E9F5F0" stroke="#1F7A5C" stroke-width="2.5"/>
+<text x="106" y="1029" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Proved, or right by its type</text>
+<rect x="390" y="1012" width="34" height="22" rx="6" fill="#FFF4E0" stroke="#B86A00" stroke-width="2.5"/>
+<text x="436" y="1029" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Believed: tested, not proved</text>
+<rect x="730" y="1012" width="34" height="22" rx="6" fill="#FFF" stroke="#8A94A3" stroke-width="2.5" stroke-dasharray="6 4"/>
+<text x="776" y="1029" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Need not be trusted: a mistake here cannot break the table&#x27;s rules</text>
+</svg>
