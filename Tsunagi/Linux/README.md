@@ -42,7 +42,7 @@ def main : IO Unit := do
 
 ## Limits
 
-- **That the table is right cannot be proved.** It was compared with one kernel, Ubuntu 7.0.0-56.56, by random calls (`tests/linux/real.sh`).
+- **That the table is right cannot be proved.** It was compared with three kernels, Ubuntu 7.0.0-56.56 and 7.3.0-23.23 and Fedora 7.3.11, by random calls (`tests/linux/real.sh`).
 - `Talk.run` also runs a `Talk` without a proof. Where it matters, ask for a `Checked`.
 - There are 71 calls, and 13 more for TLS. Those are not the kernel but the OpenSSL of the computer, and are not compared; `tls.c` is linked only into programs that use it. There are no threads, no shared memory, no `sendfile`, and no way to change the owner or the time of a file.
 - `spawn` (starting another program) and `confine` (landlock) are one function in `sys.c` that makes several system calls. Their order is not part of the proof.

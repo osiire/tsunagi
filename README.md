@@ -52,7 +52,7 @@ For every program that passes the checks, for every answer that the table allows
 - all that is open belongs to exactly one task, or to the server. Nothing is lost;
 - what it sends reaches Linux once, whole and in its order.
 
-The proofs use only the three usual axioms of Lean. They stand on the table. That the table is right cannot be proved: it was compared with a real kernel by random calls, with one version until now, Ubuntu 7.0.0-56.56. `LIMITS.md` says more, and what else is missing.
+The proofs use only the three usual axioms of Lean. They stand on the table. That the table is right cannot be proved: it was compared with a real kernel by random calls, until now Ubuntu 7.0.0-56.56 and 7.3.0-23.23, and Fedora 7.3.11. `LIMITS.md` says more, and what else is missing.
 
 ## License
 
