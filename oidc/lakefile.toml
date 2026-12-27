@@ -1,0 +1,14 @@
+name = "tsunagi-oidc"
+version = "0.1.0"
+description = "Login with Microsoft Entra ID (OpenID Connect) for web servers with Tsunagi"
+keywords = ["linux", "http", "openid-connect", "login"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiOidc"]
+
+[[require]]
+name = "tsunagi-http"
+path = "../http"
+
+[[lean_lib]]
+name = "TsunagiOidc"
+globs = ["TsunagiOidc.*"]

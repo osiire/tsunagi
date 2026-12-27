@@ -71,6 +71,17 @@
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
 
+## Login with Entra ID
+
+- The real Entra ID was asked only without a client of ours, and it answered as expected (an error). All else was tried with one that is made in `tests/entra.py`. **No login with a real tenant was tried yet.**
+- Only Microsoft Entra ID, with one tenant, and only with a client secret, not with a certificate.
+- The signature of the ID token is not looked at. That is allowed since we fetch the token ourselves over TLS, so all rests on the certificate of the server. A token that came through a browser or with a request to an API cannot be checked here.
+- `httpsClient.post` asks whether the certificate was called back, and fetches the lists for that anew at each login, over HTTP on port 80. If they cannot be had, nobody can log in.
+- A session is a signed cookie. Nothing here ends one before its time: who has copied the cookie can use it until then, also after a logout. A program that asks a table at each request, as `programs/Staff/Main.lean` does, can shut a person out, but not one browser. That Entra ID has shut somebody out is seen at the next login.
+- What is in the cookies is signed and not hidden: the user can read their object ID, name and account there.
+- A browser can go through only one login at a time. If somebody opens two pages at once without being logged in, only the login that was begun last works, and the other one shows a page that says to try again.
+- There are no groups, no roles and no access tokens for other services, such as Microsoft Graph.
+
 ## gRPC
 
 - It was tried with grpc-go 1.86 and with itself, on one computer. Not with gRPC in other languages, not over a real network, and not behind a balancer such as ELB. How fast it is was not measured.

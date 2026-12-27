@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk", "staff"]
 
 [[require]]
 name = "tsunagi"
@@ -16,6 +16,10 @@ path = "../postgres"
 [[require]]
 name = "tsunagi-grpc"
 path = "../grpc"
+
+[[require]]
+name = "tsunagi-oidc"
+path = "../oidc"
 
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
@@ -109,3 +113,7 @@ root = "Calendar.Postgres"
 [[lean_exe]]
 name = "talk"
 root = "Talk.Main"
+
+[[lean_exe]]
+name = "staff"
+root = "Staff.Main"

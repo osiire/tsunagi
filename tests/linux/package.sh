@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres` and `tsunagi-grpc` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
+# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc` and `tsunagi-oidc` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -45,6 +45,12 @@ printf 'name = "data"\n[[require]]\nname = "tsunagi-postgres"\ngit = "file://%s"
 $low lake build guest > guest.log 2>&1; check "the example for PostgreSQL" $? guest.log
 [ "$(env -u PGPASSWORD .lake/build/bin/guest 2>&1)" = "PGPASSWORD is not set" ]; check "it runs" $?
 )
+login() (
+mkdir "$d/login"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/oidc/README.md" > "$d/login/Door.lean"; cp lean-toolchain "$d/login"; cd "$d/login" || exit 1
+printf 'name = "login"\n[[require]]\nname = "tsunagi-oidc"\ngit = "file://%s"\nsubDir = "oidc"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "door"\nroot = "Door"\n' "$d/pub" > lakefile.toml
+$low lake build door > door.log 2>&1; check "the example for the login" $? door.log
+.lake/build/bin/door > out 2>&1; [ $? = 2 ] && grep -q "login.tenant" out; check "it wants its settings" $? out
+)
 calls() (
 mkdir "$d/calls" "$d/calls/Talk"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/grpc/README.md" | sed 's/18209/18205/' > "$d/calls/Hello.lean"; cp lean-toolchain "$d/calls"; cd "$d/calls" || exit 1
 printf 'name = "calls"\n[[require]]\nname = "tsunagi-grpc"\ngit = "file://%s"\nsubDir = "grpc"\nrev = "v0.1.0"\n[[lean_lib]]\nname = "Talk"\n[[lean_exe]]\nname = "hello"\nroot = "Hello"\n' "$d/pub" > lakefile.toml
@@ -55,8 +61,8 @@ $low lake build hello > hello.log 2>&1; check "the example for gRPC" $? hello.lo
 .lake/build/bin/hello & p=$!; sleep .5; printf '\0\0\0\0\5\12\3Ann' | curl -s -m 5 --http2-prior-knowledge -H 'content-type: application/grpc' --data-binary @- http://127.0.0.1:18205/test.v1.Talk/One | tr '\0' . > a; kill $p
 grep -q "hello Ann" a; check "it answers" $? a
 )
-(alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1) &
+(alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1; login > "$d/login.out" 2>&1) &
 (data > "$d/data.out" 2>&1; calls > "$d/calls.out" 2>&1) &
 wait
-for t in alone web data calls; do cat "$d/$t.out"; done
+for t in alone web data calls login; do cat "$d/$t.out"; done
 [ ! -e "$d/bad" ] && echo pass

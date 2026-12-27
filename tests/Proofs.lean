@@ -1,6 +1,7 @@
 import Tsunagi
 import Tsunagi.Run.Safe
 import TsunagiHttp
+import TsunagiOidc
 import Tsunagi.Data
 import Tsunagi.Log
 /-! What the main theorems rest on. `tests/all.sh` allows only the three axioms of Lean. -/
@@ -15,6 +16,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Slots.open_close
 #print axioms http.fieldValue_fieldText
 #print axioms json.quotedChars_safe
+#print axioms oidc.backTo_ours
 #print axioms json.read_line
 #print axioms Decimal.add_rat
 #print axioms Decimal.sub_rat

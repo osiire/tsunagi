@@ -1,16 +1,16 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18280 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there, and so has gRPC with others, `tests/grpc/real.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18283 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, and so has gRPC with others, `tests/grpc/real.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
 low="nice -n 19 ionice -c3"
 $low lake build > "$d/log" 2>&1 || { echo "FAIL Tsunagi"; cat "$d/log"; exit 1; }
-# `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc` and the libraries of `programs`, for the tests that only ask Lean.
-(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres tsunagi-grpc/TsunagiGrpc shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
+# `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc` and the libraries of `programs`, for the tests that only ask Lean.
+(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres tsunagi-grpc/TsunagiGrpc tsunagi-oidc/TsunagiOidc shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 # What a library has to say goes into the log or back to the program, and never to stderr or stdout by itself.
-if grep -nE '(^|[;>])[[:space:]]*(Tsunagi\.)?(print|write)([[:space:]]+(text|data)=|[[:space:]]*(;|$))|eprint|IO\.print' $(find Tsunagi http/TsunagiHttp postgres/TsunagiPostgres grpc/TsunagiGrpc -name '*.lean' ! -path 'Tsunagi/Run/*' ! -path 'Tsunagi/Check/*' ! -path Tsunagi/Log.lean); then echo "FAIL a library writes by itself"; bad=1; fi
+if grep -nE '(^|[;>])[[:space:]]*(Tsunagi\.)?(print|write)([[:space:]]+(text|data)=|[[:space:]]*(;|$))|eprint|IO\.print' $(find Tsunagi http/TsunagiHttp postgres/TsunagiPostgres grpc/TsunagiGrpc oidc/TsunagiOidc -name '*.lean' ! -path 'Tsunagi/Run/*' ! -path 'Tsunagi/Check/*' ! -path Tsunagi/Log.lean); then echo "FAIL a library writes by itself"; bad=1; fi
 run() { name=$1; shift; ( t=$(date +%s); if "$@" > "$d/$name.log" 2>&1; then echo "pass $name ($(($(date +%s) - t)) s)"; else echo "FAIL $name"; grep -v "^ok" "$d/$name.log"; exit 1; fi ) & jobs="$jobs $!"; }
 # Functions that only the proofs use, but which Lean compiles: large ones make the build slow, see `perform_safe`.
 only=$(cat $(find .lake/build/ir -name '*.c') | awk '/^LEAN_EXPORT .*\{$/ {if (n ~ /splitter/ && NR - s > 1000) print n; n = $0; s = NR}')
@@ -76,6 +76,7 @@ run both python3 -B tests/both.py 18271
 run bothtls python3 -B tests/both.py 18272 tls
 run grpc python3 -B tests/grpc.py 18273
 run plugin python3 -B tests/plugin.py
+run oidc python3 -B tests/oidc.py 18281
 run states python3 -B tests/states.py 18232
 run fuzz fuzz Files.Main
 run fuzzpool fuzz Front.Main
