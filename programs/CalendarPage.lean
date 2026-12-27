@@ -51,13 +51,13 @@ form{display:grid;gap:12px}label{display:grid;gap:3px;font-size:12.5px;color:var
 
 def script : String := r###""use strict";
 const words = {
-  en: {calendars: "Shared calendars", lead: "Make a calendar and send its address to the others. What one of you writes, all see at once.", name: "Name of the calendar", make: "Make a calendar", recent: "Here you were before", today: "Today", month: "Month", week: "Week", share: "Share", add: "New event", live: "Live", cut: "Connecting…", before: "Earlier", after: "Later",
+  en: {calendars: "Shared calendars", lead: "Make a calendar and send its address to the others. What one of you writes, all see at once.", joining: "Has somebody shared a calendar with you? Then open the address that they sent. A new one is another calendar, even with the same name.", name: "Name of the calendar", make: "Make a calendar", recent: "Here you were before", today: "Today", month: "Month", week: "Week", share: "Share", add: "New event", live: "Live", cut: "Connecting…", before: "Earlier", after: "Later",
     title: "Title", start: "Start", stop: "End", whole: "All day", repeats: "Repeats", never: "Does not repeat", daily: "Every day", weekly: "Every week", monthly: "Every month", yearly: "Every year", till: "Until (may be empty)", note: "Note", color: "Color", save: "Save", cancel: "Cancel", remove: "Delete", edit: "Change event", more: n => `${n} more`,
     you: "Your name", youWhy: "The others see who is here, and who wrote something.", go: "Go on", by: a => `Last change by ${a}`, somebody: "Somebody", series: "This changes all of the series.",
     put: (a, t) => `${a} added “${t}”`, changed: (a, t) => `${a} changed “${t}”`, removed: (a, t) => `${a} deleted “${t}”`, renamed: (a, t) => `${a} renamed the calendar to “${t}”`, undo: "Undo", gone: "Deleted",
     conflict: (a, t) => `${a} has changed this in the meantime. Now it says:\n${t}`, conflictGone: "Somebody has deleted this in the meantime. You can save it as a new event.", mine: "Save mine", theirs: "Take that one", failed: "This could not be saved. Your text is still here, so try again.", order: "The end is before the start.", tillOrder: "The last day is before the start.",
     shareWhy: "Whoever has this address can read and change the calendar. Send it only to those who should.", copy: "Copy", copied: "Copied", feed: "To subscribe in another calendar (iCal, only to read)", close: "Close", lost: "This calendar is not there.", home: "All calendars", rename: "Rename the calendar"},
-  ja: {calendars: "共有カレンダー", lead: "カレンダーを作って、アドレスを相手に送ってください。誰かが書き込むと、すぐ全員の画面に出ます。", name: "カレンダーの名前", make: "カレンダーを作る", recent: "前に開いたカレンダー", today: "今日", month: "月", week: "週", share: "共有", add: "予定を追加", live: "同期中", cut: "接続しています…", before: "前へ", after: "次へ",
+  ja: {calendars: "共有カレンダー", lead: "カレンダーを作って、アドレスを相手に送ってください。誰かが書き込むと、すぐ全員の画面に出ます。", joining: "共有してもらったカレンダーは、送られたアドレスを開いてください。ここで作ると、同じ名前でも別のカレンダーになります。", name: "カレンダーの名前", make: "カレンダーを作る", recent: "前に開いたカレンダー", today: "今日", month: "月", week: "週", share: "共有", add: "予定を追加", live: "同期中", cut: "接続しています…", before: "前へ", after: "次へ",
     title: "タイトル", start: "開始", stop: "終了", whole: "終日", repeats: "繰り返し", never: "繰り返さない", daily: "毎日", weekly: "毎週", monthly: "毎月", yearly: "毎年", till: "最後の日（空でもよい）", note: "メモ", color: "色", save: "保存", cancel: "やめる", remove: "削除", edit: "予定の変更", more: n => `ほか${n}件`,
     you: "あなたの名前", youWhy: "今見ている人と、書き込んだ人として、ほかの人に表示されます。", go: "はじめる", by: a => `最後の変更: ${a}`, somebody: "誰か", series: "繰り返しの全部が変わります。",
     put: (a, t) => `${a}さんが「${t}」を追加しました`, changed: (a, t) => `${a}さんが「${t}」を変更しました`, removed: (a, t) => `${a}さんが「${t}」を削除しました`, renamed: (a, t) => `${a}さんがカレンダーの名前を「${t}」に変えました`, undo: "元に戻す", gone: "削除しました",
@@ -123,7 +123,7 @@ function home() {
       location.href = `/c/${(await a.json()).key}`;
     } catch { problem.hidden = false; }
   };
-  document.body.append(h("div", {class: "home"}, h("h1", {}, T.calendars), h("p", {}, T.lead), h("form", {onsubmit: make}, h("label", {}, T.name, name), problem, h("button", {class: "main"}, T.make)),
+  document.body.append(h("div", {class: "home"}, h("h1", {}, T.calendars), h("p", {}, T.lead), h("p", {}, T.joining), h("form", {onsubmit: make}, h("label", {}, T.name, name), problem, h("button", {class: "main"}, T.make)),
     recent.length > 0 && h("section", {}, h("h2", {}, T.recent), h("ul", {}, recent.map(r => h("li", {}, h("a", {href: `/c/${r.key}`}, r.name)))))));
 }
 
