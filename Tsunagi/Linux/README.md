@@ -58,7 +58,7 @@ The table agreed with these, all on one computer with x86-64:
 - `spawn` (starting another program) and `confine` (landlock) are one function in `sys.c` that makes several system calls. Their order is not part of the proof.
 - A signal is written into a pipe by a handler. The end that it writes to is not in the table.
 - **It is for Linux 7.0 and later.** Much of it should work before that, but it was not tried, and the version is not looked at. `confine` is an error on a kernel that cannot do it for all threads, which is any before 7.0.
-- What is opened with `IO` is outside of the table.
+- Only what is opened by the calls here is in the table. Files opened with Lean's own `IO` (such as `IO.FS.Handle`) are not: nothing is checked or proved about them, and `reach` does not limit them.
 - Unless something else is said, the name of a file leads nowhere but below the directory where the program runs. With `(reach := .anywhere)` it can be any. The call says which of the two it is.
 - There is no event loop for many connections here. `import Tsunagi` has one (`Tsunagi/README.md`).
 
