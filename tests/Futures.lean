@@ -14,6 +14,16 @@ tsu part both (job : count.future, other : look.future) -> ok (job : count.futur
   look.await it=other
     | ok => return ok
     | failed => count.forget it=job; return no
+tsu part talk (conn : connection, n : nat) -> ok (conn : connection) | part (conn : unsent, n : nat) | gone (why : reason) apart
+  return ok
+tsu part ask (conn : connection, n : nat) -> ok (conn : connection) | gone
+  talk.begin
+  look.begin it=other
+  look.await it=other
+    | ok | failed => talk.await
+        | ok => return ok
+        | part => close it=conn; return gone
+        | gone => return gone
 end work
 tsu use work as again
 

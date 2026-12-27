@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tlsserver.py PORT [inside]: a server over TLS, and clients of all kinds: slow, broken, silent, and somebody on the way. PORT and the next one must be free."""
+"""tlsserver.py PORT [inside] [apart]: a server over TLS, and clients of all kinds: slow, broken, silent, and somebody on the way. PORT and the next one must be free."""
 import build, concurrent.futures, hashlib, os, pty, re, select, signal, socket, ssl, subprocess, sys, tempfile, threading, time, traceback, warnings
 PORT = int(sys.argv[1]); failed = 0; lock = threading.Lock(); warnings.simplefilter("ignore")
 def check(n, ok, got=""):
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory() as d:
     root("ca"); cert("middle", "ca", "basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n"); own = "subjectAltName=DNS:good.test,IP:127.0.0.1\n"
     cert("good", "middle", own); cert("rsa", "ca", own, "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"); cert("ed", "ca", own, "-algorithm", "ED25519"); cert("weak", "ca", own, "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:1024")
     read = lambda n: open(d + "/" + n, "rb").read(); chain = read("good.pem") + read("middle.pem")
-    ok, out = build.build(d, "server", PROGRAM, "module\npublic import Tsunagi\npublic import TsunagiHttp.Https\n" + (sys.argv[2:] == ["inside"]) * "public import Tsunagi.TlsInside\n" + "public section\nopen Tsunagi\n"); check("builds", ok, out)
+    ok, out = build.build(d, "server", PROGRAM.replace("tlsServer.agree ", "tlsServer.agreeApart ") if "apart" in sys.argv[2:] else PROGRAM, "module\npublic import Tsunagi\npublic import TsunagiHttp.Https\n" + ("inside" in sys.argv[2:]) * "public import Tsunagi.TlsInside\n" + "public section\nopen Tsunagi\n"); check("builds", ok, out)
     if not ok: sys.exit(1)
     running = []
     def start(name, port, c, k, more={}, **env):

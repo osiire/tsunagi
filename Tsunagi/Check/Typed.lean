@@ -94,19 +94,23 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
   if let some i := named.index[name]? then
     if h : i < W.sigs.size then
       if named.apart.contains name then
-        if ok : W.sigs[i].plain = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
+        if ok : W.sigs[i].goes W.bases = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
         else throw s!"'{name}' cannot be done by another thread"
       else found := ⟨_, .call ⟨i, h⟩⟩ :: found
-  let ofFuture (word : String) (make : (i : Fin W.sigs.size) → W.sigs[i].plain = true → W.sigs[i].outs.isEmpty = false → Sigma (Op W home)) : List (Sigma (Op W home)) :=
+  let ofFuture (word : String) (make : (i : Fin W.sigs.size) → W.sigs[i].goes W.bases = true → W.sigs[i].outs.isEmpty = false → Sigma (Op W home)) : List (Sigma (Op W home)) :=
     let part := (name.dropEnd word.length).toString
     if name.endsWith word && named.apart.contains part then match named.index[part]? with
       | some i => if h : i < W.sigs.size then
-          if ok : W.sigs[(⟨i, h⟩ : Fin _)].plain = true ∧ W.sigs[(⟨i, h⟩ : Fin _)].outs.isEmpty = false then [make ⟨i, h⟩ ok.1 ok.2] else []
+          if ok : W.sigs[(⟨i, h⟩ : Fin _)].goes W.bases = true ∧ W.sigs[(⟨i, h⟩ : Fin _)].outs.isEmpty = false then [make ⟨i, h⟩ ok.1 ok.2] else []
         else []
       | none => []
     else []
   found := ofFuture ".begin" (fun i p e => ⟨_, .begin i p e⟩) ++ ofFuture ".await" (fun i p e => ⟨_, .await i p e⟩)
-    ++ ofFuture ".forget" (fun i _ _ => ⟨_, .forget i⟩) ++ found
+    ++ (match named.index[(name.dropEnd ".forget".length).toString]? with
+      | some i => if h : i < W.sigs.size then
+          if plain : W.sigs[(⟨i, h⟩ : Fin _)].outs.all (·.2.noRes) = true then ofFuture ".forget" (fun _ _ _ => ⟨_, .forget ⟨i, h⟩ plain⟩) else []
+        else []
+      | none => []) ++ found
   for h : i in List.range W.states.length do
     have h : i < W.states.length := by simpa using h
     if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
@@ -215,8 +219,12 @@ partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody
       | none => below (op :: seen) (((bodies[op]?).getD []).map (·.op) ++ rest)
   let label := s!"part {b.name}: "
   let mut out := []
-  if (b.needs ++ b.outs.flatMap (·.2)).any (·.2.isOpen) then
-    out := [s!"{label}only values can go to another thread and come back, and nothing that is open"]
+  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do unless t.goes (p.names.states.map (·.base)) do
+    let why := match t with
+      | .later _ => "Only the task that has a future can wait for it"
+      | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
+      | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, and states made of them"
+    out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
   if b.outs.isEmpty then out := s!"{label}another thread can only do a part that comes back, so it needs an exit" :: out
   for n in b.nodes do if let (some e, _) := below [] [n.op] then
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out

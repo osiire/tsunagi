@@ -669,6 +669,8 @@ theorem watchable {epoll fd events : UInt32} {id : UInt64} {o o' : Open} {known 
     may k (.epollCtl epoll (if known then .change else .add) fd events id) = true := by
   cases known <;> simp [may.eq_def, Kernel.is, eo, ep, ho, sock, w]
 
+theorem watches (known : Bool) : ((if known then Watch.change else .add) != .remove) = true := by cases known <;> rfl
+
 theorem tr_watched {t : Thing} {o : Open} (h : t.holds o = true) : t.holds { o with watched := true } = true := by
   cases t <;> exact h
 
@@ -850,7 +852,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     simp only [perform.eq_def]; split
     · exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
     next free =>
-    simp only [Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho]
+    simp only [Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
     refine ⟨watchable eo ep ho w.1 (by simp [Res.true, Thing.holds] at tr; simp [tr, Phase.watchable, Phase.isSocket]), fun _ _ x => ?_,
       fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
     cases x
@@ -1145,7 +1147,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case wait direction kind can =>
     obtain ⟨h, t, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho w
-    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho]
+    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
     refine ⟨watchable eo ep ho w.1 (Thing.watchable_of can tr), fun _ _ x => ?_, fun _ => ?_⟩
     · cases x
       exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
@@ -1387,7 +1389,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case waitReadOrTold =>
     obtain ⟨h, key, t, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho w
-    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho]
+    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
     refine ⟨watchable eo ep ho w.1 (by simp [Res.true, Thing.holds] at tr; simp [tr, Phase.watchable, Phase.isSocket]), fun _ _ x => ?_,
       fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
     cases x

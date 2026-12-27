@@ -13,6 +13,24 @@ structure Sig where
 
 def Sig.plain (s : Sig) : Bool := s.needs.noRes && s.outs.all (·.2.noRes)
 
+/-! What can go to another thread and come back: all values, and what is open if its type says all that one has to know of it. A `handle`
+can be anything, and what is left belongs to the first thread or is not in use yet. -/
+
+def Thing.goes : Thing → Bool
+  | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .file | .data | .input | .output
+  | .unsentOutput | .child | .udp | .notices => true
+  | _ => false
+/-- What it is in the kernel. `bases` are what the states of libraries are made of. -/
+def Res.core (bases : List Res) : Res → Option Thing
+  | .base t => some t
+  | .own i _ => match bases[i]? with | some (.base t) => some t | _ => none
+def Ty.goes (bases : List Res) : Ty → Bool
+  | .val _ => true
+  | .res r => match r.core bases with | some t => t.goes | none => false
+  | .later _ => false
+def Ctx.goes (bases : List Res) (Γ : Ctx) : Bool := Γ.all fun (_, t) => t.goes bases
+def Sig.goes (bases : List Res) (s : Sig) : Bool := s.needs.goes bases && s.outs.all (·.2.goes bases)
+
 inductive Direction | readable | writable deriving DecidableEq, Repr
 
 namespace Short
@@ -516,18 +534,21 @@ structure World (T : Types) where
   /-- The types of the parts. The main graph comes first. -/
   sigs : Array Sig
 
+abbrev World.bases (W : World T) : List Res := W.states.map (·.base)
+
 /-- What a node of the library `home` can do. -/
 inductive Op (W : World T) (home : String) : Sig → Type
   | act {s} (act : Act s) : Op W home s
   | fn (f : Fn T) (slots : Slots W.cells f.cells) : Op W home f.sig
   | call (part : Fin W.sigs.size) : Op W home W.sigs[part]
-  /-- The same on another thread, while the other tasks go on. Only values go there and come back. A part without exits would
-  never come back. -/
-  | apart (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
+  /-- The same on another thread, while the other tasks go on. What is open goes there and comes back, so until then the task does not
+  have it. A part without exits would never come back. -/
+  | apart (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
   /-- The same, but the task goes on at once. It gets the outcome with `await`, or says with `forget` that it does not want it. -/
-  | begin (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].beginning part)
-  | await (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].awaiting part)
-  | forget (part : Fin W.sigs.size) : Op W home (forgetting part)
+  | begin (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].beginning part)
+  | await (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].awaiting part)
+  /-- Only if nothing open can come back, or it would be lost. -/
+  | forget (part : Fin W.sigs.size) (plain : W.sigs[part].outs.all (·.2.noRes) = true) : Op W home (forgetting part)
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)

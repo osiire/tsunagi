@@ -13,6 +13,11 @@ structure Stream where
 abbrev Streams := UInt32 → Stream
 def Streams.at (s : Streams) (fd : UInt32) (new : Stream) : Streams := fun x => if x = fd then new else s x
 
+/-- What comes from another thread. Here we count from then on: only what is pending was asked for. -/
+def Streams.come (s : Streams) : List (UInt32 × Open) → Streams
+  | [] => s
+  | (fd, o) :: l => (s.at fd { asked := o.pending }).come l
+
 /-- After an answer. A new descriptor begins with nothing. -/
 def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
   | _, .send _ fd bytes sent fresh, n => s.at fd {
@@ -22,6 +27,8 @@ def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
   | _, .openDir .., fd | _, .openData .., fd | _, .createIn .., fd | _, .openInput, fd | _, .signals, fd | _, .spawn .., fd
   | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) => s.at fd {}
   | _, .pipe, (read, write) => (s.at read {}).at write {}
+  | _, @Call.nextJob _ _ _ _, job => s.come (Carried.opens job)
+  | _, @Call.reports .., l => s.come (l.flatMap Carried.opens)
   | _, _, _ => s
 /-- After an error. If it only says "later", we have begun to send, and Linux has taken nothing. -/
 def Streams.failed (s : Streams) : {α : Type} → Call α → UInt32 → Streams
@@ -68,6 +75,19 @@ theorem Kept.give (h : Kept k s) {fd : UInt32} {o : Open} (none_ : o.pending = .
     Kept k' (s.at fd {}) := by
   unfold Kernel.give at e; split at e <;> cases e
   exact h.set fd _ _ fun o' q => by cases q; simp [none_]
+
+theorem Kept.come {l : List (UInt32 × Open)} (h : Kept k s) (e : k.giveAll l = some k') : Kept k' (s.come l) := by
+  induction l generalizing k s with
+  | nil => cases e; exact h
+  | cons x l ih =>
+    obtain ⟨k₁, e₁, e₂⟩ := Option.bind_eq_some_iff.1 e
+    refine ih ?_ e₂
+    unfold Kernel.give at e₁; split at e₁ <;> cases e₁
+    exact h.set _ _ _ fun o' q => by cases q; simp
+theorem Kept.without (h : Kept k s) (l : List (UInt32 × Open)) : Kept (k.without l) s := fun fd o e => by
+  unfold Kernel.without at e; split at e
+  · cases e
+  · exact h fd o e
 
 theorem pieces (b : ByteArray) {i n : Nat} (h : i + n ≤ b.size) :
     b.extract i (i + n) ++ b.extract (i + n) b.size = b.extract i b.size := by
@@ -118,6 +138,8 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     split at e <;> cases e
     next few => exact h.sends allowed _ few
   case close => subst e; exact h.close _
+  case hand | report => subst e; exact h.without _
+  case nextJob | reports => exact h.come e
   case recv | read | write | readAt | writeAt | output | random | sendTo | receiveFrom => split at e <;> cases e; exact h
   all_goals first
     | (subst e; exact h)

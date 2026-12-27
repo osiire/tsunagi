@@ -63,9 +63,12 @@ def Ctx.meet (show_ : Ty → String) (Γ Δ : Ctx) : Except String Ctx := do
     | .val _, t' => return if some t == t' then some (x, t) else none
 
 def isOpen (x : String × Ty) : Bool := x.2.isOpen
+/-- Whether something open can come back from this part. Then somebody has to take it. -/
+def comesOpen (sigs : Sigs) (part : String) : Bool := ((sigs.lookup part).map (·.outs.any (·.2.any isOpen))).getD false
 /-- What one can do with an outcome that nobody has waited for. -/
-def hint (show_ : Ty → String) : Ty → String
-  | t@(.later _) => let part := ((show_ t).dropEnd ".future".length).toString; s!". Take `{part}.await`, or `{part}.forget` if you do not need it"
+def hint (sigs : Sigs) (show_ : Ty → String) : Ty → String
+  | t@(.later _) => let part := ((show_ t).dropEnd ".future".length).toString
+    s!". Take `{part}.await`{if comesOpen sigs part then "" else s!", or `{part}.forget` if you do not need it"}"
   | _ => ""
 
 structure Inferred where
@@ -83,6 +86,9 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
     Except String (List (String × Ctx)) := do
   let mine := (sigs.filter (·.1 == n.op)).map (·.2)
   if mine.isEmpty then throw s!"there is no operation '{n.op}'"
+  let part := (n.op.dropEnd ".forget".length).toString
+  if n.op.endsWith ".forget" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
+    throw s!"'{part}' can give something open, so nobody may forget it. Take '{part}.await'"
   let mut first := none
   let mut fits := []
   for s in mine do
@@ -93,7 +99,7 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   match fits.reverse with
   | [(s, rest, outs)] =>
     if s.outs.isEmpty || wholeTask sigs n.op then if rest.any isOpen then
-      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}{((rest.filter isOpen).head?.map (hint show_ ·.2)).getD ""}"
+      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}{((rest.filter isOpen).head?.map (hint sigs show_ ·.2)).getD ""}"
     return outs
   | (s, _) :: (t, _) :: _ =>
     let names (s : Sig) := ", ".intercalate (s.needs.map (·.1))
@@ -127,7 +133,7 @@ def RawBody.infer (b : RawBody) (sigs : Sigs) (show_ : Ty → String) : Inferred
           unless good do
             problems := s!"{label}{from_} goes to {target}, which promises {x}: {show_ t}, but there {match Γ.lookup x with | some t => s!"'{x}' is {show_ t}" | none => s!"is no '{x}'"}" :: problems
         for (x, t) in Γ do if isOpen (x, t) && (Δ.lookup x).isNone then
-          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open{hint show_ t}" :: problems
+          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open{hint sigs show_ t}" :: problems
       continue
     let some n := nodes[target]?
       | problems := s!"{label}{from_} goes to '{target}', which does not exist" :: problems; continue

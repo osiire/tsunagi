@@ -7,6 +7,12 @@ also reads in /proc what is really open, nonblocking and watched. The connection
     Real SEED CALLS BREAK DESCRIPTORS   BREAK changes the table, to see that this test would notice. -/
 open Tsunagi.Linux
 
+/-- What the threads get and give back: a number, and what is open. -/
+structure Load where
+  n : Nat
+  opens : List (UInt32 × Open) := []
+instance : Carried Load := ⟨Load.opens⟩
+
 structure World where
   k : Kernel := .empty
   mine : Array UInt32 := #[]
@@ -17,7 +23,9 @@ structure World where
   other program has it, and the next with this number looks watched. `Children.lean` closes them at once and never watches them. -/
   lent : List UInt32 := []
   /-- Two threads: how many jobs they got, the sum of what they should answer, and what they have answered. -/
-  crew : Option (Crew Nat Nat × UInt32) := none
+  crew : Option (Crew Load Load × UInt32) := none
+  /-- What they have just now. -/
+  away : List UInt32 := []
   jobs : Nat := 0
   want : Nat := 0
   got : Nat × Nat := (0, 0)
@@ -27,7 +35,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .setNonblocking _ => "setNonblocking" | _, .accept _ => "accept" | _, .connect .. => "connect" | _, .peer _ => "peer"
   | _, .problem _ => "problem" | _, .endSending _ => "endSending"
   | _, .recv .socket .. => "recv" | _, .recv .pipe .. => "readPipe" | _, .recv .terminal .. => "readKeys" | _, .send .terminal .. => "never" | _, .send .socket .. => "send" | _, .send .pipe .. => "writePipe" | _, .close _ => "close" | _, .epollCreate => "epollCreate"
-  | _, .epollCtl .. => "epollCtl" | _, .epollWait .. => "epollWait" | _, .openFile _ .below => "openFile" | _, .openFile _ .anywhere => "openFileAnywhere" | _, .create _ => "create"
+  | _, .epollCtl _ .remove .. => "epollForget" | _, .epollCtl .. => "epollCtl" | _, .epollWait .. => "epollWait" | _, .openFile _ .below => "openFile" | _, .openFile _ .anywhere => "openFileAnywhere" | _, .create _ => "create"
   | _, .read .. => "read" | _, .write .. => "write" | _, .rename .. => "rename" | _, .stat _ => "stat" | _, .now => "now" | _, .sync _ => "sync" | _, .clock => "clock" | _, .print _ => "print"
   | _, .output .. => "output" | _, .random _ => "random" | _, .arguments => "arguments" | _, .environment _ => "environment" | _, .runnable _ => "runnable"
   | _, .openInput => "openInput" | _, .openDir _ .below => "openDir" | _, .openDir _ .anywhere => "openDirAnywhere" | _, .createIn .. => "createIn" | _, .setMode .. => "setMode" | _, .list _ => "list" | _, .makeDir .. => "makeDir" | _, .remove .. => "remove"
@@ -38,7 +46,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .receiveFrom .. => "receiveFrom" | _, .localSocket => "localSocket" | _, .bindLocal .. => "bindLocal" | _, .connectLocal .. => "connectLocal"
   | _, .openTerminal => "openTerminal" | _, .windowSize _ => "windowSize" | _, .rawOn _ => "rawOn" | _, .rawOff _ => "rawOff"
   | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
-  | _, .crew .. => "crew" | _, .thread _ => "thread" | _, .hand .. => "hand" | _, .nextJob _ => "nextJob" | _, .report .. => "report" | _, .reports .. => "reports"
+  | _, .crew .. => "crew" | _, .thread _ => "thread" | _, @Call.hand .. => "hand" | _, @Call.nextJob .. => "nextJob" | _, @Call.report .. => "report" | _, @Call.reports .. => "reports"
   | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
   | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
 
@@ -49,9 +57,11 @@ def given : {α : Type} → Call α → α → List UInt32
   | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd => [fd]
   | _, .pipe, (r, w) => [r, w]
   | _, .crew .., (_, bell) => [bell]
+  | _, @Call.reports _ _ _ _ _, l => (l.flatMap Carried.opens).map (·.1)
   | _, _, _ => []
 
 def closes : {α : Type} → Call α → Option UInt32 | _, .close fd => some fd | _, _ => none
+def gives : {α : Type} → Call α → List UInt32 | _, @Call.hand _ _ _ _ what => (Carried.opens what).map (·.1) | _, _ => []
 
 /-- The same, but as a list: a kernel is a function, and would get slower with each change. -/
 def World.tidy (w : World) : World :=
@@ -81,6 +91,7 @@ def expected (broken : Nat) {α : Type} (c : Call α) : List UInt32 := match bro
   | 3, .recv .. => (errors c).filter (· != 104)
   | _, _ => errors c
 def afterwards (k : Kernel) : {α : Type} → Nat → Call α → α → Option Kernel
+  | _, 23, .epollCtl _ .remove .., _ => some k
   | _, 4, .setNonblocking _, _ | _, 5, .epollCtl .., _ | _, 13, .pipe, _ | _, 10, .outcome _, _ | _, 21, .crew .., _ => some k
   | _, _, c, a => after k c a
 def afterError (broken : Nat) (k : Kernel) {α : Type} (c : Call α) (e : UInt32) : Kernel := match broken, c with
@@ -89,6 +100,8 @@ def afterError (broken : Nat) (k : Kernel) {α : Type} (c : Call α) (e : UInt32
 def allowed (broken : Nat) (k : Kernel) {α : Type} (c : Call α) : Bool := match broken, c with
   | 7, .epollCtl epoll _ fd _ _ => (k epoll).isSome && k.is fd (·.phase.isSocket)
   | 8, .recv .socket fd most => k.is fd (·.phase.isSocket) && k.is fd (·.nonblocking) && most != 0
+  -- Something goes while epoll here still knows it.
+  | 22, @Call.hand _ _ _ _ what => (Carried.opens what).all fun (fd, _) => k.is fd (·.phase.portable)
   | _, _ => may k c
 
 def ask (broken : Nat) {α : Type} (c : Call α) (note : String := "") : Test Unit := do
@@ -108,6 +121,8 @@ def ask (broken : Nat) {α : Type} (c : Call α) (note : String := "") : Test Un
   | .error e =>
     unless (expected broken c).contains e do fail s!"the table does not have error {e} of {c.name}"
     modify fun w => { w with k := afterError broken w.k c e }
+  let gone := gives c
+  unless gone.isEmpty do modify fun w => { w with mine := w.mine.filter (!gone.contains ·), away := gone ++ w.away }
   if let some fd := closes c then modify fun w => { w with mine := w.mine.filter (· != fd), lent := w.lent.filter (· != fd) }
   modify World.tidy
 
@@ -121,7 +136,7 @@ def compare (others : List String) : Test Unit := do
   for d in dirs do
     -- The directory itself is open while it is read.
     if ← System.FilePath.pathExists s!"/proc/self/fdinfo/{d.fileName}" then there := d.fileName :: there
-  for fd in there do unless others.contains fd || w.mine.any (toString · == fd) do fail s!"{fd} is open, but not in the table"
+  for fd in there do unless others.contains fd || w.mine.any (toString · == fd) || w.away.any (toString · == fd) do fail s!"{fd} is open, but not in the table"
   for fd in w.mine do unless there.contains (toString fd) do fail s!"{fd} is not open"
   let watched ← IO.FS.readFile s!"/proc/self/fdinfo/{w.epoll}"
   let watched := (watched.splitOn "\n").filterMap fun l => if l.startsWith "tfd:" then (l.drop 4).toString.trimAscii.toString.splitOn " " |>.head? else none
@@ -242,39 +257,52 @@ def more (broken : Nat) (port : UInt16) : Test Unit := do
   | _ => ask broken (.watchDir (← inState (·.phase == .notices)) (← inState (·.phase == .dir)))
 
 /-- Threads that do nothing but answer. Whatever they do, what is open must be just as the table says. -/
-partial def twice (crew : Crew Nat Nat) : BaseIO Unit := do
-  if let .ok n ← (Call.nextJob crew).run then discard (Call.report crew (2 * n)).run
+partial def twice (crew : Crew Load Load) : BaseIO Unit := do
+  if let .ok l ← (Call.nextJob crew).run then discard (Call.report crew { l with n := 2 * l.n }).run
   twice crew
 def beginThreads (broken : Nat) : Test Unit := do
-  let c : Call (Crew Nat Nat × UInt32) := .crew Nat Nat
+  let c : Call (Crew Load Load × UInt32) := .crew Load Load
   let .ok (crew, bell) ← c.run | fail "there are no threads"
   let some k := afterwards (← get).k broken c (crew, bell) | fail "the table says that crew never answers this"
   modify fun w => { w with k, mine := w.mine.push bell, crew := some (crew, bell), seen := ("crew ok", 1) :: w.seen }
   for _ in [0:2] do ask broken (.thread ⟨twice crew⟩)
+/-- Takes the answers, and has again what comes with them. -/
+def fetch (broken : Nat) (crew : Crew Load Load) (bell : UInt32) : Test Unit := do
+  let c : Call (List Load) := .reports crew bell
+  unless allowed broken (← get).k c do return
+  let .ok l ← c.run | fail "reports has an error"
+  let some k := after (← get).k c l | fail "something that comes back has the number of something that is open"
+  let back := given c l
+  modify fun w => { w with
+    k, mine := w.mine ++ back.toArray, away := w.away.filter (!back.contains ·), got := (w.got.1 + l.length, w.got.2 + (l.map (·.n)).sum)
+    seen := [("reports ok", 1), ("cameBack ok", back.length)].foldl (init := w.seen) fun seen (key, n) =>
+      (key, ((seen.lookup key).getD 0) + n) :: seen.filter (·.1 != key) }
+  modify World.tidy
 def threads (broken : Nat) : Test Unit := do
-  let some (crew, bell) := (← get).crew | return
+  let w ← get
+  let some (crew, bell) := w.crew | return
   if (← IO.rand 0 1) == 0 then
+    -- What can go is rare among all that is open.
+    let can := w.mine.filter fun fd => w.k.is fd fun o => o.phase.portable && (broken == 22 || !o.watched)
+    let some_ := [← pick can, ← pick can].eraseDups.filterMap fun fd => (w.k fd).map (fd, { · with watched := false, six := false })
     let n ← IO.rand 1 1000
-    ask broken (.hand crew n); modify fun w => { w with jobs := w.jobs + 1, want := w.want + 2 * n }
-  else
-    unless allowed broken (← get).k (.reports crew bell) do return
-    let .ok l ← (Call.reports crew bell).run | fail "reports has an error"
-    modify fun w => { w with got := (w.got.1 + l.length, w.got.2 + l.sum), seen := match w.seen.lookup "reports ok" with
-      | some n => ("reports ok", n + 1) :: w.seen.filter (·.1 != "reports ok") | none => ("reports ok", 1) :: w.seen }
-/-- Every job has just one answer, and the bell has rung for each. -/
-def endThreads : Test Unit := do
+    let c : Call UInt32 := .hand crew { n, opens := some_ }
+    unless allowed broken w.k c do return
+    ask broken c s!"{some_.map (·.1)}"
+    modify fun w => { w with jobs := w.jobs + 1, want := w.want + 2 * n }
+  else fetch broken crew bell
+/-- Every job has just one answer, and the bell has rung for each. All that went is here again. -/
+def endThreads (broken : Nat) : Test Unit := do
   let some (crew, bell) := (← get).crew | return
   for _ in [0:100] do
     if (← get).got.1 < (← get).jobs then
-      let .ok ids ← (Call.epollCtl (← get).epoll (if (← get).k.is bell (·.watched) then .change else .add) bell 1 77).run | fail "epoll does not take the bell"
+      let .ok _ ← (Call.epollCtl (← get).epoll (if (← get).k.is bell (·.watched) then .change else .add) bell 1 77).run | fail "epoll does not take the bell"
       modify fun w => { w with k := w.k.change bell ({ · with watched := true }) }
-      let _ := ids
       let .ok ids ← (Call.epollWait (← get).epoll 1000).run | fail "epoll does not wait"
-      if ids.contains 77 then
-        let .ok l ← (Call.reports crew bell).run | fail "reports has an error"
-        modify fun w => { w with got := (w.got.1 + l.length, w.got.2 + l.sum) }
+      if ids.contains 77 then fetch broken crew bell
   let w ← get
   unless w.got == (w.jobs, w.want) do fail s!"threads: {w.jobs} jobs and {w.want}, but the answers are {w.got}"
+  unless w.away.isEmpty do fail s!"{w.away} did not come back"
 
 /-- What cannot be taken back. After it nobody can look in /proc. -/
 def last (broken : Nat) : Test Unit := do
@@ -330,7 +358,7 @@ def one (broken : Nat) (base : Nat) (big : ByteArray) : Test Unit := do
     -- The rest may begin at any place.
     else let before ← pick #[ByteArray.empty, "12345".toUTF8]; ask broken (.send .socket connected (before ++ pending) before.size false) s!"{connected}, the rest"
   | 23 | 24 | 25 => if fd != w.epoll then ask broken (.close fd) s!"{fd}"
-  | 26 | 27 => if !w.lent.contains fd then ask broken (.epollCtl w.epoll (← pick #[.add, .change]) fd (← pick #[0, 1, 5, 0x40000004]) (.ofNat (← IO.rand 0 9))) s!"{fd}"
+  | 26 | 27 => if !w.lent.contains fd then ask broken (.epollCtl w.epoll (← pick #[.add, .change, .add, .change, .remove]) fd (← pick #[0, 1, 5, 0x40000004]) (.ofNat (← IO.rand 0 9))) s!"{fd}"
   | 28 => ask broken (.epollWait w.epoll (.ofNat (← IO.rand 0 1)))
   | 29 => if (← IO.rand 0 1) == 0 then ask broken (.openFile name) else ask broken (.create name)
   | 30 => let f ← inState (·.phase == .file); ask broken (.read f (← pick #[1, 5000])) s!"{f}"; ask broken (.stat f)
@@ -357,8 +385,8 @@ def main (args : List String) : IO UInt32 := do
       one (arg 2) (18190 + 4 * (arg 0 % 4)) big
       -- With no descriptor left, nobody can read in /proc.
       if i % 20 == 0 then
-        if (← get).mine.size + others.length + 6 < arg 3 then compare others; checks := checks + 1
-    endThreads
+        if (← get).mine.size + (← get).away.length + others.length + 6 < arg 3 then compare others; checks := checks + 1
+    endThreads (arg 2)
     if arg 2 == 0 || arg 2 == 9 then last (arg 2)
     modify fun w => { w with seen := ("looks in/proc", checks) :: w.seen }
   try
