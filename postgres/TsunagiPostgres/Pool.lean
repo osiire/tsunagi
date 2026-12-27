@@ -129,6 +129,34 @@ tsu part poolQueryIn (conn : pooled, sql : text, values : Values, seconds : nat)
   pooled.make it=conn
   return rows
 
+/-- sets a mark, see `postgres.mark` -/
+tsu part poolMark (conn : pooled, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.mark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
+/-- takes the mark away, see `postgres.unmark` -/
+tsu part poolUnmark (conn : pooled, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.unmark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
+/-- takes back all since the mark, see `postgres.undoToMark` -/
+tsu part poolUndoToMark (conn : pooledSpoilt, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooledSpoilt.open it=conn
+  spoilt.make it=conn
+  postgres.undoToMark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
+
 /-- keeps all of the transaction, see `postgres.commit`. `unknown`: nobody knows whether it is kept -/
 tsu part poolCommit (conn : pooled, seconds : nat) -> ok | refused (problem : Problem) | unknown (why : text)
   pooled.open it=conn

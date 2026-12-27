@@ -64,8 +64,8 @@ tsu main
 | It is | when | and then there is |
 |---|---|---|
 | `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `limitAnswers`, `close` |
-| `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback` |
-| `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo` |
+| `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback`, `mark`, `unmark` |
+| `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo`, and `undoToMark` if there was a `mark` |
 
 - `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. `problem.text` is a line for people.
 - `lost`: the connection is closed. After a `query` that changes something **nobody knows whether it was done**. A transaction that was not yet at `commit` is not kept.
@@ -74,6 +74,44 @@ tsu main
 - What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
 - An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
 - Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger.lean` shows how to.
+
+## In plain Lean: plans
+
+What to ask next often depends on the last answer. That can be written in plain Lean, with `do`. A `postgres.Db α` only says what to ask, and what to make of the answers. It is a value, and nothing happens in it:
+
+    def cents (name : String) : postgres.Db Nat := do
+      match ← postgres.Db.one? "select cents from purse where name = $1" [.text name] (·.get 0) with
+      | some n => return n
+      | none => .failed s!"there is no {name}"
+
+    def move (a b : String) (n : Nat) : postgres.Db Nat := do
+      if (← cents a) < n then .failed s!"{a} has not so much"
+      for (name, change) in [(a, -(n : Int)), (b, (n : Int))] do
+        let _ ← postgres.Db.change "update purse set cents = cents + $2::bigint where name = $1" [.text name, .int change]
+      cents a
+
+    tsu plans moves of nat
+    tsu function moving (a : text, b : text, n : nat) -> ok (plan : moves.Plan) := ok (move a b n)
+
+`tsu plans moves of nat` makes a small library for all plans that end with a `nat`. It can be any type of Lean. Then a part says
+
+    moving
+    moves.poolRun seconds=5
+      | done => ...
+      | failed => ...
+      | refused => ...
+      | none | lost | unknown => ...
+
+or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMoves with postgres as postgresTls`.
+
+- **A plan is one transaction.** It is all kept at `done`, and nothing of it after `failed` (the plan said so), `refused` (the server did) and `lost`. `unknown` is as above.
+- `Db.query` gives the rows, `Db.all` and `Db.one?` read them, and `Db.change` says how many were changed.
+- After `Db.tryQuery` the plan goes on also if it is refused, and gets the `problem`: for example to take another name if one is there already. It sets a mark (`SAVEPOINT`), so it asks the server two things more.
+- Between two questions other tasks run, but the transaction stays open. In a plan there is only the database: for files or other servers use parts.
+- If a plan is `refused` with `40P01` or `40001`, it was in the way of another one. As nothing was kept, it can be run again; nothing here does so by itself.
+- `plan.pretend answer state` runs it with a function in place of the server: for tests without one, and for proofs that hold whatever the server says.
+
+`mark`, `unmark` and `undoToMark` do the same as `tryQuery` for parts, and `poolMark`, `poolUnmark` and `poolUndoToMark` for the pool.
 
 ## Many at once: the pool
 

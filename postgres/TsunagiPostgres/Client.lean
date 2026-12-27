@@ -189,6 +189,39 @@ tsu part undo (conn : spoilt, seconds : nat) -> ok (conn : ready) | lost (why : 
     | lost => return lost
   return ok
 
+/-! A mark in a transaction: if something is refused after it, what was before it can still be kept. There is one at a time. -/
+
+tsu part marking (conn : begun, sql : text, seconds : nat) -> ok (conn : begun) | lost (why : text)
+  word
+  begun.open it=conn
+  exchange
+    | lost => return lost
+    | idle => close it=conn; outOfStep; return lost
+    | refused | spoilt => close it=conn; whyOf; return lost
+    | inside => begun.make it=conn; return ok
+/-- sets the mark -/
+tsu part mark (conn : begun, seconds : nat) -> ok (conn : begun) | lost (why : text)
+  marking sql="SAVEPOINT tsunagi_mark"
+    | lost => return lost
+  return ok
+/-- takes the mark away, and keeps what came after it as a part of the transaction. Without a mark the connection is `lost` -/
+tsu part unmark (conn : begun, seconds : nat) -> ok (conn : begun) | lost (why : text)
+  marking sql="RELEASE SAVEPOINT tsunagi_mark"
+    | lost => return lost
+  return ok
+/-- after something was refused: takes back all since the mark, and the mark too, and the transaction goes on. Without a mark the connection is `lost` -/
+tsu part undoToMark (conn : spoilt, seconds : nat) -> ok (conn : begun) | lost (why : text)
+  word sql="ROLLBACK TO SAVEPOINT tsunagi_mark"
+  spoilt.open it=conn
+  exchange
+    | lost => return lost
+    | idle => close it=conn; outOfStep; return lost
+    | refused | spoilt => close it=conn; whyOf; return lost
+    | inside => begun.make it=conn
+  unmark
+    | lost => return lost
+  return ok
+
 tsu function limited (session : Session, most : nat) -> ok (session : Session) := ok { session with most }
 /-- from now on, an answer on this connection may have `most` bytes, counted as the server sends it; at first it is 16777216 (16 MB). With a longer one the connection is `lost`. All of an answer is kept in memory -/
 tsu part limitAnswers (conn : ready, most : nat) -> ok (conn : ready)

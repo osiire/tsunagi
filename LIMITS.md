@@ -32,6 +32,7 @@
 - Over TLS there is no certificate for the client, and the password is not tied to the connection (`scram-sha-256-plus`), so all rests on the certificate of the server. Whether that was called back is not asked by itself.
 - No `COPY`, no `LISTEN`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
 - A connection of the pool that breaks just when it is used again makes a `poolQuery` `lost`, though the server may never have got it. Connections that nobody uses stay open. There is one pool for each program, and one more over TLS.
+- A plan (`postgres.Db`) that was in the way of another one is not run again by itself. That it asks the server as it says was tried, not proved.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
 - Passwords are for `scram-sha-256` and in ASCII. Numbers with a point are texts.
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
