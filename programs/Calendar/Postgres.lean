@@ -1,12 +1,34 @@
 module
 public import Calendar.App
 public import TsunagiPostgres
+public import Tsunagi.Config
 /-! The same as `Main.lean`, but the calendars are in PostgreSQL, in the tables `calendar` and `calendar_event`, which other programs can read too. Each change is a transaction, and those of different calendars go on at the same time, over the connections of the pool. What browsers look at is in memory as well, so to tell them asks the database nothing.
 
-`DATABASE`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` say which database: see `../../postgres/TsunagiPostgres/Settings.lean`. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
+The settings are in `.calendar.conf` in the directory where it runs, or in the environment, such as `CALENDAR_DATABASE_PASSWORD`: see `Config` below. `calendarpostgres sample > .calendar.conf` writes a file to begin with. An address behind the name of the program counts before both. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
 
 @[expose] public section
 open Tsunagi
+
+/-! ## Settings -/
+
+/-- As for all programs with PostgreSQL, but a whole calendar can be a large answer. -/
+structure Database extends postgresSettings.Config where
+  answer := .mega 60
+structure Config where
+  /-- Where the calendars are: 127.0.0.1:18090 is for this computer only, 0.0.0.0:18090 or [::]:18090 for others too. -/
+  address : Address := ⟨.four 0x7f000001, 18090⟩
+  database : Database
+def wrong (c : Config) : List String := c.database.wrong
+tsu config settings of Config file ".calendar.conf" environment "CALENDAR" check wrong
+
+tsu function asked (arguments : texts) -> start | sample | bad := match arguments with
+  | [] => start
+  | ["sample"] => sample
+  | [s] => if (Address.read s).isSome then start else bad
+  | _ => bad
+tsu function usage -> ok (text : text) := ok "usage: calendarpostgres [ADDRESS:PORT | sample]\n"
+tsu function choose (arguments : texts, config : Config) -> ok (address : address, config : postgresSettings.Config) :=
+  ok ((arguments.head?.bind Address.read).getD config.address) config.database.toConfig
 
 namespace deskTable
 
@@ -252,8 +274,8 @@ tsu part follow -> never
     sleepUntil
 
 /-- finds the database, and makes the tables if there are none -/
-tsu part open_ (outside : outside) -> ok | failed (why : text)
-  postgresSettings.setUp most=10 answer=60000000
+tsu part open_ (outside : outside, config : postgresSettings.Config) -> ok | failed (why : text)
+  postgresSettings.take
     | failed => return failed
   planFor
   tables.poolRun seconds=10
@@ -271,8 +293,16 @@ tsu logged main (outside : outside)
   nameProcess name="calendar"
   arguments
     | err => reasonText text=why; giveUp
-  where_
-    | bad => usage_; print; exit status=2
+  asked
+    | bad => usage; print; exit status=2
+    | sample =>
+      settings.sample
+      write text=text
+        | ok => exit status=0
+        | err => exit status=1
+  settings.load
+    | bad => giveUp
+  choose
   split
     | new =>
       untilStopped

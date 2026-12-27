@@ -46,6 +46,7 @@ run calendarkeep python3 -B tests/calendars.py 18265 keep
 run calendartls python3 -B tests/calendars.py 18267 talk tls
 run site python3 -B "$d/site.py" "$MADE/site" 0
 run log python3 -B tests/log.py
+run config python3 -B tests/config.py
 run pack python3 -B tests/pack.py
 run packapart python3 -B tests/pack.py apart
 run sent python3 -B tests/sent.py 18279

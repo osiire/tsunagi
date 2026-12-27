@@ -6,11 +6,24 @@ HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Sh
 TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
 GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
 LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
+CONFIG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log public import Tsunagi.Config\n")
+U = '\ntsu config settings of A file ".a.conf" environment "A"'
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 D = "namespace lib\ntsu state call of nothing with n : nat\ntsu part take (n : nat) -> ok (it : call)\n  call.make\n  return ok\ntsu part answer (it : call) -> done\n  call.open\n  return done\nend lib\n"
 C = "tsu function empty -> ok (data : bytes) := ok .empty\ntsu function good -> ok (status : grpc.Status) := ok {}\ntsu part f (call : grpc.call) -> done\n"
 BAD = [
+ ("a setting that nothing can read", "structure B where\n  f : Nat → Nat\nstructure A where\n  b : B" + U, 9, "'b.f' is Nat → Nat, and nothing says how to read it"),
+ ("a setting with a few values and no word for them", "inductive M | a | b\nstructure A where\n  m : M" + U, 8, "`config.oneOf`"),
+ ("settings that are no `structure`", "abbrev A := Nat" + U, 6, "'A' is no `structure`"),
+ ("two settings with one name in the environment", "structure B where\n  c : Nat\nstructure A where\n  b : B\n  b_c : Nat" + U, 10, "'b.c' and 'b_c' would both be A_B_C"),
+ ("a file with settings somewhere else", 'structure A where\n  n : Nat\ntsu config settings of A file "/etc/a.conf" environment "A"', 7, "`settings.loadFrom`"),
+ ("a small name in the environment", 'structure A where\n  n : Nat\ntsu config settings of A file ".a.conf" environment "a"', 7, "take capital letters"),
+ ("a `check` that is none", 'structure A where\n  n : Nat\ndef c (n : Nat) : List String := []\ntsu config settings of A file ".a.conf" environment "A" check c', 8, "mismatch"),
+ ("a port that is none", "def p : Port := 65536", 5, "OfNat Port 65536"),
+ ("a secret in the log", 'tsu log accepted info "accepted" (key : Secret)', 5, "Shown Secret"),
+ ("a secret in a text", 'def f (s : Secret) : String := s!"{s}"', 5, "ToString Secret"),
+ ("settings with a mistake that nobody handles", "structure A where\n  n : Nat" + U + "\ntsu part f -> done\n  settings.load\n  return done", 9, "the outcomes ok, bad"),
  ("a line without one of its values", 'tsu log accepted info "accepted" (id : nat, user : text)\ntsu function g -> ok (id : nat) := ok 1\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "needs user: text"),
  ("a line with a value of another type", 'tsu log accepted info "accepted" (id : nat)\ntsu function g -> ok (id : text) := ok ""\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "'id' is text"),
  ("a level that is none", '\ntsu log accepted inof "accepted"', 6, "there is no level 'inof'"),
@@ -215,7 +228,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (LOG if "tsu log " in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else LOG if "tsu log " in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))

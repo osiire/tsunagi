@@ -169,6 +169,44 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 
 `log.load` takes them, and is `bad` with the line of the mistake if there is one. `log.keep` looks every ten seconds whether the file has changed. If there is a mistake in it then, it logs that and all stays as it was. `log.setLevels levels="info, shop.order=debug"` changes the levels from the program, until the file changes again.
 
+## Settings
+
+`public import Tsunagi.Config`. The settings of a program are a `structure`, and one declaration makes what reads them:
+
+    structure Database where
+      /-- Who we are there. -/
+      user : String
+      password : Secret
+      most : Nat := 10
+    structure Config where
+      port : Port := 8080
+      timeout : Duration := .seconds 10
+      database : Database
+    tsu config settings of Config file ".shop.conf" environment "SHOP"
+
+    tsu logged main
+      settings.load
+        | bad => log.cannotStart; log.exit status=2
+      ...
+
+    # .shop.conf, in the directory where the program runs
+    port = 80
+    timeout = 1500ms
+    database.user = app
+
+- A setting is taken from the environment, here `SHOP_PORT` or `SHOP_DATABASE_USER`, then from the file, then it is what the `structure` says. If that says nothing, it is needed. `mostAnswers` is `SHOP_MOST_ANSWERS`. No file is no mistake if nothing is missing then.
+- `load` gives `config : Config`, or `bad` with `why`. That has all mistakes, each with its line or its name in the environment, and `;` between them: names that no setting has, or that are there twice, and values that are missing, empty or do not fit.
+- A value goes to the end of its line, without quotes, so a `#` in it is part of it. A comment is a line of its own.
+- A setting can be a `String`, `Nat`, `Int`, `Bool`, `Decimal`, `Address`, or one of these: `Port` (1 to 65535, `port.number`), `Duration` (`500ms 10s 5m 2h 1d`, always with the unit; `milliseconds`, and `wholeSeconds` for `after`), `Size` (`100B 64kB 16MB 2GB`, or `KiB MiB GiB`; `bytes`), and `Secret`. Also a `List` with `,` between the values, an `Option`, and another `structure`.
+- For a type with a few values: `instance : config.Setting Mode := config.oneOf [("fast", .fast), ("safe", .safe)]`. For others make a `config.Setting` with `read` and `write`. What `read` says of a mistake can be seen in the log.
+- **A `Secret` cannot be logged or put into a text**: that is an error when the program is built. `password.reveal` is the text in it, and what you do with that nobody checks.
+- `check wrong` at the end of the declaration asks `wrong : Config → List String` what is wrong with all of it together. It is asked only if all else is right.
+- `settings.sample` gives a `text` to begin a file with: all settings, with what stands above them in the `structure`. What is needed has no value yet, and all else is a comment.
+- `settings.loadFrom` does the same with the `place` of a file anywhere, such as `/etc/shop.conf`. That one must be there.
+- Say `load` before `confine`. The settings are read once: for new ones, start the program again.
+
+For PostgreSQL there is `postgresSettings.Config`, see `postgres/README.md`. `programs/Calendar/Postgres.lean` has all of this.
+
 ## What Linux can do here
 
 `tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:

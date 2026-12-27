@@ -8,7 +8,7 @@ def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500], flush=True)
 def docker(*l): return subprocess.run(["docker", *l], capture_output=True, text=True)
 def sql(text, where="postgres"): return docker("exec", NAME, "psql", "-U", "postgres", "-d", where, "-Atc", text).stdout.strip()
-def env(where): return {**os.environ, "MADE": MADE, "DATABASE": f"127.0.0.1:{PORT}", "PGUSER": "postgres", "PGDATABASE": where, "PGPASSWORD": "secret"}
+def env(where): return {**os.environ, "MADE": MADE, "CALENDAR_DATABASE_PLACE": f"127.0.0.1:{PORT}", "CALENDAR_DATABASE_USER": "postgres", "CALENDAR_DATABASE_NAME": where, "CALENDAR_DATABASE_PASSWORD": "secret"}
 def wait():
     for _ in range(300):
         if docker("exec", NAME, "pg_isready", "-q", "-h", "127.0.0.1").returncode == 0: return True
@@ -60,7 +60,9 @@ with tempfile.TemporaryDirectory() as d:
         sql("create table calendar (x int)", "alien"); r = subprocess.run([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("alien"), capture_output=True, timeout=20); check("does not take the table of another", r.returncode == 1 and b"42703" in r.stdout, r.stdout)
         program = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("own"), stdout=open(d + "/log1", "wb")); check("it starts", says(d + "/log1", "http://"))
         # Another one with the same tables: what goes through the one must be seen in the other.
-        os.mkdir(d + "/second"); second = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 8}"], cwd=d + "/second", env={**env("own"), "DATABASE": f"127.0.0.1:{between()}"}, stdout=open(d + "/log2", "wb")); check("a second one starts", says(d + "/log2", "http://")); time.sleep(.5)
+        os.mkdir(d + "/second"); open(d + "/second/.calendar.conf", "w").write(f"address = 127.0.0.1:{PORT + 8}\ndatabase.place = 127.0.0.1:{between()}\ndatabase.user = postgres\ndatabase.name = own\ndatabase.password = secret\n")
+        # This one has all of it from its file.
+        second = subprocess.Popen([MADE + "/calendarpostgres"], cwd=d + "/second", stdout=open(d + "/log2", "wb")); check("a second one starts", says(d + "/log2", "http://")); time.sleep(.5)
         def there(l, id, seconds=5):
             end = time.time() + seconds
             while time.time() < end:
