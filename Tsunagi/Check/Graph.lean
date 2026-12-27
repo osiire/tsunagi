@@ -124,11 +124,10 @@ inductive Act : Sig → Type
   `isOver` as well if the whole must end in time. -/
   | wait (direction : Direction) (kind : Thing) (can : kind.waits = true) : Act ⟨[b "conn" kind, v "deadline" .time],
       [("ready", [b "conn" kind]), ("timeout", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩
-  /-- Waits until the connection is readable, or until a task says `tell` with the same key. A task that does
+  /-- Waits until it is readable, or until a task says `tell` with the same key. A task that does
   not wait at that moment does not hear it. So first look at the cells, and then wait. -/
-  | waitReadOrTold : Act ⟨[r "conn" .connection, v "key" .nat, v "deadline" .time],
-      [("ready", [r "conn" .connection]), ("told", [r "conn" .connection]), ("timeout", [r "conn" .connection]),
-       ("err", [r "conn" .connection, v "why" .reason])]⟩
+  | waitReadOrTold (kind : Thing) (can : kind.waits = true) : Act ⟨[b "conn" kind, v "key" .nat, v "deadline" .time],
+      [("ready", [b "conn" kind]), ("told", [b "conn" kind]), ("timeout", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩
   /-- Wakes all tasks that wait with this key. They run after this one has ended or waits. -/
   | tell : Act ⟨[v "key" .nat], [("ok", [])]⟩
   /-- Waits until a task says `tell` with this key. -/
@@ -328,7 +327,7 @@ def acts : List (String × Sigma Act) :=
    ("fileSize", ⟨_, .fileSize⟩), ("readFile", ⟨_, .readFile⟩), ("close", ⟨_, .close⟩),
    ("loadFile", ⟨_, .loadFile⟩), ("loadFile", ⟨_, .loadAt⟩), ("saveFile", ⟨_, .saveFile⟩), ("saveFile", ⟨_, .saveAt false⟩),
    ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
-   ("exit", ⟨_, .exit⟩), ("waitReadOrTold", ⟨_, .waitReadOrTold⟩), ("tell", ⟨_, .tell⟩),
+   ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
    ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("split", ⟨_, .split⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
    ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
    ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("random", ⟨_, .random⟩),
@@ -347,6 +346,7 @@ def acts : List (String × Sigma Act) :=
    ("limitMemory", ⟨_, .limit .memory⟩), ("limitOpen", ⟨_, .limit .files⟩), ("limitProcesses", ⟨_, .limit .processes⟩),
    ("limitFileSize", ⟨_, .limit .fileSize⟩), ("limitProcessor", ⟨_, .limit .processor⟩), ("systemInfo", ⟨_, .systemInfo⟩),
    ("usage", ⟨_, .usage⟩), ("diskSpace", ⟨_, .diskSpace .below⟩), ("diskSpace", ⟨_, .diskSpace .anywhere⟩)] ++ waits "waitRead" .readable ++ waits "waitWrite" .writable
+  ++ Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ("waitReadOrTold", ⟨_, .waitReadOrTold t can⟩) else none
 
 /-! ## Functions -/
 

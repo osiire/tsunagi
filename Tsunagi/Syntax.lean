@@ -444,6 +444,14 @@ partial def first (s : TSyntax `tsuStmt) (loop : Around) : CommandElabM String :
     | none => throwErrorAt s "`break` outside of `repeat`"
   | _ => nodeName s
 
+/-- Outcomes with one `=>` stand on one line. A `| no` alone, with `| yes => ..` below it, looks as if `no` did nothing, but would do the same as `yes`. -/
+def oneLine (l : List Ident) : Make Unit := do
+  let map ← getFileMap
+  let line (x : Ident) := (x.raw.getPos?.map fun p => (map.toPosition p).line).getD 0
+  for (o, next) in l.zip l.tail do
+    if line o != line next then
+      throwErrorAt o "`| {o.getId}` has no `=>`, so it would do the same as `| {next.getId}` below it. If that is meant, write both on one line. If `{o.getId}` is to go on with what comes after, leave its line out"
+
 mutual
 /-- `after`: where it goes on at the end, if anything says so. Returns where the block begins. -/
 partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (after : Option String) (loop : Around) : Make String := do
@@ -494,6 +502,7 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
   for a in arms do
     let `(tsuArm| | $os:ident|* => $b) := a | throwUnsupportedSyntax
     let os := os.getElems
+    oneLine os.toList
     for o in os do
       let o' := o.getId.toString (escape := false)
       unless outs.contains o' do throwErrorAt o "`{x.getId}` has no outcome `{o'}`, only {", ".intercalate outs}"

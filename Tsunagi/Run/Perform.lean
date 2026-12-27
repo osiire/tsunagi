@@ -238,7 +238,7 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .ok _ => return .wait t.ms ⟨0, { h with known := true }, ()⟩ ⟨1, { h with known := true }, ()⟩
     -- EPERM: a file. It is always ready.
     | .error e => return .did (if e == 1 then ⟨0, h, ()⟩ else ⟨2, h, .of e, ()⟩)
-  | _, .waitReadOrTold, (h, key, t, _) => do
+  | _, .waitReadOrTold _ _, (h, key, t, _) => do
     match ← watch h .readable with
     | .ok _ => return .listen t.ms key ⟨0, { h with known := true }, ()⟩ ⟨1, { h with known := true }, ()⟩ ⟨2, { h with known := true }, ()⟩
     | .error e => return .did ⟨3, h, .of e, ()⟩
@@ -1386,16 +1386,16 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
       · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., by simp [Res.true, Thing.holds, Phase.closable, st], w.1, rfl⟩, trivial⟩
       · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., rfl, w⟩, trivial⟩
   case tell => exact good_same once rfl trivial
-  case waitReadOrTold =>
+  case waitReadOrTold kind can =>
     obtain ⟨h, key, t, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho w
     simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
-    refine ⟨watchable eo ep ho w.1 (by simp [Res.true, Thing.holds] at tr; simp [tr, Phase.watchable, Phase.isSocket]), fun _ _ x => ?_,
+    refine ⟨watchable eo ep ho w.1 (Thing.watchable_of can tr), fun _ _ x => ?_,
       fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
     cases x
-    exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., tr, rfl, w.2⟩, trivial⟩,
-      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., tr, rfl, w.2⟩, trivial⟩,
-      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., tr, rfl, w.2⟩, trivial⟩⟩
+    exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
+      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
+      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩⟩
   case fileSize =>
     obtain ⟨h, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho

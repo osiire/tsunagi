@@ -82,6 +82,18 @@ tsu part receiveBy (conn : connection, most : nat, deadline : time) -> got (conn
       | timeout => return late
       | err => return failed
 
+/-- the next piece, or `told` if a task says `tell` with this key first. Between the look at what is there and the wait no other task runs. So look at the cells first, then call this, and no word is missed -/
+tsu part receiveOrTold (conn : connection, most : nat, key : nat, deadline : time) -> got (conn : connection, data : bytes) | told (conn : connection) | eof (conn : connection) | late (conn : connection) | failed (conn : handle, why : reason)
+  repeat
+    receive
+      | got => return got
+      | eof => return eof
+      | err => return failed
+    waitReadOrTold
+      | told => return told
+      | timeout => return late
+      | err => return failed
+
 /-- the next piece; `eof`: the other side has ended, `failed`: an error, or nothing for `seconds` -/
 tsu part receiveSome (conn : connection, seconds : nat) -> got (conn : connection, data : bytes) | eof (conn : connection) | failed (conn : handle, why : reason)
   after

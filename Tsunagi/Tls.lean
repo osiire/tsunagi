@@ -186,6 +186,19 @@ tsu part receiveBy (conn : served, most : nat, deadline : time) -> got (conn : s
       | timeout => return late
       | err => return failed
 
+/-- the next piece, or `told` if a task says `tell` with this key first: see `net.receiveOrTold` -/
+tsu part receiveOrTold (conn : served, most : nat, key : nat, deadline : time) -> got (conn : served, data : bytes) | told (conn : served) | eof (conn : served) | late (conn : served) | failed (conn : handle, why : reason)
+  repeat
+    receive
+      | got => return got
+      | eof => return eof
+      | cut => brokenOff; return failed
+      | err => return failed
+    waitReadOrTold
+      | told => return told
+      | timeout => return late
+      | err => return failed
+
 /-- the next piece; `eof`: the other side has said that this was all; `failed`: an error, an end without that, or nothing for `seconds` -/
 tsu part receiveSome (conn : served, seconds : nat) -> got (conn : served, data : bytes) | eof (conn : served) | failed (conn : handle, why : reason)
   after

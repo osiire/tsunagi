@@ -8,6 +8,8 @@ MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 BAD = [
  ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "another thread cannot use cells"),
+ ("an outcome without `=>` over another one", 'tsu function g -> yes | no := yes\ntsu part f -> done\n  g\n    | no\n    | yes => print text="yes"\n  return done', 8, "`| no` has no `=>`, so it would do the same as `| yes` below it"),
+ ("the same at the end of a line", 'tsu function g -> yes | no | other := yes\ntsu part f -> done\n  g\n    | no |\n      other => return done\n  return done', 8, "`| no` has no `=>`"),
  ("a cell far below", 'tsu cell n : nat := 0\ntsu function get -> ok (n : nat) reads n := ok n\ntsu part g -> ok (n : nat)\n  get\n  return ok\ntsu part f -> ok (n : nat) apart\n  g\n  return ok', 11, "uses a cell"),
  ("anything that is open to another thread", 'tsu part f (conn : handle) -> done apart\n  close it=conn\n  return done', 5, "It can be anything that is open"),
  ("anything that is open from another thread", 'tsu part f (conn : connection) -> ok (conn : handle) apart\n  return ok', 5, "It can be anything that is open"),
@@ -117,6 +119,7 @@ SAYS = [
  ("help", "tsu help http.answerWith", 5, "http.answerWith (conn: http.owing, data: bytes, seconds: nat) -> done | failed"),
 ]
 GOOD = [
+ ("some outcomes on one line", 'tsu function g -> yes | no | other := yes\ntsu part f -> done\n  g\n    | no | other =>\n      print text="no"\n  return done'),
  ("futures", open(ROOT + "/tests/Futures.lean").read().split("open Tsunagi\n", 1)[1]),
  ("another thread", 'tsu threads 2\ntsu function f (n : nat) -> ok (n : nat) apart := ok (n + 1)\ntsu part g (n : nat) -> ok (n : nat) | no apart\n  f\n  socket\n    | err => return no\n  close it=socket\n  return ok\ntsu main\n  f n=1\n  g\n    | ok | no => finish'),
  ("a program", "tsu function f -> ok (text : text) := ok \"x\"\n/-- begins here -/\ntsu main\n  f\n  print\n  exit status=0"),
