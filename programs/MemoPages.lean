@@ -1,44 +1,21 @@
 module
 public import Texts
-public import Std.Time.DateTime
+public import Tsunagi.Data.Date
 /-! The pages of the memo programs, what a browser may ask for, and the rules by which a memo changes. Nothing here says how memos are kept: that is in `MemoFile.lean` and `MemoPostgres.lean`. -/
 
 @[expose] public section
-open Tsunagi
+open Tsunagi http.Html
+open Tsunagi.http (Html)
 
 def port : Nat := 18088
 /-- Hours to add to UTC, such as 9 for Japan. There is no summer time. -/
 def zone : Nat := 0
 
 /-! ## Pages -/
-/-- A piece of a page. What people wrote gets in only by `esc`. -/
-structure Html where raw : String
-instance : Append Html := ⟨fun a b => ⟨a.raw ++ b.raw⟩⟩
-/-- For what stands in this program. -/
-def fixed (s : String) : Html := ⟨s⟩
-def all (l : List Html) : Html := ⟨String.join (l.map (·.raw))⟩
-
-def escChar : Char → List Char
-  | '<' => ['&', 'l', 't', ';'] | '>' => ['&', 'g', 't', ';'] | '&' => ['&', 'a', 'm', 'p', ';']
-  | '"' => ['&', '#', '3', '4', ';'] | '\'' => ['&', '#', '3', '9', ';'] | c => [c]
-def esc (s : String) : Html := ⟨String.ofList (s.toList.flatMap escChar)⟩
-
-/-- **Whatever people write, it can neither begin a tag nor end a quoted value.** -/
-theorem esc_safe (s : String) : ∀ c ∈ (esc s).raw.toList, c ≠ '<' ∧ c ≠ '>' ∧ c ≠ '"' ∧ c ≠ '\'' := by
-  intro c h
-  simp only [esc, String.toList_ofList, List.mem_flatMap] at h
-  obtain ⟨a, _, h⟩ := h
-  unfold escChar at h
-  split at h <;> simp at h <;> first
-    | (rcases h with rfl | rfl | rfl | rfl | rfl <;> decide)
-    | (rcases h with rfl | rfl | rfl | rfl <;> decide)
-    | (subst h; exact ⟨by assumption, by assumption, by assumption, by assumption⟩)
-
-def two (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
 /-- A moment, for people. -/
 def dateOf (seconds : Nat) : String :=
-  let t := (Std.Time.DateTime.ofTimestampWithZone (.ofSecondsSinceUnixEpoch (.ofNat (seconds + zone * 3600))) .UTC).toPlainDateTime
-  s!"{t.year}-{two t.month.val.toNat}-{two t.day.val.toNat} {two t.hour.val.toNat}:{two t.minute.val.toNat}"
+  let t := date.utc (seconds + zone * 3600)
+  s!"{date.text t.year.toNat t.month.val.toNat t.day.val.toNat} {digits.padded 2 t.hour.val.toNat}:{digits.padded 2 t.minute.val.toNat}"
 
 /-- The address at the begin of `cs`. A stop after an address belongs to the sentence. -/
 def urlAt (cs : List Char) : List Char :=

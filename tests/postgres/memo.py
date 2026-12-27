@@ -12,9 +12,9 @@ def sql(text): return docker("exec", NAMES[1], "psql", "-U", "postgres", "-Atc",
 def make(d, port):
     """The program with another port."""
     p = f"{d}/p{port}"; os.makedirs(p)
-    for f in ["Texts", "Certificate", "Database", "MemoPages", "MemoFile", "MemoApp", "MemoPostgres"]: shutil.copy(f"{build.ROOT}/programs/{f}.lean", p)
+    for f in ["Texts", "MemoPages", "MemoFile", "MemoApp", "MemoPostgres"]: shutil.copy(f"{build.ROOT}/programs/{f}.lean", p)
     s = open(p + "/MemoPages.lean").read(); open(p + "/MemoPages.lean", "w").write(s.replace("18088", str(port))); shutil.copy(build.ROOT + "/lean-toolchain", p)
-    open(p + "/lakefile.toml", "w").write('name = "t"\n' + "".join(f'[[require]]\nname = "tsunagi-{n}"\npath = "{build.ROOT}/{n}"\n' for n in ("http", "postgres")) + '[[lean_lib]]\nname = "shared"\nroots = ["MemoApp"]\nglobs = ["Texts", "Certificate", "Database", "MemoPages", "MemoFile", "MemoApp"]\n[[lean_exe]]\nname = "memopostgres"\nroot = "MemoPostgres"\n')
+    open(p + "/lakefile.toml", "w").write('name = "t"\n' + "".join(f'[[require]]\nname = "tsunagi-{n}"\npath = "{build.ROOT}/{n}"\n' for n in ("http", "postgres")) + '[[lean_lib]]\nname = "shared"\nroots = ["MemoApp"]\nglobs = ["Texts", "MemoPages", "MemoFile", "MemoApp"]\n[[lean_exe]]\nname = "memopostgres"\nroot = "MemoPostgres"\n')
     r = subprocess.run(["nice", "-n", "19", "lake", "build", "memopostgres"], cwd=p, env=build.ENV, capture_output=True, text=True)
     return p + "/.lake/build/bin", r.returncode == 0, r.stdout + r.stderr
 def wait(name):

@@ -1,7 +1,7 @@
 module
 public import CalendarDesk
 public import CalendarPage
-public import Certificate
+public import Tsunagi.TlsFiles
 public import TsunagiHttp.Https
 /-! What the calendar programs have in common: the clients, and how it begins. Calendars are kept by `desk`, if nothing else is said. -/
 
@@ -48,12 +48,12 @@ tsu function noKey (why : reason) -> ok (answer : http.Answer) := ok (calendar.p
 
 tsu function newOne (body : bytes, data : bytes) -> ok (wish : desk.Wish, key : text) | bad :=
   let name := (http.formOf body).bind (·.lookup "name") |>.map calendar.line
-  let key := String.ofList (data.toList.flatMap fun b => [http.hexDigit (b.toNat / 16), http.hexDigit (b.toNat % 16)])
+  let key := hex.text data
   match name with
   | some name => if name.isEmpty || name.length > 100 then bad else ok (.new key name) key
   | none => bad
 tsu function made (outcome : desk.Outcome, key : text) -> ok (answer : http.Answer) :=
-  ok (match outcome with | .done _ => calendar.private_ (http.Json.answer (.object [("key", key)])) | o => o.answer)
+  ok (match outcome with | .done _ => calendar.private_ (json.Value.answer (.object [("key", key)])) | o => o.answer)
 tsu function wishIn (act : text, key : text, body : bytes) -> ok (wish : desk.Wish) | bad :=
   match calendar.readWish act key body with | some w => ok w | none => bad
 tsu function said (outcome : desk.Outcome) -> ok (answer : http.Answer) := ok outcome.answer

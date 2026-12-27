@@ -1,9 +1,9 @@
 module
 public import Tsunagi.Tls
-/-! The certificate of a server, from the files `.certificate.pem` and `.key.pem` in the directory where it runs, also when they change. -/
+/-! The certificate of a server, from the files `.certificate.pem` and `.key.pem` in the directory where it runs, also when they change. `load` once at the beginning, and `renew` in a task of its own. -/
 
 @[expose] public section
-open Tsunagi
+namespace Tsunagi.tlsFiles
 
 tsu function wrongPair -> ok (text : text) := ok "cannot start: .certificate.pem and .key.pem do not belong together.\n"
 tsu function noOpenssl -> ok (text : text) := ok "cannot start: there is no OpenSSL for HTTPS (libssl.so.4 or libssl.so.3).\n"
@@ -37,8 +37,8 @@ tsu part renew -> never
     renewed
     print
 
-/-- the files for TLS, if there are any; without them it is as before -/
-tsu part certificate -> tls (version : text) | none | bad (text : text)
+/-- takes the files for `tlsServer`, if there are any. `none`: there is no certificate, so it is for the program to go on without TLS or not. `bad`: they are there, but cannot be used, and `text` is a line that says why -/
+tsu part load -> tls (version : text) | none | bad (text : text)
   loadFile name=".certificate.pem" data=certificate
     | missing => return none
     | err => wrongPair; return bad
@@ -51,3 +51,5 @@ tsu part certificate -> tls (version : text) | none | bad (text : text)
   tlsServer.setIdentity
   note
   return tls
+
+end Tsunagi.tlsFiles

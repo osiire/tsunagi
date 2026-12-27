@@ -1,6 +1,6 @@
 module
 public import MemoFile
-public import Certificate
+public import Tsunagi.TlsFiles
 public import TsunagiHttp.Https
 /-! What the memo programs have in common: the clients. Memos are kept by `memoFile`, if nothing else is said. -/
 

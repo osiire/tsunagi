@@ -128,7 +128,7 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
       | none => ...
       | lost => ...
 
-`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system.
+`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system. `postgresSettings.setUp most=10 answer=16777216` makes it of the environment and calls `setUpPool`: `DATABASE` is a socket or an address of this computer, and `PGUSER`, `PGDATABASE` and perhaps `PGPASSWORD` are as for `psql`. It is not for TLS, and does not look at `PGSSLROOTCERT`.
 
 - `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
 - `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.

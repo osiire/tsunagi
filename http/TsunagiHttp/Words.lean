@@ -1,5 +1,6 @@
 module
 public import Tsunagi.Syntax
+public import Tsunagi.Data.Hex
 /-! Which file a request names, and the head of an answer. That a name is safe is proved here. -/
 
 @[expose] public section
@@ -20,17 +21,11 @@ def rawName (start : String) (request : ByteArray) : Option (List UInt8) :=
 def plain (raw : List UInt8) : Option (List UInt8) :=
   if safe raw && !raw.contains 0x25 then some raw else none
 
-def digitValue (c : UInt8) : Option UInt8 :=
-  if 0x30 ≤ c && c ≤ 0x39 then some (c - 0x30)
-  else if 0x41 ≤ c && c ≤ 0x46 then some (c - 0x37)
-  else if 0x61 ≤ c && c ≤ 0x66 then some (c - 0x57)
-  else none
-
 /-- Replaces each `%` and its two digits by the byte that they stand for. -/
 def decode : List UInt8 → Option (List UInt8)
   | [] => some []
   | 0x25 :: a :: b :: rest => do
-    let byte := 16 * (← digitValue a) + (← digitValue b)
+    let byte := 16 * (← hex.value a) + (← hex.value b)
     return byte :: (← decode rest)
   | c :: rest => if c == 0x25 then none else (decode rest).map (c :: ·)
 
@@ -52,24 +47,17 @@ theorem decodedName_safe {start request name} (h : decodedName start request = s
   obtain ⟨_, ⟨_, _, _, ok⟩, rfl⟩ := h
   simpa using ok
 
-def digit (n : UInt8) : UInt8 := if n < 10 then 0x30 + n else 0x37 + n
-
 /-- How a client may write a name: every byte as `%` and two digits. -/
 def encode : List UInt8 → List UInt8
   | [] => []
-  | c :: rest => 0x25 :: digit (c / 16) :: digit (c % 16) :: encode rest
-
-theorem digits_value : ∀ n : Fin 256,
-    digitValue (digit (UInt8.ofNat n / 16)) = some (UInt8.ofNat n / 16) ∧
-    digitValue (digit (UInt8.ofNat n % 16)) = some (UInt8.ofNat n % 16) ∧
-    16 * (UInt8.ofNat n / 16) + UInt8.ofNat n % 16 = UInt8.ofNat n := by decide +kernel
+  | c :: rest => 0x25 :: hex.large (c / 16) :: hex.large (c % 16) :: encode rest
 
 /-- Every name can be written so, and is understood. -/
 theorem decode_encode (name : List UInt8) : decode (encode name) = some name := by
   induction name with
   | nil => rfl
   | cons c rest ih =>
-    have := digits_value ⟨c.toNat, c.toNat_lt⟩
+    have := hex.value_large ⟨c.toNat, c.toNat_lt⟩
     simp only [UInt8.ofNat_toNat] at this
     simp [encode, decode, this, ih]
 

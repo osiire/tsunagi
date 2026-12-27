@@ -10,6 +10,7 @@
 - What comes in: that a program puts together rightly what it has received, or what a file holds.
 - That the other side gets what Linux has taken. If the connection breaks off, it is lost.
 - That what `gzip` packs can be unpacked again, and that it unpacks rightly. `tests/pack.py` compares both with zlib. Proved is only that it never unpacks more than it was told to (`unpacked_most`).
+- That `sha256` and `base64` are right. `tests/postgres.py` compares them with Python.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
 
 ## Linux
@@ -29,7 +30,8 @@
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
 - HTTP for servers is HTTP/1.1 and 1.0. There is no HTTP/2, no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
-- `http` does not read forms with files (`multipart/form-data`). It is proved that `http.Json.read` reads what `http.Json.line` wrote as the same again, but not that both keep to the standard for JSON: that was compared with Python. JSON is read as a whole, not piece by piece, and there is nothing that turns it into a `structure` by itself.
+- `http` does not read forms with files (`multipart/form-data`).
+- It is proved that `json.read` reads what `line` wrote as the same again, but not that both keep to the standard for JSON: that was compared with Python. JSON is read as a whole, not piece by piece, and there is nothing that turns it into a `structure` by itself.
 - A range of a file is reached by reading all that comes before it, since there is no `seek` for a `file`. The other tasks go on meanwhile.
 - `http.replyFile` tells versions of a file apart by its size and the second in which it was changed. It gives no tag to a file that was changed in this second or the one before, but a file that keeps both, for example after `touch -d`, looks the same.
 - `gzip.unpack` needs all of its input at once, and all other tasks wait meanwhile. That is about 10 ms for a megabyte of text, but somebody can write a megabyte that takes more than half a second. So do not take more from strangers than is needed, or take `gzip.unpackApart`: then only one of the other threads is busy with it.

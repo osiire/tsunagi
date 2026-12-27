@@ -12,7 +12,7 @@ tsu use app as safeApp with http as https, connection as served
 tsu main
   memoFile.remember
     | failed => print; exit status=1
-  certificate
+  tlsFiles.load
     | bad => print; exit status=1
     | none =>
       plain
@@ -25,12 +25,12 @@ tsu main
     | tls =>
       split
         | new =>
-          renew
+          tlsFiles.renew
           finish
       overTls
       startOn
         | failed => print; exit status=1
-      securedBy
+      tlsFiles.securedBy
       print
       serve most=200
         | err => cannotStart; print; close it=socket; exit status=1

@@ -1,9 +1,9 @@
 module
 public import CalendarApp
-public import Database
+public import TsunagiPostgres
 /-! The same as `Calendar.lean`, but the calendars are in PostgreSQL, in the tables `calendar` and `calendar_event`, which other programs can read too. Each change is a transaction, and those of different calendars go on at the same time, over the connections of the pool. What browsers look at is in memory as well, so to tell them asks the database nothing.
 
-`DATABASE`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` say which database: see `Database.lean`. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
+`DATABASE`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` say which database: see `../postgres/TsunagiPostgres/Settings.lean`. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
 
 @[expose] public section
 open Tsunagi
@@ -245,7 +245,7 @@ tsu part follow -> never
 tsu function cannotAsk (why : text) -> ok (text : text) := ok s!"calendar cannot start: {why}\n"
 /-- finds the database, and makes the tables if there are none -/
 tsu part open_ (outside : outside) -> ok | failed (text : text)
-  database.setUp
+  postgresSettings.setUp most=10 answer=60000000
     | failed => cannotAsk; return failed
   planFor
   tables.poolRun seconds=10
@@ -274,7 +274,7 @@ tsu main (outside : outside)
   split
     | new =>
       deskTable.follow
-  certificate
+  tlsFiles.load
     | bad => print; exit status=1
     | none =>
       plain
@@ -289,9 +289,9 @@ tsu main (outside : outside)
     | tls =>
       split
         | new =>
-          renew
+          tlsFiles.renew
           finish
-      securedBy
+      tlsFiles.securedBy
       print
       overTls
       startOn

@@ -106,10 +106,10 @@ with tempfile.TemporaryDirectory() as d:
         # The calculations, compared with Python.
         rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
         lean = lambda b: '(at_ "' + b.hex() + '")'
-        ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (postgres.hex b)\n"
-            + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.hash {lean(b)})}} {{hex (postgres.sha256.mac {lean(b)} {lean(b[::-1])})}} {{postgres.scram.encode64 {lean(b)}}} {{(postgres.scram.decode64 (postgres.scram.encode64 {lean(b)})).map hex}}\"\n" for b in datas)
-            + "".join(f"#eval IO.println s!\"= {{hex (postgres.sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
-            + "".join(f"#eval IO.println s!\"= {{(postgres.scram.decode64 \"{t}\").isSome}}\"\n" for t in ["", "QQ==", "QR==", "QQ=", "QQ", "Q", "QQ==QQ==", "Q Q=", "QUJD", "QUJ-", "===="])
+        ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (hex.encode b)\n"
+            + "".join(f"#eval IO.println s!\"= {{hex (sha256.hash {lean(b)})}} {{hex (sha256.mac {lean(b)} {lean(b[::-1])})}} {{base64.encode {lean(b)}}} {{(base64.decode (base64.encode {lean(b)})).map hex}}\"\n" for b in datas)
+            + "".join(f"#eval IO.println s!\"= {{hex (sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
+            + "".join(f"#eval IO.println s!\"= {{(base64.decode \"{t}\").isSome}}\"\n" for t in ["", "QQ==", "QR==", "QQ=", "QQ", "Q", "QQ==QQ==", "Q Q=", "QUJD", "QUJ-", "===="])
             + """open postgres in
 #eval IO.println s!"= {[Column.read (α := Nat) (Value.nat 12).written, Column.read (Value.nat 0).written, Column.read (Value.int (-1)).written, Column.read (Value.text "").written, Column.read none]}"
 open postgres in

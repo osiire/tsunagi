@@ -3,7 +3,7 @@ public import MemoPages
 /-! Memos in memory, and all of them in the file `.memos` after each change. -/
 
 @[expose] public section
-open Tsunagi
+open Tsunagi http.Html
 
 /-- A memo with what is needed often. -/
 structure Kept where

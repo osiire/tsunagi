@@ -27,7 +27,7 @@ tsu main
       print
       exit status=1
   desk.waitOpen
-  certificate
+  tlsFiles.load
     | bad => print; exit status=1
     | none =>
       plain
@@ -42,9 +42,9 @@ tsu main
     | tls =>
       split
         | new =>
-          renew
+          tlsFiles.renew
           finish
-      securedBy
+      tlsFiles.securedBy
       print
       overTls
       startOn

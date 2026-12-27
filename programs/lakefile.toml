@@ -16,8 +16,8 @@ path = "../postgres"
 # Libraries for some of the programs.
 [[lean_lib]]
 name = "shared"
-roots = ["Counts", "Lines", "Texts", "Certificate", "MemoApp", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "Database"]
-globs = ["Counts", "Lines", "Texts", "Certificate", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "Database", "MemoPages", "MemoFile", "MemoApp"]
+roots = ["Counts", "Lines", "Texts", "MemoApp", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp"]
+globs = ["Counts", "Lines", "Texts", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "MemoPages", "MemoFile", "MemoApp"]
 
 [[lean_exe]]
 name = "memo"

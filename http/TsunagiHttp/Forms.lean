@@ -1,5 +1,6 @@
 module
 public import TsunagiHttp.Session
+public import Tsunagi.Data.ReadJson
 /-! What browsers and programs send each other: the fields of a form or of an address, and JSON to answer with. -/
 
 @[expose] public section
@@ -26,7 +27,7 @@ def formOf (body : ByteArray) : Option (List (String × String)) := (String.from
 
 /-- What goes into an address as it is. -/
 def goesPlain (b : UInt8) : Bool := (0x30 ≤ b && b ≤ 0x39) || (0x41 ≤ b && b ≤ 0x5a) || (0x61 ≤ b && b ≤ 0x7a) || b == 0x2d || b == 0x2e || b == 0x5f || b == 0x7e
-def fieldByte (b : UInt8) : List UInt8 := if goesPlain b then [b] else [0x25, digit (b / 16), digit (b % 16)]
+def fieldByte (b : UInt8) : List UInt8 := if goesPlain b then [b] else [0x25, hex.large (b / 16), hex.large (b % 16)]
 /-- A name or a value for an address, such as `"/?q=" ++ http.fieldText q`: all but letters, digits and `-._~` as `%XX`. -/
 def fieldText (s : String) : String := String.ofList ((s.toUTF8.data.toList.flatMap fieldByte).map fun b => Char.ofNat b.toNat)
 
@@ -43,12 +44,12 @@ theorem decode_field (l : List UInt8) : decode (l.flatMap fieldByte) = some l :=
   | nil => rfl
   | cons b rest ih =>
     have small := fieldByte_read ⟨b.toNat, b.toNat_lt⟩
-    have digits := digits_value ⟨b.toNat, b.toNat_lt⟩
+    have digits := hex.value_large ⟨b.toNat, b.toNat_lt⟩
     simp only [UInt8.ofNat_toNat] at small digits
     rw [List.flatMap_cons]
     by_cases h : goesPlain b = true
     · rw [show fieldByte b = [b] by simp [fieldByte, h], List.singleton_append, decode_cons _ _ (small.2 h), ih]; rfl
-    · rw [show fieldByte b = [0x25, digit (b / 16), digit (b % 16)] by simp [fieldByte, h]]
+    · rw [show fieldByte b = [0x25, hex.large (b / 16), hex.large (b % 16)] by simp [fieldByte, h]]
       simp [decode, digits, ih]
 theorem field_ascii (l : List UInt8) : ∀ c ∈ l.flatMap fieldByte, c < 128 ∧ c ≠ 0x2b := by
   intro c h
@@ -84,78 +85,12 @@ theorem fieldValue_fieldText (s : String) : fieldValue (fieldText s) = some s :=
   · rfl
   · contradiction
 
-/-! ## JSON -/
+/-! ## JSON
 
-def hexDigit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
-/-- `<` too, so that it can stand in a page between `<script>` and `</script>`. -/
-def jsonChar (c : Char) : List Char :=
-  if c == '"' || c == '\\' || c == '<' || c.toNat < 32 then ['\\', 'u', '0', '0', hexDigit (c.toNat / 16 % 16), hexDigit (c.toNat % 16)] else [c]
-def jsonChars (s : String) : List Char := s.toList.flatMap jsonChar
+The values themselves are in `Tsunagi/Data/Json.lean`. -/
 
-theorem hexDigit_plain (n : Nat) (h : n < 16) : hexDigit n ≠ '"' ∧ hexDigit n ≠ '<' ∧ 32 ≤ (hexDigit n).toNat := by
-  have all : ∀ k : Fin 16, hexDigit k ≠ '"' ∧ hexDigit k ≠ '<' ∧ 32 ≤ (hexDigit k).toNat := by decide
-  exact all ⟨n, h⟩
-/-- **Whatever people write, it can neither end the text that it stands in, nor begin a tag, nor begin a new line,** which would be a new field of an `event`. -/
-theorem jsonChars_safe (s : String) : ∀ c ∈ jsonChars s, c ≠ '"' ∧ c ≠ '<' ∧ 32 ≤ c.toNat := by
-  intro c h
-  simp only [jsonChars, List.mem_flatMap] at h
-  obtain ⟨a, _, h⟩ := h
-  unfold jsonChar at h
-  split at h
-  · simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl
-    · decide
-    · decide
-    · decide
-    · decide
-    · exact hexDigit_plain _ (Nat.mod_lt _ (by decide))
-    · exact hexDigit_plain _ (Nat.mod_lt _ (by decide))
-  · rename_i plain
-    simp only [List.mem_singleton] at h
-    subst h
-    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or, Nat.not_lt] at plain
-    exact ⟨plain.1.1.1, plain.1.2, plain.2⟩
-
-/-- A value to answer with. Texts, numbers and `true` can be written as they are: `.object [("name", "Ann"), ("age", 7), ("tags", .list ["a", "b"])]`. -/
-inductive Json
-  | null
-  | bool (b : Bool)
-  /-- Browsers know whole numbers only up to 9007199254740991. Larger ones are better sent as a text. -/
-  | int (n : Int)
-  /-- `digits * 10 ^ exponent`, so nothing is lost: `1.5` is `.decimal 15 (-1)`, and is written `15e-1`. -/
-  | decimal (digits exponent : Int)
-  | text (s : String)
-  | list (l : List Json)
-  | object (l : List (String × Json))
-instance : Coe String Json := ⟨.text⟩
-instance : Coe Bool Json := ⟨.bool⟩
-instance : Coe Nat Json := ⟨fun n => .int n⟩
-instance : Coe Int Json := ⟨.int⟩
-instance (n : Nat) : OfNat Json n := ⟨.int n⟩
-instance : OfScientific Json := ⟨fun digits below exponent => .decimal digits (if below then -exponent else exponent)⟩
-/-- `null` if there is nothing. -/
-def Json.option : Option Json → Json | some j => j | none => .null
-
-def jsonText (s : String) : String := "\"" ++ String.ofList (jsonChars s) ++ "\""
-mutual
-/-- As one line. -/
-def Json.line : Json → String
-  | .null => "null"
-  | .bool b => if b then "true" else "false"
-  | .int n => toString n
-  | .decimal n e => toString n ++ "e" ++ toString e
-  | .text s => jsonText s
-  | .list l => "[" ++ ",".intercalate (Json.lines l) ++ "]"
-  | .object l => "{" ++ ",".intercalate (Json.members l) ++ "}"
-def Json.lines : List Json → List String
-  | [] => []
-  | j :: rest => j.line :: Json.lines rest
-def Json.members : List (String × Json) → List String
-  | [] => []
-  | (name, j) :: rest => (jsonText name ++ ":" ++ j.line) :: Json.members rest
-end
-def Json.answer (j : Json) (status : Nat := 200) : Answer := .json (j.line ++ "\n") status
+def _root_.Tsunagi.json.Value.answer (j : json.Value) (status : Nat := 200) : Answer := .json (j.line ++ "\n") status
 /-- For `more`, see `event`. -/
-def Json.event (j : Json) (name id : String := "") : ByteArray := http.event j.line name id
+def _root_.Tsunagi.json.Value.event (j : json.Value) (name id : String := "") : ByteArray := http.event j.line name id
 
 end Tsunagi.http

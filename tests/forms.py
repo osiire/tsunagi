@@ -21,9 +21,9 @@ def lean(v):
     return "(.object [" + ", ".join(f"({lit(k)}, {lean(x)})" for k, x in v.items()) + "])"
 with tempfile.TemporaryDirectory() as d:
     # One line in, one line out: base64 is not needed, since JSON itself carries every text.
-    text = "def out (s : String) : IO Unit := IO.println s\n" + "def pairs (o : Option (List (String × String))) : String := (http.Json.option (o.map fun l => .list (l.map fun (k, v) => .list [k, v]))).line\n"
-    text += "".join(f"#eval out (http.Json.list [{lit(t)}, http.fieldText {lit(t)}, .option ((http.fieldValue (http.fieldText {lit(t)})).map .text)]).line\n" for t in texts)
-    text += "".join(f"#eval out (pairs (http.fieldsOf {lit(f)}))\n" for f in forms + odd) + "".join(f"#eval out ({lean(v)} : http.Json).line\n" for v in values)
+    text = "def out (s : String) : IO Unit := IO.println s\n" + "def pairs (o : Option (List (String × String))) : String := (json.Value.option (o.map fun l => .list (l.map fun (k, v) => .list [k, v]))).line\n"
+    text += "".join(f"#eval out (json.Value.list [{lit(t)}, http.fieldText {lit(t)}, .option ((http.fieldValue (http.fieldText {lit(t)})).map .text)]).line\n" for t in texts)
+    text += "".join(f"#eval out (pairs (http.fieldsOf {lit(f)}))\n" for f in forms + odd) + "".join(f"#eval out ({lean(v)} : json.Value).line\n" for v in values)
     ok, out = build.check(d, "forms", text, "import TsunagiHttp\nopen Tsunagi\n"); lines = out.split("\n")[:-1]; check("it runs", ok and len(lines) == len(texts) + len(forms) + len(odd) + len(values), out[:900])
 if failed: sys.exit(1)
 def take(n): global lines; l, lines = lines[:n], lines[n:]; return l

@@ -24,7 +24,7 @@ tsu state spoilt of connection with session : Session
 
 tsu function helloOf (user : text, database : text) -> ok (data : bytes, login : Login) | bad (why : text) :=
   match hello user database with | some b => ok b {} | none => bad "a user and a database need a name, without a zero in it"
-tsu function nonceOf (data : bytes) -> ok (nonce : text) := ok (scram.encode64 data)
+tsu function nonceOf (data : bytes) -> ok (nonce : text) := ok (base64.encode data)
 tsu function stepOf (login : Login, password : text, nonce : text, data : bytes)
     -> more (login : Login) | say (login : Login, data : bytes) | done (rest : bytes) | refused (problem : Problem) | bad (why : text) :=
   match login.step password nonce data with

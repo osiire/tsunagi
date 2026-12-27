@@ -37,7 +37,7 @@ Tsunagi itself was made together with Claude, the AI of Anthropic.
 | Place | |
 |---|---|
 | `Tsunagi/Linux/` | A table of what one may ask the kernel and what it can answer, and the calls themselves. It can be used alone from Lean: `Tsunagi/Linux/README.md` |
-| `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns` and `tls`. **How to write a program: `Tsunagi/README.md`** |
+| `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns` and `tls`, and in `Tsunagi/Data/` calculations that many programs need, such as JSON and SHA-256. **How to write a program: `Tsunagi/README.md`** |
 | `http/` | The package `tsunagi-http`: HTTP/1.1 for servers |
 | `postgres/` | The package `tsunagi-postgres`: PostgreSQL, also over TLS |
 | `programs/` | Examples: a web app for memos (`Memo.lean`, and `MemoPostgres.lean` with a database), calendars that several people share, where each sees at once what another writes (`Calendar.lean`, and `CalendarPostgres.lean`, of which several can share a database), a small database (`Store.lean`), a copy of a directory (`Mirror.lean`), `https` pages (`Fetch.lean`), load in the terminal (`Meter.lean`), accounts in PostgreSQL (`Ledger.lean`), and more |

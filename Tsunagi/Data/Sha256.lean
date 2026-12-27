@@ -1,9 +1,9 @@
 module
-/-! SHA-256 (FIPS 180-4), HMAC (RFC 2104) and PBKDF2 (RFC 8018), for the password. In plain Lean: 4096 rounds of PBKDF2 take about 30 ms.
+/-! SHA-256 (FIPS 180-4), HMAC (RFC 2104) and PBKDF2 (RFC 8018), for passwords. In plain Lean: 4096 rounds of PBKDF2 take about 30 ms.
 That it is right is not proved; `tests/postgres.py` compares it with OpenSSL. -/
 
 @[expose] public section
-namespace Tsunagi.postgres.sha256
+namespace Tsunagi.sha256
 
 def constants : Array UInt32 := #[
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -75,4 +75,4 @@ def stretch (password salt : ByteArray) (rounds : Nat) : ByteArray := Id.run do
     out := xor out last
   return out
 
-end Tsunagi.postgres.sha256
+end Tsunagi.sha256

@@ -174,7 +174,7 @@ theorem digits_plain (n : Nat) : 0x0a ∉ digits n ∧ 0x20 ∉ digits n := by
       simp only [List.mem_cons, not_or]
       exact ⟨⟨a.1.symm, b.1⟩, a.2.symm, b.2⟩
 
-theorem hex_plain : ∀ n : Fin 256, digit (UInt8.ofNat n / 16) ≠ 0x0a ∧ digit (UInt8.ofNat n % 16) ≠ 0x0a := by
+theorem hex_plain : ∀ n : Fin 256, hex.large (UInt8.ofNat n / 16) ≠ 0x0a ∧ hex.large (UInt8.ofNat n % 16) ≠ 0x0a := by
   decide +kernel
 
 theorem encode_plain (l : List UInt8) : 0x0a ∉ encode l := by

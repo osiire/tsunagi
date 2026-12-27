@@ -1,7 +1,7 @@
 module
 public import TsunagiHttp.Words
 public import Tsunagi.Gzip
-public import Std.Time.DateTime
+public import Tsunagi.Data.Date
 /-! HTTP/1.1 as RFC 9110 and RFC 9112 have it, without any connection: what a request says, where its body ends, and the bytes of an answer.
 
 Whatever two servers could read in two ways is refused here: two lengths, a length together with chunks, a space before the colon, a line that is folded or ends without CR. If one of them stands before the other, somebody could hide a second request in such a place. -/
@@ -195,7 +195,7 @@ def longestHead : Nat := 16384
 
 def hexOf (l : List UInt8) : Option Nat :=
   if l.isEmpty || l.length > 15 then none
-  else l.foldlM (fun n c => (digitValue c).map fun d => 16 * n + d.toNat) 0
+  else l.foldlM (fun n c => (hex.value c).map fun d => 16 * n + d.toNat) 0
 def lineEnd (b : ByteArray) : (fuel : Nat) → (i : Nat) → Option Nat
   | 0, _ => none
   | fuel + 1, i => if h : i < b.size then (if b[i] == 10 then some i else lineEnd b fuel (i + 1)) else none
@@ -291,8 +291,8 @@ def Answer.packed (a : Answer) : Answer := { a with packs := true }
 
 /-- Seconds since 1970, as HTTP writes them: `Sun, 06 Nov 1994 08:49:37 GMT`. -/
 def dateText (seconds : Nat) : String :=
-  let t := (Std.Time.DateTime.ofTimestampWithZone (.ofSecondsSinceUnixEpoch (.ofNat seconds)) .UTC).toPlainDateTime
-  let two (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
+  let t := date.utc seconds
+  let two := digits.padded 2
   let day := ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][seconds / 86400 % 7]!
   let month := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.month.val.toNat - 1]!
   s!"{day}, {two t.day.val.toNat} {month} {t.year} {two t.hour.val.toNat}:{two t.minute.val.toNat}:{two t.second.val.toNat} GMT"

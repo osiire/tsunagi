@@ -1,5 +1,6 @@
 module
 public import TsunagiPostgres.Words
+public import Tsunagi.Data.Hex
 /-! What goes to the server beside the question, and the rows that come back. All goes as text, as PostgreSQL writes it. -/
 
 @[expose] public section
@@ -16,11 +17,6 @@ inductive Value
   | bytes (b : ByteArray)
 abbrev Values := List Value
 
-def digit (n : UInt8) : UInt8 := if n < 10 then 0x30 + n else 0x57 + n
-def digitValue (c : UInt8) : Option UInt8 :=
-  if 0x30 ≤ c && c ≤ 0x39 then some (c - 0x30) else if 0x61 ≤ c && c ≤ 0x66 then some (c - 0x57) else none
-def hex (b : ByteArray) : ByteArray := b.foldl (fun out c => (out.push (digit (c / 16))).push (digit (c % 16))) (.emptyWithCapacity (2 * b.size))
-
 /-- `none` is NULL. -/
 def Value.written : Value → Option ByteArray
   | .null => none
@@ -28,7 +24,7 @@ def Value.written : Value → Option ByteArray
   | .nat n => some (toString n).toUTF8
   | .int n => some (toString n).toUTF8
   | .bool b => some (if b then "t" else "f").toUTF8
-  | .bytes b => some ("\\x".toUTF8 ++ hex b)
+  | .bytes b => some ("\\x".toUTF8 ++ hex.encode b)
 
 /-- What a column can be read as. `none`: it is something else. NULL is only an `Option`. -/
 class Column (α : Type) where
@@ -36,13 +32,7 @@ class Column (α : Type) where
 def textIn (b : Option ByteArray) : Option String := b.bind String.fromUTF8?
 def intIn (s : String) : Option Int := s.toInt?
 def bytesIn (b : ByteArray) : Option ByteArray :=
-  if b.size % 2 != 0 || b.size < 2 || b[0]! != 0x5c || b[1]! != 0x78 then none else
-  let rec go : Nat → Nat → ByteArray → Option ByteArray
-    | 0, _, out => some out
-    | n + 1, i, out => match digitValue b[i]!, digitValue b[i + 1]! with
-      | some x, some y => go n (i + 2) (out.push (16 * x + y))
-      | _, _ => none
-  go (b.size / 2 - 1) 2 (.emptyWithCapacity (b.size / 2))
+  if b.size < 2 || b[0]! != 0x5c || b[1]! != 0x78 then none else hex.decode b 2
 instance : Column String := ⟨textIn⟩
 instance : Column Nat := ⟨fun b => (textIn b).bind String.toNat?⟩
 instance : Column Int := ⟨fun b => (textIn b).bind intIn⟩

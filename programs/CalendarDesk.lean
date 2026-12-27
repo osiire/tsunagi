@@ -23,7 +23,7 @@ tsu cell all : All := {}
 tsu cell visitors : Visitors := []
 tsu cell visits : nat := 0
 
-def names (all : Visitors) (key : String) : String := http.Json.line (.list ((((all.filter (·.key == key)).reverse.map (·.name)).take 100).map .text))
+def names (all : Visitors) (key : String) : String := json.Value.line (.list ((((all.filter (·.key == key)).reverse.map (·.name)).take 100).map .text))
 tsu function enter (key : text, name : text) -> ok (visitor : nat) writes visitors, visits := ok visits (⟨visits, key, name⟩ :: visitors) (visits + 1)
 tsu function leave (visitor : nat) -> ok writes visitors := ok (visitors.filter (·.number != visitor))
 /-- what a browser has to hear that knows all up to change `seen`, and that `shown` are here. To look and then to wait is safe: no other task runs in between -/

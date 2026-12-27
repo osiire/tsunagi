@@ -1,4 +1,4 @@
-"""Compares how `tsunagi-http` reads JSON with how Python does, for much that is right and more that is nearly right. Then long and deep ones."""
+"""Compares how `json.read` reads JSON with how Python does, for much that is right and more that is nearly right. Then long and deep ones."""
 import json, random, subprocess, sys, tempfile, time, build
 from decimal import Decimal
 failed = 0; rnd = random.Random(11)
@@ -11,7 +11,7 @@ partial def bytes (l : ByteArray) (i : Nat) (done : ByteArray) : ByteArray := if
 partial def go (input : IO.FS.Stream) (quiet : Bool) : IO Unit := do
   let line ← input.getLine
   if line.isEmpty then return
-  let j := http.jsonOf (bytes line.trimAsciiEnd.copy.toUTF8 0 .empty)
+  let j := json.readBytes (bytes line.trimAsciiEnd.copy.toUTF8 0 .empty)
   IO.println (if quiet then (if j.isSome then "some" else "none") else match j with | some j => j.line | none => "none")
   go input quiet
 def main (arguments : List String) : IO Unit := do go (← IO.getStdin) (arguments == ["quiet"])
@@ -51,7 +51,7 @@ right = [some(rnd.randrange(4)) for _ in range(5000)]
 odd = ["", " ", "nul", "nulll", "True", "NaN", "Infinity", "-", "+1", "01", "-01", "00", "1.", ".5", "1e", "1e+", "1.e1", "0x1", "1_000", "--1", "1 2", "[1,]", "[,]", "{,}", "{\"a\":1,}", "{1:2}", "{\"a\" 1}", "[1}", "{\"a\":1]", "]", "[[]", "\"", "\"\\\"", "\"\\u12\"", "\"\\u 123\"", "\"\\u+123\"", "\"\\x41\"", "\"\n\"", "'a'", "\"a\"\"b\"", "\"a\"1", "1\"a\"", "[1 2]", "// a\n1", "\ufeff1", "1\0"]
 bodies = [s.encode() for s in right + [spoil(s) for s in right for _ in range(4)] + odd] + [b'"\xff"', b'"\xc3"', b'"\xed\xa0\x80"', b"\xff\xfe1\x00"]
 with tempfile.TemporaryDirectory() as d:
-    ok, out = build.build(d, "json", PROGRAM); check("it builds", ok, out)
+    ok, out = build.build(d, "json", PROGRAM, "module\npublic import Tsunagi.Data\npublic section\nopen Tsunagi\n"); check("it builds", ok, out)
     if failed: sys.exit(1)
     def run(bodies, *a):
         r = subprocess.run([d + "/json", *a], input="".join(b.hex() + "\n" for b in bodies), capture_output=True, text=True, timeout=100)

@@ -1,7 +1,7 @@
 module
 public import Texts
 public import Std.Data.TreeMap
-public import Std.Time.DateTime
+public import Tsunagi.Data.Date
 /-! What a shared calendar is: its events, the rules by which they change, and how it all is in a file, in JSON for the browser, and in iCalendar for other programs. Plain Lean, nothing here asks Linux for anything. -/
 
 @[expose] public section
@@ -12,30 +12,29 @@ open Tsunagi
 
 `2026-12-27` for a whole day, and `2026-12-27T10:30` for a moment in it. They are what a clock on the wall shows: there is no time zone. Written like this, the earlier one is also the smaller text. -/
 
-def digits (l : List Char) : Option Nat := if !l.isEmpty && l.all (fun c => '0' ≤ c && c ≤ '9') then (String.ofList l).toNat? else none
 def daysIn (year month : Nat) : Nat :=
   if month == 2 then (if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) then 29 else 28)
   else if [4, 6, 9, 11].contains month then 30 else 31
 def readDay (l : List Char) : Option (Nat × Nat × Nat) := do
   let [a, b, c, d, '-', e, f, '-', g, h] := l | none
-  let year ← digits [a, b, c, d]; let month ← digits [e, f]; let day ← digits [g, h]
+  let number (l : List Char) := digits.read l.length (String.ofList l)
+  let year ← number [a, b, c, d]; let month ← number [e, f]; let day ← number [g, h]
   guard (1900 ≤ year && 1 ≤ month && month ≤ 12 && 1 ≤ day && day ≤ daysIn year month)
   return (year, month, day)
 def isDay (s : String) : Bool := (readDay s.toList).isSome
 def isMoment (s : String) : Bool :=
   let l := s.toList
   (readDay (l.take 10)).isSome && match l.drop 10 with
-    | ['T', a, b, ':', c, d] => (match digits [a, b], digits [c, d] with | some h, some m => h < 24 && m < 60 | _, _ => false)
+    | ['T', a, b, ':', c, d] => (match digits.read 2 (String.ofList [a, b]), digits.read 2 (String.ofList [c, d]) with | some h, some m => h < 24 && m < 60 | _, _ => false)
     | _ => false
 def dayOf (s : String) : String := String.ofList (s.toList.take 10)
-def padded (width n : Nat) : String := let s := toString n; String.ofList (List.replicate (width - s.length) '0') ++ s
 /-- The day after a day. -/
 def tomorrow (s : String) : String :=
   match readDay s.toList with
   | none => s
   | some (y, m, d) =>
     let (y, m, d) := if d < daysIn y m then (y, m, d + 1) else if m < 12 then (y, m + 1, 1) else (y + 1, 1, 1)
-    s!"{padded 4 y}-{padded 2 m}-{padded 2 d}"
+    date.text y m d
 
 /-! ## Events -/
 
@@ -68,7 +67,7 @@ def Event.same (a b : Event) : Bool :=
   a.title == b.title && a.start == b.start && a.stop == b.stop && a.repeats == b.repeats && a.till == b.till && a.color == b.color && a.note == b.note
 
 /-- For the browser. -/
-def Event.json (e : Event) : http.Json :=
+def Event.json (e : Event) : json.Value :=
   .object [("id", e.id), ("rev", e.rev), ("color", e.color), ("title", e.title), ("start", e.start), ("stop", e.stop), ("repeats", e.repeats), ("till", e.till), ("note", e.note), ("author", e.author)]
 
 /-! ## Changes -/
@@ -93,10 +92,10 @@ abbrev All := Std.TreeMap String Calendar
 def Change.told (c : Change) (seq : Nat) : ByteArray :=
   let id := toString seq
   match c with
-  | .new name => http.Json.event (.object [("name", name), ("author", "")]) "name" id
-  | .rename name author => http.Json.event (.object [("name", name), ("author", author)]) "name" id
+  | .new name => json.Value.event (.object [("name", name), ("author", "")]) "name" id
+  | .rename name author => json.Value.event (.object [("name", name), ("author", author)]) "name" id
   | .put e => { e with rev := seq }.json.event "put" id
-  | .remove event author => http.Json.event (.object [("rev", seq), ("id", event), ("author", author)]) "remove" id
+  | .remove event author => json.Value.event (.object [("rev", seq), ("id", event), ("author", author)]) "remove" id
 def keepLast : Nat := 200
 /-- The calendar after change number `seq`. -/
 def Calendar.on (c : Calendar) (seq : Nat) (change : Change) : Calendar :=
@@ -237,7 +236,7 @@ def readWish (act key : String) (body : ByteArray) : Option Wish := do
 
 def private_ (a : http.Answer) : http.Answer := (a.with "Cache-Control" "no-store").with "X-Content-Type-Options" "nosniff"
 def Outcome.answer (o : Outcome) : http.Answer :=
-  let event (e : Option Event) : http.Json := .object [("event", .option (e.map (·.json)))]
+  let event (e : Option Event) : json.Value := .object [("event", .option (e.map (·.json)))]
   private_ (match o with
     | .done e => (event e).answer
     | .conflict e => (event e).answer 409
@@ -247,7 +246,7 @@ def Outcome.answer (o : Outcome) : http.Answer :=
 
 /-- All of a calendar, for a browser that has just come. -/
 def Calendar.whole (c : Calendar) : ByteArray :=
-  http.Json.event (.object [("name", c.name), ("events", .list (c.events.toList.map (·.2.json)))]) "all" (toString c.seq)
+  json.Value.event (.object [("name", c.name), ("events", .list (c.events.toList.map (·.2.json)))]) "all" (toString c.seq)
 /-- What a browser has to hear that knows all up to change `seen`. 0: it knows nothing. -/
 def Calendar.since (c : Calendar) (seen : Nat) : ByteArray :=
   if seen == c.seq then .empty
@@ -273,8 +272,9 @@ def Event.ical (e : Event) (stamp : String) : String :=
     ++ (if e.repeats.isEmpty then [] else [s!"RRULE:FREQ={e.repeats.toUpper}{till}"])
     ++ [s!"SUMMARY:{icalText e.title}"] ++ (if e.note.isEmpty then [] else [s!"DESCRIPTION:{icalText e.note}"]) ++ ["END:VEVENT"]).map folded)
 def Calendar.ical (c : Calendar) (seconds : Nat) : String :=
-  let t := (Std.Time.DateTime.ofTimestampWithZone (.ofSecondsSinceUnixEpoch (.ofNat seconds)) .UTC).toPlainDateTime
-  let stamp := s!"{t.year}{padded 2 t.month.val.toNat}{padded 2 t.day.val.toNat}T{padded 2 t.hour.val.toNat}{padded 2 t.minute.val.toNat}{padded 2 t.second.val.toNat}Z"
+  let t := date.utc seconds
+  let two := digits.padded 2
+  let stamp := s!"{t.year}{two t.month.val.toNat}{two t.day.val.toNat}T{two t.hour.val.toNat}{two t.minute.val.toNat}{two t.second.val.toNat}Z"
   String.join (["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//tsunagi//calendar//EN", "CALSCALE:GREGORIAN", s!"X-WR-CALNAME:{icalText c.name}"].map folded)
   ++ String.join (c.events.toList.map (·.2.ical stamp)) ++ folded "END:VCALENDAR"
 

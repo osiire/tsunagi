@@ -1,6 +1,6 @@
 module
 public import MemoApp
-public import Database
+public import TsunagiPostgres
 /-! The same as `Memo.lean`, but the memos are in PostgreSQL, in the table `memo`. So several of these programs can run at once on the same
 memos, and other programs can use them too.
 
@@ -8,7 +8,7 @@ memos, and other programs can use them too.
 `PGDATABASE` and `PGPASSWORD` say the rest. Only the files for TLS are in the directory where it runs. -/
 
 @[expose] public section
-open Tsunagi
+open Tsunagi http.Html
 
 namespace memoTable
 
@@ -111,7 +111,7 @@ tsu function cannotAsk (why : text) -> ok (text : text) := ok s!"memo cannot sta
 
 /-- finds the database, and makes the table if there is none -/
 tsu part open_ (outside : outside) -> ok | failed (text : text)
-  database.setUp
+  postgresSettings.setUp most=10 answer=60000000
     | failed => cannotAsk; return failed
   planFor
   tables.poolRun seconds=10
@@ -127,7 +127,7 @@ tsu use app as safeTableApp with memoFile as memoTable, http as https, connectio
 tsu main (outside : outside)
   memoTable.open_
     | failed => print; exit status=1
-  certificate
+  tlsFiles.load
     | bad => print; exit status=1
     | none =>
       plain
@@ -140,12 +140,12 @@ tsu main (outside : outside)
     | tls =>
       split
         | new =>
-          renew
+          tlsFiles.renew
           finish
       overTls
       startOn
         | failed => print; exit status=1
-      securedBy
+      tlsFiles.securedBy
       print
       serve most=200
         | err => cannotStart; print; close it=socket; exit status=1

@@ -139,7 +139,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 |---|---|---|
 | TCP | `bindTo` or `socket reuse bind bindAll`, then `listen accept serve connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress`. Better take `net` | `Site.lean`, `Proxy.lean` |
 | TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation` | `Fetch.lean` |
-| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `MemoApp.lean` |
+| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `MemoApp.lean` |
 | gzip | `public import Tsunagi.Gzip`. `gzip.pack data=text` packs all at once, and `gzip.begin piece finish` piece by piece. Written in Lean, about 16 MB a second, and the other tasks wait meanwhile. `gzip.unpack most=1000000` unpacks what is there as a whole, and stops at `most` bytes. `packApart pieceApart unpackApart` do the same in another thread, and only the task that asks waits | `tests/pack.py` |
 | names of computers | `dns.server dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names.lean`, `Fetch.lean` |
 | the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status.lean` |
@@ -156,6 +156,19 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | the rest | `random clock after afterMilliseconds isOver sleepUntil systemInfo usage` | `Names.lean`, `Meter.lean` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
+
+## Calculations: `Tsunagi.Data`
+
+`public import Tsunagi.Data`, or only one of its files, such as `Tsunagi.Data.Json`. They are plain Lean for the inside of a `tsu function`, and ask Linux for nothing.
+
+| In Lean | is |
+|---|---|
+| `json.Value` | a value: `.object [("name", "Ann"), ("age", 7)]`. `j.line` writes it, `json.read text` and `json.readBytes bytes` read it. More is in `http/README.md` |
+| `sha256.hash bytes`, `sha256.mac key bytes`, `sha256.stretch password salt rounds` | SHA-256, HMAC and PBKDF2, 32 bytes each |
+| `base64.encode bytes`, `base64.decode text` | with `+`, `/` and `=`. What is not just as `encode` writes it is `none` |
+| `hex.encode bytes`, `hex.decode bytes`, `hex.text bytes` | small letters. `decode` takes no large ones; `hex.value` reads one digit of either kind |
+| `digits.padded 2 n`, `digits.read 2 text` | a number with at least, or with just, so many digits |
+| `date.utc seconds`, `date.text year month day` | the `Std.Time.PlainDateTime` in UTC of the seconds since 1970, and `2026-12-27` |
 
 ## Functions, cells, libraries
 
