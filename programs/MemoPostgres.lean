@@ -15,111 +15,100 @@ namespace memoTable
 /-- Numbers of PostgreSQL end there. No memo has a larger one. -/
 def largest : Nat := 9223372036854775807
 def columns : String := "id, made, changed, rev, trash, text"
-def memoIn (row : postgres.Row) (i : Nat := 0) : Option Memo :=
-  return ⟨← row.get i, ← row.get (i + 1), ← row.get (i + 2), ← row.get (i + 3), ← row.get (i + 4), ← row.get (i + 5)⟩
-/-- All with all words of the search, and `perPage` of them. If there are none, there is still a row with their number.
-The words are values: in the SQL text is only how many there are. -/
-def searching (q : String) (trash : Bool) (skip : Nat) : String × postgres.Values :=
-  let words := wordsOf q
-  let each := String.join ((List.range words.length).map fun i => s!" and strpos(key, ${i + 4}) > 0")
-  (s!"with found as (select id, changed from memo where trash = $1{each}),
-    some_ as (select id from found order by changed desc, id desc offset $2 limit $3)
-    select (select count(*) from found), {columns} from (select 1) as one left join (memo join some_ using (id)) on true order by changed desc, id desc",
-   [.bool trash, .nat (min skip largest), .nat perPage] ++ words.map .text)
+def memoIn (row : postgres.Row) : Option Memo := return ⟨← row.get 0, ← row.get 1, ← row.get 2, ← row.get 3, ← row.get 4, ← row.get 5⟩
+
+/-! What is asked, in plain Lean. Each of these is one transaction. -/
+
 /-- One memo. -/
-def getting (id : Nat) (more : String := "") : String × postgres.Values := (s!"select {columns} from memo where id = $1{more}", [.nat (min id largest)])
+def get (id : Nat) (more : String := "") : postgres.Db (Option Memo) :=
+  postgres.Db.one? s!"select {columns} from memo where id = $1{more}" [.nat (min id largest)] memoIn
+/-- How many have all words of the search, and `perPage` of them. The words are values: in the SQL text is only how many there are. -/
+def search (q : String) (trash : Bool) (skip : Nat) : postgres.Db Found := do
+  let words := wordsOf q
+  let those := "from memo where trash = $1" ++ String.join ((List.range words.length).map fun i => s!" and strpos(key, ${i + 2}) > 0")
+  let values := .bool trash :: words.map .text
+  let total ← postgres.Db.one? s!"select count(*) {those}" values (·.get 0)
+  let memos ← postgres.Db.all s!"select {columns} {those} order by changed desc, id desc offset ${words.length + 2} limit ${words.length + 3}"
+    (values ++ [.nat (min skip largest), .nat perPage]) memoIn
+  return ⟨total.getD 0, memos⟩
 
-def foundIn (rows : postgres.Rows) : Option Found := do
-  let first ← rows.rows[0]?
-  let total : Nat ← first.get 0
-  let nobody : Option Nat ← first.get 1
-  return ⟨total, ← if nobody.isNone then some [] else rows.all (memoIn · 1)⟩
-def oneIn (rows : postgres.Rows) : Option (Option Memo) := (rows.all memoIn).map (·.head?)
+abbrev MaybePage := Option ByteArray
+/-- `none`: there is no such memo. -/
+def page : View → postgres.Db MaybePage
+  | .home q skip gone => do
+    let gone ← match gone with | some id => get id | none => pure none
+    return homePage q skip gone (← search q false skip)
+  | .edit id => return (← get id).bind editPage
+  | .trash skip => return trashPage skip (← search "" true skip)
 
-tsu function tables -> ok (sql : text, values : postgres.Values) :=
-  ok "create table if not exists memo (id bigint generated always as identity primary key, made bigint not null, changed bigint not null, rev bigint not null, trash boolean not null, text text not null, key text not null)" []
-/-- whether the table is ours -/
-tsu function trying -> ok (sql : text, values : postgres.Values) := ok s!"select {columns}, key from memo limit 0" []
+inductive Done
+  | goTo (to : String)
+  | missing
+  | conflict (page : ByteArray)
+/-- Until the end of the transaction nobody else changes this memo: neither another task nor another program. -/
+def doing (act : Action) (now : Nat) : postgres.Db Done := do
+  let x ← match act.id with | some id => get id " for update" | none => pure none
+  match act.on x now with
+  | .add text =>
+    let _ ← postgres.Db.query "insert into memo (made, changed, rev, trash, text, key) values ($1, $1, 1, false, $2, $3)" [.nat now, .text text, .text (keyOf text)]
+    return .goTo "/"
+  | .put x to =>
+    let _ ← postgres.Db.query "update memo set changed = $2, rev = $3, trash = $4, text = $5, key = $6 where id = $1"
+      [.nat x.id, .nat x.changed, .nat x.rev, .bool x.trash, .text x.text, .text (keyOf x.text)]
+    return .goTo to
+  | .purge id =>
+    let _ ← postgres.Db.query "delete from memo where id = $1" [.nat id]
+    return .goTo "/trash"
+  | .nothing to => return .goTo to
+  | .missing => return .missing
+  | .conflict page => return .conflict page
 
-/-- what a page needs first: all that it shows, or the memo that was just thrown away -/
-tsu function first (view : View) -> last (sql : text, values : postgres.Values) | gone (sql : text, values : postgres.Values) :=
-  match view with
-  | .home _ _ (some id) => let (sql, values) := getting id; gone sql values
-  | .home q skip none => let (sql, values) := searching q false skip; last sql values
-  | .edit id => let (sql, values) := getting id; last sql values
-  | .trash skip => let (sql, values) := searching "" true skip; last sql values
-abbrev MaybeMemo := Option Memo
-tsu function nobody -> ok (gone : MaybeMemo) := ok none
-/-- then the page without it -/
-tsu function second (view : View, rows : postgres.Rows) -> ok (gone : MaybeMemo, sql : text, values : postgres.Values) :=
-  let (sql, values) := match view with | .home q skip _ => searching q false skip | _ => searching "" false 0
-  ok ((oneIn rows).bind id) sql values
-tsu function pageIn (view : View, gone : MaybeMemo, rows : postgres.Rows) -> ok (data : bytes) | missing | bad (why : text) :=
-  let strange := "The table is not as this program has made it."
-  match view with
-  | .home q skip _ => match foundIn rows with | some f => ok (homePage q skip gone f) | none => bad strange
-  | .trash skip => match foundIn rows with | some f => ok (trashPage skip f) | none => bad strange
-  | .edit _ => match oneIn rows with
-    | some x => match x.bind editPage with | some p => ok p | none => missing
-    | none => bad strange
+/-- Makes the table if there is none, and sees whether it is ours. -/
+def table : postgres.Db Nat := do
+  let _ ← postgres.Db.query "create table if not exists memo (id bigint generated always as identity primary key, made bigint not null, changed bigint not null, rev bigint not null, trash boolean not null, text text not null, key text not null)"
+  postgres.Db.change s!"select {columns}, key from memo limit 0"
+
+/-! And who carries it out. -/
+
+tsu plans pages of MaybePage
+tsu plans changes of Done
+tsu plans tables of nat
+tsu function planOf (view : View) -> ok (plan : pages.Plan) := ok (page view)
+tsu function planTo (act : Action, seconds : nat) -> ok (plan : changes.Plan) := ok (doing act seconds)
+tsu function planFor -> ok (plan : tables.Plan) := ok table
 
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
+/-- instead of what the plan says, as that has SQL in it -/
+tsu function strange -> ok (why : text) := ok "The table is not as this program has made it."
 tsu function noPage (why : text) -> ok (data : bytes) :=
   ok (pageOf "503 Service Unavailable" "Memos" "" (notice (fixed "<strong>The database does not answer.</strong> " ++ esc why)))
+tsu function pageIn (result : MaybePage) -> ok (data : bytes) | missing := match result with | some p => ok p | none => missing
 /-- a page with memos. To ask twice does no harm, but whoever sits before the browser can do that -/
 tsu part render (view : View) -> ok (data : bytes) | missing | failed (data : bytes)
-  first
-    | last => nobody
-    | gone =>
-      postgres.poolQuery seconds=10
-        | none | lost => noPage; return failed
-        | refused => whyOf; noPage; return failed
-      second
-  postgres.poolQuery seconds=10
-    | none | lost => noPage; return failed
+  planOf
+  pages.poolRun seconds=10
+    | none | lost | unknown => noPage; return failed
     | refused => whyOf; noPage; return failed
+    | failed => strange; noPage; return failed
   pageIn
     | missing => return missing
-    | bad => noPage; return failed
   return ok
 
-/-- until the end of the transaction, nobody else changes this memo: neither another task nor another program -/
-tsu function about (act : Action) -> new | old (sql : text, values : postgres.Values) :=
-  match act.id with | none => new | some id => let (sql, values) := getting id " for update"; old sql values
-tsu function noRows -> ok (rows : postgres.Rows) := ok {}
-tsu function decide (act : Action, rows : postgres.Rows, seconds : nat) -> write (sql : text, values : postgres.Values, to : text) | nothing (to : text) | missing | conflict (data : bytes) | bad (why : text) :=
-  match oneIn rows with
-  | none => bad "The table is not as this program has made it."
-  | some x => match act.on x seconds with
-    | .add text => write "insert into memo (made, changed, rev, trash, text, key) values ($1, $1, 1, false, $2, $3)" [.nat seconds, .text text, .text (keyOf text)] "/"
-    | .put x to => write "update memo set changed = $2, rev = $3, trash = $4, text = $5, key = $6 where id = $1" [.nat x.id, .nat x.changed, .nat x.rev, .bool x.trash, .text x.text, .text (keyOf x.text)] to
-    | .purge id => write "delete from memo where id = $1" [.nat id] "/trash"
-    | .nothing to => nothing to | .missing => missing | .conflict p => conflict p
 tsu function notSaved (act : Action, why : text) -> ok (data : bytes) := ok (act.again (esc why))
 tsu function unsure (act : Action, why : text) -> ok (data : bytes) := ok (act.again (esc why) (sure := false))
-
+tsu function said (result : Done) -> done (to : text) | missing | conflict (data : bytes) :=
+  match result with | .goTo to => done to | .missing => missing | .conflict p => conflict p
 /-- does it, and says where the browser goes then -/
 tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (data : bytes) | failed (data : bytes)
-  postgres.poolBegin seconds=10
-    | none => notSaved; return failed
-  about
-    | new => noRows
-    | old =>
-      postgres.poolQueryIn seconds=10
-        | lost => notSaved; return failed
-        | refused => postgres.poolUndo seconds=10; whyOf; notSaved; return failed
-  decide
-    | nothing => postgres.poolRollback seconds=10; return done
-    | missing => postgres.poolRollback seconds=10; return missing
-    | conflict => postgres.poolRollback seconds=10; return conflict
-    | bad => postgres.poolRollback seconds=10; notSaved; return failed
-    | write =>
-      postgres.poolQueryIn seconds=10
-        | lost => notSaved; return failed
-        | refused => postgres.poolUndo seconds=10; whyOf; notSaved; return failed
-      postgres.poolCommit seconds=10
-        | refused => whyOf; notSaved; return failed
-        | unknown => unsure; return failed
+  planTo
+  changes.poolRun seconds=10
+    | none | lost => notSaved; return failed
+    | refused => whyOf; notSaved; return failed
+    | failed => strange; notSaved; return failed
+    | unknown => unsure; return failed
+  said
+    | missing => return missing
+    | conflict => return conflict
   return done
 
 /-- A page can have `perPage` memos, and each up to a million bytes. -/
@@ -146,14 +135,11 @@ tsu part open_ (outside : outside) -> ok | failed (text : text)
   serverOf
     | bad => return failed
   postgres.setUpPool
-  tables
-  postgres.poolQuery seconds=10
-    | none | lost => cannotAsk; return failed
+  planFor
+  tables.poolRun seconds=10
+    | none | lost | unknown => cannotAsk; return failed
     | refused => whyOf; cannotAsk; return failed
-  trying
-  postgres.poolQuery seconds=10
-    | none | lost => cannotAsk; return failed
-    | refused => whyOf; cannotAsk; return failed
+    | failed => strange; cannotAsk; return failed
   return ok
 
 end memoTable

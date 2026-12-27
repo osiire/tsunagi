@@ -111,6 +111,8 @@ or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMov
 - If a plan is `refused` with `40P01` or `40001`, it was in the way of another one. As nothing was kept, it can be run again; nothing here does so by itself.
 - `plan.pretend answer state` runs it with a function in place of the server: for tests without one, and for proofs that hold whatever the server says.
 
+`../programs/MemoPostgres.lean` is an example.
+
 `mark`, `unmark` and `undoToMark` do the same as `tryQuery` for parts, and `poolMark`, `poolUnmark` and `poolUndoToMark` for the pool.
 
 ## Many at once: the pool
@@ -132,7 +134,7 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
 - Before one is used again, it is looked whether the server has ended it. So after a new start of PostgreSQL the program simply goes on.
 - What `set`, `listen` or a temporary table leaves behind in a connection, the next one finds there.
 
-`../programs/MemoPostgres.lean` is an example.
+`../tests/postgres/Pool.lean` uses these parts alone, and `../programs/MemoPostgres.lean` through plans.
 
 ## Values
 
