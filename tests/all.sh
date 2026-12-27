@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18270 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18272 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -66,6 +66,8 @@ run postgres python3 -B tests/postgres.py 18243
 run postgrestls python3 -B tests/postgres.py 18247 tls
 run apart python3 -B tests/apart.py 18256
 run crossing python3 -B tests/crossing.py 18258
+run both python3 -B tests/both.py 18271
+run bothtls python3 -B tests/both.py 18272 tls
 run states python3 -B tests/states.py 18232
 run fuzz fuzz Files.Main
 run fuzzpool fuzz Front.Main

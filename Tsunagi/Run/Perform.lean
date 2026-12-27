@@ -106,7 +106,7 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← (Call.endSending h.fd).ask with
     | .ok _ => return .did ⟨0, h, ()⟩
     | .error e => return .did ⟨1, h, .of e, ()⟩
-  | _, .receive, (h, most, _) | _, .receiveLast, (h, most, _) => do
+  | _, .receive, (h, most, _) | _, .receiveLast, (h, most, _) | _, .receiveUnsent, (h, most, _) => do
     match ← (Call.recv .socket h.fd (piece most)).ask with
     | .ok data => return .did (if data.isEmpty then ⟨1, h, ()⟩ else ⟨0, h, data, ()⟩)
     | .error e => return .did (if passing e then ⟨2, h, ()⟩ else ⟨3, h, .of e, ()⟩)
@@ -215,7 +215,7 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
         match ← (Call.endSending h.sent.fd).ask with
         | .ok _ => return .did ⟨0, h.sent, ()⟩
         | .error e => return .did ⟨1, h.sent, .of e, ()⟩
-  | _, .receiveSecure _, (h, most, _) => do
+  | _, .receiveSecure _, (h, most, _) | _, .receiveUnsentSecure _, (h, most, _) => do
     let some s := h.session | return .did ⟨4, h, .impossible, ()⟩
     match ← tls (.tlsRead s) with
     | .error why => return .did ⟨4, h, why, ()⟩
@@ -553,7 +553,7 @@ where
   /-- Once, until it is ready. -/
   watch (h : Handle) (direction : Direction) : Talk (Except UInt32 UInt32) :=
     (Call.epollCtl epoll (if h.known then .change else .add) h.fd
-      (0x40000000 ||| match direction with | .readable => 1 | .writable => 4) (.ofNat id)).ask
+      (0x40000000 ||| match direction with | .readable => 1 | .writable => 4 | .either => 5) (.ofNat id)).ask
 
 /-! ## What the types say about the kernel -/
 
@@ -897,6 +897,17 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     · split
       · exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
       · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., rfl, w⟩, trivial⟩
+  case receiveUnsent =>
+    obtain ⟨h, most, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
+    simp only [Res.thing] at ho
+    have st : o'.phase = .connected ∧ o'.nonblocking = true := by simpa [Res.true, Thing.holds] using tr
+    simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, Way.receives, Way.stays, Bool.or_false, Bool.true_or, Bool.and_true, Kernel.is, ho, Option.any_some, st, piece_pos, beq_self_eq_true, Bool.true_or, Bool.or_true, Bool.and_self, after.eq_def, failed, true_and]
+    refine ⟨fun data _ x => ?_, fun e => ?_⟩
+    · split at x <;> cases x
+      split <;> exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
+    · split
+      · exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
+      · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., rfl, w⟩, trivial⟩
   case send =>
     obtain ⟨h, data, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho
@@ -1114,6 +1125,39 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case receiveSecure =>
     obtain ⟨h, most, _⟩ := e; obtain ⟨E, _⟩ := all
     have H : Holds bases k (.base .unsent) h := Holds.unsent E
+    simp only [perform.eq_def]; split
+    case h_2 => exact good_same once rfl ⟨H.closable, trivial⟩
+    simp only [Talk.safe_bind']
+    refine Talk.safe_mono (tls_safe rfl (fun _ _ h => by cases h; rfl) fun _ => rfl) fun r k' e => ?_
+    subst e
+    match r with
+    | .error _ => exact good_same once rfl ⟨H.closable, trivial⟩
+    | .ok none => exact good_same once rfl ⟨E, trivial⟩
+    | .ok (some data) =>
+      simp only; split
+      · exact good_same once rfl ⟨E, trivial⟩
+      simp only [Talk.safe_bind']
+      refine Talk.safe_mono (pullSome_safe H _) fun r k' p => ?_
+      match r, p with
+      | .error _, ⟨o', e, p⟩ => exact good_one _ e rfl ⟨p, trivial⟩
+      | .ok none, p => cases p; exact good_same once rfl ⟨E, trivial⟩
+      | .ok (some came), p =>
+        cases p; simp only; split
+        · exact good_same once rfl ⟨H.closable, trivial⟩
+        simp only [Talk.safe_bind']
+        refine Talk.safe_mono (tls_safe rfl (fun _ _ h => by cases h; rfl) fun _ => rfl) fun r k' e => ?_
+        subst e; cases r
+        · exact good_same once rfl ⟨H.closable, trivial⟩
+        simp only [Talk.safe_bind']
+        refine Talk.safe_mono (tls_safe rfl (fun _ _ h => by cases h; rfl) fun _ => rfl) fun r k' e => ?_
+        subst e
+        match r with
+        | .error _ => exact good_same once rfl ⟨H.closable, trivial⟩
+        | .ok none => exact good_same once rfl ⟨E, trivial⟩
+        | .ok (some data) => simp only; split <;> exact good_same once rfl ⟨E, trivial⟩
+  case receiveUnsentSecure =>
+    obtain ⟨h, most, _⟩ := e; obtain ⟨E, _⟩ := all
+    have H : Holds bases k (.base .unsent) h := E
     simp only [perform.eq_def]; split
     case h_2 => exact good_same once rfl ⟨H.closable, trivial⟩
     simp only [Talk.safe_bind']

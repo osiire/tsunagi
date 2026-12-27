@@ -76,6 +76,24 @@ tsu part receiveSome (conn : secure, seconds : nat) -> got (conn : secure, data 
       | timeout => net.tooSlow; return failed
       | err => return failed
 
+/-- the next piece, though not all that we `send` has gone out yet: takes what comes, and sends more whenever the other side takes some. After `got` call it again, until `sent`. Two that both only send, and take nothing meanwhile, wait for each other forever, so whoever sends much to somebody who also sends much needs this and not `sendAll` -/
+tsu part receiveWhileSending (conn : unsentSecure, most : nat, deadline : time) -> sent (conn : secure) | got (conn : unsentSecure, data : bytes) | eof (conn : unsentSecure) | late (conn : unsentSecure) | cut (conn : handle) | failed (conn : handle, why : reason)
+  repeat
+    sendRest
+      | done => return sent
+      | err => return failed
+      | part =>
+        receive
+          | got => return got
+          | eof => return eof
+          | cut => return cut
+          | err => return failed
+          | again =>
+            waitEither
+              | ready => continue
+              | timeout => return late
+              | err => return failed
+
 /-- says that this was all, and closes. If the other side has not taken what we sent, it has 10 seconds for that -/
 tsu part close (conn : secure) -> closed
   after seconds=10
@@ -198,6 +216,24 @@ tsu part receiveOrTold (conn : served, most : nat, key : nat, deadline : time) -
       | told => return told
       | timeout => return late
       | err => return failed
+
+/-- the next piece, though not all that we `send` has gone out yet: takes what comes, and sends more whenever the other side takes some. After `got` call it again, until `sent`. Two that both only send, and take nothing meanwhile, wait for each other forever, so whoever sends much to somebody who also sends much needs this and not `sendAll` -/
+tsu part receiveWhileSending (conn : unsentServed, most : nat, deadline : time) -> sent (conn : served) | got (conn : unsentServed, data : bytes) | eof (conn : unsentServed) | late (conn : unsentServed) | failed (conn : handle, why : reason)
+  repeat
+    sendRest
+      | done => return sent
+      | err => return failed
+      | part =>
+        receive
+          | got => return got
+          | eof => return eof
+          | cut => brokenOff; return failed
+          | err => return failed
+          | again =>
+            waitEither
+              | ready => continue
+              | timeout => return late
+              | err => return failed
 
 /-- the next piece; `eof`: the other side has said that this was all; `failed`: an error, an end without that, or nothing for `seconds` -/
 tsu part receiveSome (conn : served, seconds : nat) -> got (conn : served, data : bytes) | eof (conn : served) | failed (conn : handle, why : reason)

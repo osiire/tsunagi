@@ -94,6 +94,23 @@ tsu part receiveOrTold (conn : connection, most : nat, key : nat, deadline : tim
       | timeout => return late
       | err => return failed
 
+/-- the next piece, though not all that we `send` has gone out yet: takes what comes, and sends more whenever the other side takes some. After `got` call it again, until `sent`. Two that both only send, and take nothing meanwhile, wait for each other forever, so whoever sends much to somebody who also sends much needs this and not `sendAll` -/
+tsu part receiveWhileSending (conn : unsent, most : nat, deadline : time) -> sent (conn : connection) | got (conn : unsent, data : bytes) | eof (conn : unsent) | late (conn : unsent) | failed (conn : handle, why : reason)
+  repeat
+    sendRest
+      | done => return sent
+      | err => return failed
+      | part =>
+        receive
+          | got => return got
+          | eof => return eof
+          | err => return failed
+          | again =>
+            waitEither
+              | ready => continue
+              | timeout => return late
+              | err => return failed
+
 /-- the next piece; `eof`: the other side has ended, `failed`: an error, or nothing for `seconds` -/
 tsu part receiveSome (conn : connection, seconds : nat) -> got (conn : connection, data : bytes) | eof (conn : connection) | failed (conn : handle, why : reason)
   after

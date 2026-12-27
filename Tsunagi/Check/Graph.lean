@@ -31,7 +31,7 @@ def Ty.goes (bases : List Res) : Ty → Bool
 def Ctx.goes (bases : List Res) (Γ : Ctx) : Bool := Γ.all fun (_, t) => t.goes bases
 def Sig.goes (bases : List Res) (s : Sig) : Bool := s.needs.goes bases && s.outs.all (·.2.goes bases)
 
-inductive Direction | readable | writable deriving DecidableEq, Repr
+inductive Direction | readable | writable | either deriving DecidableEq, Repr
 
 namespace Short
 abbrev v (x : String) (t : Val) : String × Ty := (x, .val t)
@@ -71,6 +71,10 @@ inductive Act : Sig → Type
   /-- The same after `endSending`. -/
   | receiveLast : Act ⟨[r "conn" .receiving, v "most" .nat], [("got", [r "conn" .receiving, v "data" .bytes]),
       ("eof", [r "conn" .receiving]), ("again", [r "conn" .receiving]), ("err", [r "conn" .handle, v "why" .reason])]⟩
+  /-- The same in the middle of sending: what Linux has not taken yet stays in the connection. Who waits for the other side to take
+  something, and takes nothing meanwhile, may wait for one that does the same. -/
+  | receiveUnsent : Act ⟨[r "conn" .unsent, v "most" .nat], [("got", [r "conn" .unsent, v "data" .bytes]),
+      ("eof", [r "conn" .unsent]), ("again", [r "conn" .unsent]), ("err", [r "conn" .handle, v "why" .reason])]⟩
   /-- Tells the other side that nothing more will come. What it still sends can be received. -/
   | endSending : Act ⟨[r "conn" .connection], [("ok", [r "conn" .receiving]), ("err", [r "conn" .handle, v "why" .reason])]⟩
   /-- `part`: Linux has not taken all of it. The rest is in the connection. Wait until it is writable, and
@@ -120,6 +124,9 @@ inductive Act : Sig → Type
   came may not be all. `most` is about what Linux gives. -/
   | receiveSecure (peer : Peer) : Act ⟨[b "conn" (.secure peer), v "most" .nat], [("got", [b "conn" (.secure peer), v "data" .bytes]), ("eof", [b "conn" (.secure peer)]),
       ("cut", [r "conn" .handle]), ("again", [b "conn" (.secure peer)]), ("err", [r "conn" .handle, v "why" .reason])]⟩
+  /-- The same in the middle of sending. -/
+  | receiveUnsentSecure (peer : Peer) : Act ⟨[b "conn" (.unsentSecure peer), v "most" .nat], [("got", [b "conn" (.unsentSecure peer), v "data" .bytes]), ("eof", [b "conn" (.unsentSecure peer)]),
+      ("cut", [r "conn" .handle]), ("again", [b "conn" (.unsentSecure peer)]), ("err", [r "conn" .handle, v "why" .reason])]⟩
   /-- If it is ready, that counts, even if the time is over. So a stream that never pauses never leads to `timeout`: ask
   `isOver` as well if the whole must end in time. -/
   | wait (direction : Direction) (kind : Thing) (can : kind.waits = true) : Act ⟨[b "conn" kind, v "deadline" .time],
@@ -321,9 +328,9 @@ def acts : List (String × Sigma Act) :=
   [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo⟩), ("listen", ⟨_, .listen⟩),
    ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
-   ("receive", ⟨_, .receiveLast⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
+   ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
    ("handshake", ⟨_, .handshake .known⟩), ("handshake", ⟨_, .handshake .anybody⟩), ("endSecure", ⟨_, .endSecure .known⟩), ("endSecure", ⟨_, .endSecure .anybody⟩),
-   ("send", ⟨_, .sendSecure .known⟩), ("send", ⟨_, .sendSecure .anybody⟩), ("sendRest", ⟨_, .sendRestSecure .known⟩), ("sendRest", ⟨_, .sendRestSecure .anybody⟩), ("receive", ⟨_, .receiveSecure .known⟩), ("receive", ⟨_, .receiveSecure .anybody⟩), ("after", ⟨_, .after⟩), ("openFile", ⟨_, .openFile .below⟩), ("openFile", ⟨_, .openFile .anywhere⟩),
+   ("send", ⟨_, .sendSecure .known⟩), ("send", ⟨_, .sendSecure .anybody⟩), ("sendRest", ⟨_, .sendRestSecure .known⟩), ("sendRest", ⟨_, .sendRestSecure .anybody⟩), ("receive", ⟨_, .receiveSecure .known⟩), ("receive", ⟨_, .receiveSecure .anybody⟩), ("receive", ⟨_, .receiveUnsentSecure .known⟩), ("receive", ⟨_, .receiveUnsentSecure .anybody⟩), ("after", ⟨_, .after⟩), ("openFile", ⟨_, .openFile .below⟩), ("openFile", ⟨_, .openFile .anywhere⟩),
    ("fileSize", ⟨_, .fileSize⟩), ("readFile", ⟨_, .readFile⟩), ("close", ⟨_, .close⟩),
    ("loadFile", ⟨_, .loadFile⟩), ("loadFile", ⟨_, .loadAt⟩), ("saveFile", ⟨_, .saveFile⟩), ("saveFile", ⟨_, .saveAt false⟩),
    ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
@@ -346,6 +353,8 @@ def acts : List (String × Sigma Act) :=
    ("limitMemory", ⟨_, .limit .memory⟩), ("limitOpen", ⟨_, .limit .files⟩), ("limitProcesses", ⟨_, .limit .processes⟩),
    ("limitFileSize", ⟨_, .limit .fileSize⟩), ("limitProcessor", ⟨_, .limit .processor⟩), ("systemInfo", ⟨_, .systemInfo⟩),
    ("usage", ⟨_, .usage⟩), ("diskSpace", ⟨_, .diskSpace .below⟩), ("diskSpace", ⟨_, .diskSpace .anywhere⟩)] ++ waits "waitRead" .readable ++ waits "waitWrite" .writable
+  -- Only in the middle of sending: all else is writable nearly always, so this would not wait.
+  ++ [("waitEither", ⟨_, .wait .either .unsent rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .known) rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .anybody) rfl⟩)]
   ++ Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ("waitReadOrTold", ⟨_, .waitReadOrTold t can⟩) else none
 
 /-! ## Functions -/
