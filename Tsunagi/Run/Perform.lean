@@ -151,6 +151,19 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← tls (.tlsGreet identity) with
     | .ok s => return .did ⟨0, { h with session := some s }, ()⟩
     | .error why => return .did ⟨1, h, why, ()⟩
+  | _, .offer _, (h, protocols, _) => do
+    let some s := h.session | return .did ⟨1, h, .impossible, ()⟩
+    if protocols.any (fun p => p.isEmpty || p.utf8ByteSize > 255) then return .did ⟨1, h, .impossible, ()⟩ else
+    match ← tls (.tlsOffer s (protocols.foldl (fun out p => out.push p.utf8ByteSize.toUInt8 ++ p.toUTF8) .empty)) with
+    | .ok _ => return .did ⟨0, h, ()⟩
+    | .error why => return .did ⟨1, h, why, ()⟩
+  | _, .agreed _, (h, _) => do
+    let some s := h.session | return .did ⟨1, h, ()⟩
+    match ← tls (.tlsAgreed s) with
+    | .ok name => match String.fromUTF8? name with
+      | some name => return .did (if name.isEmpty then ⟨1, h, ()⟩ else ⟨0, h, name, ()⟩)
+      | none => return .did ⟨1, h, ()⟩
+    | .error _ => return .did ⟨1, h, ()⟩
   | _, .handshake _, (h, _) => do
     let some s := h.session | return .did ⟨3, h, .impossible, ()⟩
     if h.from_ < h.rest.size then
@@ -997,6 +1010,31 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     subst e; cases r
     · exact good_same once rfl ⟨H.closable, trivial⟩
     · exact good_same once rfl ⟨H, trivial⟩
+  case offer =>
+    obtain ⟨h, protocols, _⟩ := e; obtain ⟨H, _⟩ := all
+    replace H : Holds bases k (.base .unsent) h := H
+    simp only [perform.eq_def]; split
+    case h_2 => exact good_same once rfl ⟨H.closable, trivial⟩
+    split
+    · exact good_same once rfl ⟨H.closable, trivial⟩
+    simp only [Talk.safe_bind']
+    refine Talk.safe_mono (tls_safe rfl (fun _ _ h => by cases h; rfl) fun _ => rfl) fun r k' e => ?_
+    subst e; cases r
+    · exact good_same once rfl ⟨H.closable, trivial⟩
+    · exact good_same once rfl ⟨H, trivial⟩
+  case agreed =>
+    obtain ⟨h, _⟩ := e; obtain ⟨E, _⟩ := all
+    replace E : Holds bases k (.base .connection) h := E
+    simp only [perform.eq_def]; split
+    case h_2 => exact good_same once rfl ⟨E, trivial⟩
+    simp only [Talk.safe_bind']
+    refine Talk.safe_mono (tls_safe rfl (fun _ _ h => by cases h; rfl) fun _ => rfl) fun r k' e => ?_
+    subst e; cases r
+    · exact good_same once rfl ⟨E, trivial⟩
+    next name =>
+    dsimp only; split
+    · split <;> exact good_same once rfl ⟨E, trivial⟩
+    · exact good_same once rfl ⟨E, trivial⟩
   case handshake =>
     obtain ⟨h, _⟩ := e; obtain ⟨H, _⟩ := all
     replace H : Holds bases k (.base .unsent) h := H

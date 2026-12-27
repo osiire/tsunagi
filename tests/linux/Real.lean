@@ -48,7 +48,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
   | _, .crew .. => "crew" | _, .thread _ => "thread" | _, @Call.hand .. => "hand" | _, @Call.nextJob .. => "nextJob" | _, @Call.report .. => "report" | _, @Call.reports .. => "reports"
   | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
-  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
+  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
 
 /-- The descriptor that an answer gives. -/
 def given : {α : Type} → Call α → α → List UInt32

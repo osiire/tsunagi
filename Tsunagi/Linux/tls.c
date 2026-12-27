@@ -85,6 +85,9 @@ typedef struct asn1_string_st ASN1_STRING;
   F(const char *, SSL_get_servername, (const SSL *, int)) \
   F(int, SSL_set_ex_data, (SSL *, int, void *)) \
   F(void *, SSL_get_ex_data, (const SSL *, int)) \
+  F(int, SSL_set_alpn_protos, (SSL *, const unsigned char *, unsigned)) \
+  F(void, SSL_CTX_set_alpn_select_cb, (SSL_CTX *, int (*)(SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned, void *), void *)) \
+  F(void, SSL_get0_alpn_selected, (const SSL *, const unsigned char **, unsigned *)) \
   F(int, X509_check_host, (X509 *, const char *, size_t, unsigned, char **)) \
   F(OPENSSL_STACK *, SSL_get0_verified_chain, (const SSL *)) \
   F(OPENSSL_STACK *, OPENSSL_sk_new_null, (void)) \
@@ -169,13 +172,20 @@ static void drop(struct own *w) {
   for (int i = 0; i < w->count; i++) lib.SSL_CTX_free(w->each[i]);
   free(w);
 }
+// What a session of a server has besides: whose it is, and which protocols it speaks, the best first, each with its length before it.
+struct side {
+  struct own *own;
+  size_t size;
+  unsigned char speaks[256];
+};
 static lean_external_class *trusts, *owns, *sessions;
 static void end_trust(void *p) { lib.SSL_CTX_free(p); }
 static void end_own(void *p) { drop(p); }
 static void end_session(void *p) {
-  struct own *w = lib.SSL_get_ex_data(p, 0);
+  struct side *w = lib.SSL_get_ex_data(p, 0);
   lib.SSL_free(p);
-  drop(w);
+  if (w) drop(w->own);
+  free(w);
 }
 static void nothing(void *p, b_lean_obj_arg f) { (void)p, (void)f; }
 static SSL *session(b_lean_obj_arg o) { return lean_get_external_data(o); }
@@ -243,7 +253,8 @@ lean_obj_res tsunagi_tls_trust(b_lean_obj_arg pem) {
 // The client has said which name it wants. Is there a certificate for it, that one is shown, and else the first.
 static int choose(SSL *s, int *alert, void *p) {
   (void)alert, (void)p;
-  struct own *w = lib.SSL_get_ex_data(s, 0);
+  struct side *side = lib.SSL_get_ex_data(s, 0);
+  struct own *w = side ? side->own : NULL;
   const char *name = lib.SSL_get_servername(s, 0);
   if (!w || w->count < 2 || !name) return 3 /* nothing to say about it */;
   for (int i = 0; i < w->count; i++)
@@ -252,6 +263,21 @@ static int choose(SSL *s, int *alert, void *p) {
       return 0;
     }
   return 3;
+}
+
+// The client has said which protocols it speaks. The first of ours that is among them counts.
+static int pick(SSL *s, const unsigned char **out, unsigned char *size, const unsigned char *in, unsigned n, void *p) {
+  (void)p;
+  struct side *w = lib.SSL_get_ex_data(s, 0);
+  if (!w || !w->size) return 3 /* nothing to say about it */;
+  for (size_t i = 0; i < w->size; i += 1 + w->speaks[i])
+    for (unsigned j = 0; j < n; j += 1 + in[j])
+      if (in[j] == w->speaks[i] && j + 1 + in[j] <= n && !memcmp(in + j + 1, w->speaks + i + 1, in[j])) {
+        *out = in + j + 1;
+        *size = in[j];
+        return 0;
+      }
+  return 2 /* an alert */;
 }
 
 // The key must belong to the first certificate. It must not have a password.
@@ -276,6 +302,7 @@ lean_obj_res tsunagi_tls_identity(b_lean_obj_arg certificates, b_lean_obj_arg ke
   lib.EVP_PKEY_free(k);
   lib.ERR_clear_error();
   ok = ok && lib.SSL_CTX_callback_ctrl(c, 53 /* when the name is known: */, (void (*)(void))choose);
+  if (ok) lib.SSL_CTX_set_alpn_select_cb(c, pick, NULL);
   struct own *w = ok ? malloc(sizeof *w + sizeof c) : NULL;
   if (!w) {
     lib.SSL_CTX_free(c);
@@ -331,14 +358,40 @@ lean_obj_res tsunagi_tls_begin(b_lean_obj_arg trust, b_lean_obj_arg host) {
 lean_obj_res tsunagi_tls_greet(b_lean_obj_arg identity) {
   struct own *w = lean_get_external_data(identity);
   SSL *s = end_of(w->each[0]);
-  if (!s || !lib.SSL_set_ex_data(s, 0, w)) {
+  struct side *side = calloc(1, sizeof *side);
+  if (!s || !side || !lib.SSL_set_ex_data(s, 0, side)) {
+    free(side);
     lib.SSL_free(s);
     return fail(ENOMEM);
   }
   __atomic_add_fetch(&w->uses, 1, __ATOMIC_RELAXED);
+  side->own = w;
   lib.SSL_set_accept_state(s);
   lib.ERR_clear_error();
   return wrap(1, lean_alloc_external(sessions, s));
+}
+// Which protocols we speak over it, before the first step: ALPN. `names` are the names, each with its length before it.
+lean_obj_res tsunagi_tls_offer(b_lean_obj_arg o, b_lean_obj_arg names) {
+  SSL *s = session(o);
+  struct side *w = lib.SSL_get_ex_data(s, 0);
+  const unsigned char *p = lean_sarray_cptr(names);
+  size_t n = lean_sarray_size(names), i = 0;
+  while (i < n && p[i]) i += 1 + p[i];
+  if (!n || n > sizeof w->speaks || i != n) return fail(EINVAL);
+  if (w) {
+    memcpy(w->speaks, p, n);
+    w->size = n;
+  } else if (lib.SSL_set_alpn_protos(s, p, n)) return fail(ENOMEM);
+  return wrap(1, lean_box_uint32(0));
+}
+// On which one both have agreed, or nothing.
+lean_obj_res tsunagi_tls_agreed(b_lean_obj_arg o) {
+  const unsigned char *p = NULL;
+  unsigned n = 0;
+  lib.SSL_get0_alpn_selected(session(o), &p, &n);
+  lean_object *a = lean_alloc_sarray(1, n, n);
+  if (n) memcpy(lean_sarray_cptr(a), p, n);
+  return wrap(1, a);
 }
 
 // 1: all from now on is secret, and if we have called, the other side is who it should be. 0: we need more from it.

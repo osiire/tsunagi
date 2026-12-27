@@ -100,6 +100,8 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_tls_lists"] opaque tlsLists (session : @& Session) : Out ByteArray
 @[extern "tsunagi_linux_tls_revoked"] opaque tlsRevoked (session : @& Session) (lists : @& ByteArray) : Out UInt32
 @[extern "tsunagi_linux_tls_greet"] opaque tlsGreet (identity : @& Identity) : Out Session
+@[extern "tsunagi_linux_tls_offer"] opaque tlsOffer (session : @& Session) (names : @& ByteArray) : Out UInt32
+@[extern "tsunagi_linux_tls_agreed"] opaque tlsAgreed (session : @& Session) : Out ByteArray
 @[extern "tsunagi_linux_tls_shake"] opaque tlsShake (session : @& Session) : Out UInt32
 @[extern "tsunagi_linux_tls_give"] opaque tlsGive (session : @& Session) (bytes : @& ByteArray) : Out UInt32
 @[extern "tsunagi_linux_tls_take"] opaque tlsTake (session : @& Session) : Out ByteArray
@@ -206,6 +208,8 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .tlsLists session => Sys.tlsLists session
   | _, .tlsRevoked session lists => Sys.tlsRevoked session lists
   | _, .tlsGreet identity => Sys.tlsGreet identity
+  | _, .tlsOffer session names => Sys.tlsOffer session names
+  | _, .tlsAgreed session => Sys.tlsAgreed session
   | _, .tlsShake session => Sys.tlsShake session
   | _, .tlsGive session bytes => Sys.tlsGive session bytes
   | _, .tlsTake session => Sys.tlsTake session

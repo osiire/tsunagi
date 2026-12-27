@@ -14,13 +14,8 @@ namespace Tsunagi.tls
 tsu function library -> ok (version : text) | missing :=
   match Linux.opensslVersion 0 with | "" => missing | v => ok v
 
-/-- makes a new connection secure, such as one of `net.connectTo` or `dns.connectTo`. The other side must have a certificate for `host`, which is a name or an IP address, from somebody in `trust`. Whether that was called back since is not asked here: go on with `revocation.check` in `tsunagi-http` -/
-tsu part agree (conn : connection, host : text, trust : trust, seconds : nat) -> ok (conn : secure) | failed (why : reason)
-  -- Small messages go out at once, and do not wait until the other side has said that it has the last one.
-  noDelay
-    | err => close it=conn; return failed
-  secure
-    | err => close it=conn; return failed
+/-- all steps of the agreement -/
+tsu part shake (conn : securing, seconds : nat) -> ok (conn : secure) | failed (why : reason)
   after
   repeat
     isOver
@@ -38,6 +33,32 @@ tsu part agree (conn : connection, host : text, trust : trust, seconds : nat) ->
           | ready => continue
           | timeout => close it=conn; net.tooSlow; return failed
           | err => close it=conn; return failed
+
+/-- makes a new connection secure, such as one of `net.connectTo` or `dns.connectTo`. The other side must have a certificate for `host`, which is a name or an IP address, from somebody in `trust`. Whether that was called back since is not asked here: go on with `revocation.check` in `tsunagi-http` -/
+tsu part agree (conn : connection, host : text, trust : trust, seconds : nat) -> ok (conn : secure) | failed (why : reason)
+  -- Small messages go out at once, and do not wait until the other side has said that it has the last one.
+  noDelay
+    | err => close it=conn; return failed
+  secure
+    | err => close it=conn; return failed
+  shake
+    | failed => return failed
+  return ok
+
+tsu function wrongProtocol -> ok (why : reason) := ok (.tls 235)
+/-- the same for a protocol that is agreed on together with the secret (ALPN), such as `h2` for HTTP/2. If the other side does not say that it speaks it, it is `failed` -/
+tsu part agreeOn (conn : connection, host : text, trust : trust, protocols : texts, seconds : nat) -> ok (conn : secure, protocol : text) | failed (why : reason)
+  noDelay
+    | err => close it=conn; return failed
+  secure
+    | err => close it=conn; return failed
+  offer
+    | err => close it=conn; return failed
+  shake
+    | failed => return failed
+  agreed
+    | none => close it=conn; wrongProtocol; return failed
+  return ok
 
 /-- a new connection to `host`; whoever answers at `address` must have a certificate for it. `seconds` is for connecting, and once more for the agreement -/
 tsu part connectTo (address : address, host : text, trust : trust, seconds : nat) -> ok (conn : secure) | failed (why : reason)
@@ -118,12 +139,8 @@ tsu function setIdentity (identity : identity) -> ok writes now := ok (some iden
 tsu function currentIdentity -> ok (identity : identity) | missing reads now :=
   match now with | some i => ok i | none => missing
 
-/-- agrees on a secret with who has called; the client has `seconds` for that -/
-tsu part agree (conn : connection, identity : identity, seconds : nat) -> ok (conn : served) | failed (why : reason)
-  noDelay
-    | err => close it=conn; return failed
-  secureAs
-    | err => close it=conn; return failed
+/-- all steps of the agreement -/
+tsu part shake (conn : greeting, seconds : nat) -> ok (conn : served) | failed (why : reason)
   after
   repeat
     isOver
@@ -141,6 +158,30 @@ tsu part agree (conn : connection, identity : identity, seconds : nat) -> ok (co
           | ready => continue
           | timeout => close it=conn; net.tooSlow; return failed
           | err => close it=conn; return failed
+
+/-- agrees on a secret with who has called; the client has `seconds` for that -/
+tsu part agree (conn : connection, identity : identity, seconds : nat) -> ok (conn : served) | failed (why : reason)
+  noDelay
+    | err => close it=conn; return failed
+  secureAs
+    | err => close it=conn; return failed
+  shake
+    | failed => return failed
+  return ok
+
+/-- the same for a protocol that is agreed on together with the secret (ALPN), such as `h2` for HTTP/2: the first of `protocols` that the client speaks. If it speaks none of them, it is `failed`. `silent`: the client has not said what it speaks -/
+tsu part agreeOn (conn : connection, identity : identity, protocols : texts, seconds : nat) -> ok (conn : served, protocol : text) | silent (conn : served) | failed (why : reason)
+  noDelay
+    | err => close it=conn; return failed
+  secureAs
+    | err => close it=conn; return failed
+  offer
+    | err => close it=conn; return failed
+  shake
+    | failed => return failed
+  agreed
+    | none => return silent
+  return ok
 
 /-- One step of the agreement, which may have to make a signature. It does not wait. -/
 tsu part step (conn : greeting) -> done (conn : served) | again (conn : greeting) | part (conn : greeting) | failed (why : reason) apart

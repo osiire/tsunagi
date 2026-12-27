@@ -355,6 +355,11 @@ inductive Call : Type → Type 1
   | tlsJoin (first second : Identity) : Call Identity
   /-- We are the one who was called. Who calls does not show a certificate. -/
   | tlsGreet (identity : Identity) : Call Session
+  /-- Which protocols we speak over it (ALPN), the best first: each name with one byte before it that says how long it is. Before the first `tlsShake`.
+  If the client names some and we speak none of these, there will be no connection. -/
+  | tlsOffer (session : Session) (names : ByteArray) : Call UInt32
+  /-- On which of them both have agreed, after the last `tlsShake`. Nothing if one side has not named any. -/
+  | tlsAgreed (session : Session) : Call ByteArray
   /-- Goes on until something must come from the other side: 0. Then 1: all is secret, and if we have called, the certificate is good. -/
   | tlsShake (session : Session) : Call UInt32
   /-- What came from the other side. -/
@@ -397,7 +402,7 @@ def may (k : Kernel) : {α : Type} → Call α → Bool
   | _, .socket .. | _, .epollCreate | _, .now | _, .clock | _, .print _ | _, .output .. | _, .arguments | _, .environment _
   | _, .openInput | _, .pipe | _, .signals
   | _, .udp _ | _, .localSocket | _, .openTerminal | _, .setLimit .. | _, .confine | _, .system | _, .usage | _, .notices
-  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsShake _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => true
+  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => true
   | _, @Call.hand _ _ _ _ what | _, @Call.report _ _ _ _ what => k.fitsAll (Carried.opens what)
   | _, .random size => size ≤ 256
   | _, .tlsBegin _ host => isHost host
@@ -508,7 +513,7 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .peerAddress _, _ | _, .peerUser _, _ | _, .bindUdp .., _ | _, .windowSize _, _ | _, .setProcess _, _ | _, .setLimit .., _
   | _, .thread _, _
   | _, .confine, _ | _, .system, _ | _, .usage, _ | _, .space _, _ | _, .watchDir .., _
-  | _, .tlsTrust _, _ | _, .tlsIdentity .., _ | _, .tlsGreet _, _ | _, .tlsBegin .., _ | _, .tlsShake _, _ | _, .tlsGive .., _ | _, .tlsTake _, _ | _, .tlsRead _, _ | _, .tlsWrite .., _ | _, .tlsEnd _, _ | _, .tlsJoin .., _ | _, .tlsLists _, _ | _, .tlsRevoked .., _ => some k
+  | _, .tlsTrust _, _ | _, .tlsIdentity .., _ | _, .tlsGreet _, _ | _, .tlsBegin .., _ | _, .tlsShake _, _ | _, .tlsOffer .., _ | _, .tlsAgreed _, _ | _, .tlsGive .., _ | _, .tlsTake _, _ | _, .tlsRead _, _ | _, .tlsWrite .., _ | _, .tlsEnd _, _ | _, .tlsJoin .., _ | _, .tlsLists _, _ | _, .tlsRevoked .., _ => some k
 
 def EINTR : UInt32 := 4
 def EAGAIN : UInt32 := 11
@@ -615,7 +620,7 @@ def errors : {α : Type} → Call α → List UInt32
   | _, .system | _, .usage => []
   | _, .space _ => [5, 12]
   -- Also what is wrong with a certificate or a message, see `Reason.of`.
-  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => [12, 22]
+  | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => [12, 22]
   | _, .watchDir .. => [2, 12, 13, 20, 28]
 
 /-- Why something failed, for programs. A part or a function can decide by it; who does not care can let it
@@ -670,7 +675,7 @@ def Reason.text : Reason → String
   | .untrusted 23 => "the certificate was called back by those who gave it out"
   | .untrusted 3 => "the list of certificates that were called back cannot be had"
   | .untrusted 12 => "the list of certificates that were called back is too old"
-  | .untrusted n => s!"the certificate is wrong ({n})" | .tls n => s!"TLS does not work with the other side ({n})"
+  | .untrusted n => s!"the certificate is wrong ({n})" | .tls 235 | .tls 1120 => "both sides speak TLS, but no protocol in common over it (ALPN)" | .tls n => s!"TLS does not work with the other side ({n})"
   | .impossible => "this is not possible" | .other n => s!"error {n}"
 
 /-! ## A talk with the kernel, as a value -/

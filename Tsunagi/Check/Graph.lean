@@ -105,6 +105,11 @@ inductive Act : Sig → Type
   /-- The same for a server. Go on with `handshake`. -/
   | secureAs : Act ⟨[r "conn" .connection, v "identity" .identity], [("ok", [b "conn" (.securing .anybody)]),
       ("err", [r "conn" .handle, v "why" .reason])]⟩
+  /-- Which protocols we speak over it (ALPN), the best first, such as `h2`. This comes before the first `handshake`. If a client names some and none is
+  among these, it is turned away. `err`: a name is empty, or all are too long. -/
+  | offer (peer : Peer) : Act ⟨[b "conn" (.securing peer), v "protocols" .texts], [("ok", [b "conn" (.securing peer)]), ("err", [r "conn" .handle, v "why" .reason])]⟩
+  /-- On which of them both have agreed. `none`: one side has not named any. -/
+  | agreed (peer : Peer) : Act ⟨[b "conn" (.secure peer)], [("ok", [b "conn" (.secure peer), v "protocol" .text]), ("none", [b "conn" (.secure peer)])]⟩
   /-- One step. `again`: wait until it is readable. `part`: wait until it is writable. Then do it once more. -/
   | handshake (peer : Peer) : Act ⟨[b "conn" (.securing peer)], [("done", [b "conn" (.secure peer)]), ("again", [b "conn" (.securing peer)]),
       ("part", [b "conn" (.securing peer)]), ("err", [r "conn" .handle, v "why" .reason])]⟩
@@ -328,7 +333,7 @@ def acts : List (String × Sigma Act) :=
   [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo⟩), ("listen", ⟨_, .listen⟩),
    ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
-   ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
+   ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("offer", ⟨_, .offer .known⟩), ("offer", ⟨_, .offer .anybody⟩), ("agreed", ⟨_, .agreed .known⟩), ("agreed", ⟨_, .agreed .anybody⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
    ("handshake", ⟨_, .handshake .known⟩), ("handshake", ⟨_, .handshake .anybody⟩), ("endSecure", ⟨_, .endSecure .known⟩), ("endSecure", ⟨_, .endSecure .anybody⟩),
    ("send", ⟨_, .sendSecure .known⟩), ("send", ⟨_, .sendSecure .anybody⟩), ("sendRest", ⟨_, .sendRestSecure .known⟩), ("sendRest", ⟨_, .sendRestSecure .anybody⟩), ("receive", ⟨_, .receiveSecure .known⟩), ("receive", ⟨_, .receiveSecure .anybody⟩), ("receive", ⟨_, .receiveUnsentSecure .known⟩), ("receive", ⟨_, .receiveUnsentSecure .anybody⟩), ("after", ⟨_, .after⟩), ("openFile", ⟨_, .openFile .below⟩), ("openFile", ⟨_, .openFile .anywhere⟩),
    ("fileSize", ⟨_, .fileSize⟩), ("readFile", ⟨_, .readFile⟩), ("close", ⟨_, .close⟩),
