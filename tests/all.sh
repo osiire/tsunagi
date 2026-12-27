@@ -48,6 +48,7 @@ run packapart python3 -B tests/pack.py apart
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls
 run forms python3 -B tests/forms.py
+run readjson python3 -B tests/readjson.py
 run refuse python3 -B tests/refuse.py
 run places python3 -B tests/places.py
 run tasks python3 -B tests/network.py 18236

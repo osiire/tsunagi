@@ -122,6 +122,8 @@ inductive Json
   | bool (b : Bool)
   /-- Browsers know whole numbers only up to 9007199254740991. Larger ones are better sent as a text. -/
   | int (n : Int)
+  /-- `digits * 10 ^ exponent`, so nothing is lost: `1.5` is `.decimal 15 (-1)`, and is written `15e-1`. -/
+  | decimal (digits exponent : Int)
   | text (s : String)
   | list (l : List Json)
   | object (l : List (String × Json))
@@ -130,6 +132,7 @@ instance : Coe Bool Json := ⟨.bool⟩
 instance : Coe Nat Json := ⟨fun n => .int n⟩
 instance : Coe Int Json := ⟨.int⟩
 instance (n : Nat) : OfNat Json n := ⟨.int n⟩
+instance : OfScientific Json := ⟨fun digits below exponent => .decimal digits (if below then -exponent else exponent)⟩
 /-- `null` if there is nothing. -/
 def Json.option : Option Json → Json | some j => j | none => .null
 
@@ -140,6 +143,7 @@ def Json.line : Json → String
   | .null => "null"
   | .bool b => if b then "true" else "false"
   | .int n => toString n
+  | .decimal n e => toString n ++ "e" ++ toString e
   | .text s => jsonText s
   | .list l => "[" ++ ",".intercalate (Json.lines l) ++ "]"
   | .object l => "{" ++ ",".intercalate (Json.members l) ++ "}"

@@ -80,13 +80,23 @@ Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients th
 | `request.fields` | the same of what comes after `?` |
 | `http.fieldText text` | a text for an address, `"/?q=" ++ http.fieldText q`. Whatever is in it, it is read as the same again (`fieldValue_fieldText`) |
 | `http.Json` | a value to answer with. Texts, numbers, `true` and `false` are written as they are |
+| `http.jsonOf body` | the `http.Json` that came as a body. `none`: this is no JSON. `http.Json.read text` does the same with a text |
 
     tsu function found (body : bytes) -> ok (answer : http.Answer) | bad :=
       match (http.formOf body).bind (·.lookup "name") with
       | some name => ok (http.Json.answer (.object [("name", name), ("age", 7), ("tags", .list ["a", "b"])]))
       | none => bad
 
-`j.answer 404` has another status, `j.event "news"` is an event for browsers that listen (see below), and `j.line` is the text. What people wrote cannot end the text that it stands in, nor begin a tag or a line (`jsonChars_safe`). There is nothing here that reads JSON: let the browser send a form, `new URLSearchParams({name})`.
+`j.answer 404` has another status, `j.event "news"` is an event for browsers that listen (see below), and `j.line` is the text. What people wrote cannot end the text that it stands in, nor begin a tag or a line (`jsonChars_safe`).
+
+What came is taken apart with `field`, `asText`, `asInt`, `asBool` and `asList`. Each gives `none` if it is something else:
+
+    tsu function told (body : bytes) -> ok (answer : http.Answer) | bad :=
+      match (http.jsonOf body).bind fun j => return (← (← j.field "name").asText, ← (← j.field "age").asInt) with
+      | some (name, age) => ok (http.Answer.text s!"{name} is {age}\n")
+      | none => bad
+
+Whatever `line` writes is read as the same again (`Json.read_line`), as long as it keeps to the limits: at most 500 lists and objects within each other, and numbers of at most 1000 characters. The rest is `none`, and so is half a character (`"\ud800"`). If a name is there twice, both are kept, and `field` finds the first, where a browser takes the last. A number with a point or an exponent is `.decimal digits exponent`, so `1.5` is `.decimal 15 (-1)`: nothing is rounded, but it is written as `15e-1`, and `asInt` does not take `1.0`. How long the body may be is for the program to say when it reads it.
 
 ## What it does without being asked
 

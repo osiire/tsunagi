@@ -13,3 +13,4 @@ open Tsunagi Tsunagi.Core
 #print axioms Slots.open_close
 #print axioms http.fieldValue_fieldText
 #print axioms http.jsonChars_safe
+#print axioms http.Json.read_line
