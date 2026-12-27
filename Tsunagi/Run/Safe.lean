@@ -37,7 +37,7 @@ theorem Holds.mono {bases : List Res} {k : Kernel} : Mono (Holds bases k) := by
 def Ty.all (φ : Res → Handle → Prop) : (t : Ty) → t.den T → Prop
   | .val _, _ => True
   | .res r, a => φ r (r.thing a)
-  | .later _, _ => True
+  | .later _, _ | .duty _ _, _ => True
 
 section
 variable {φ : Res → Handle → Prop} (mono : Mono φ)
@@ -49,9 +49,9 @@ theorem Env.all_cons {x : String} {t : Ty} {Γ : Ctx} (a : t.den T) (e : Env T �
 include mono in
 theorem Get.all : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → (g : Get Γ x t Γ') → (e : Env T Γ) → e.all φ →
     t.all φ (g.run e).1 ∧ (g.run e).2.all φ
-  | _, _, _, _, .val, (_, _), h | _, _, _, _, .later, (_, _), h => ⟨trivial, h⟩
+  | _, _, _, _, .val, (_, _), h | _, _, _, _, .later, (_, _), h | _, _, _, _, .duty, (_, _), h => ⟨trivial, h⟩
   | _, _, _, _, .res le, (a, _), h => ⟨by simpa [Get.run, Ty.all, Res.thing_pass] using mono _ _ _ le h.1, h.2⟩
-  | (_, .val _) :: _, _, _, _, .skip _ g, (_, rest), h | (_, .later _) :: _, _, _, _, .skip _ g, (_, rest), h => Get.all g rest h
+  | (_, .val _) :: _, _, _, _, .skip _ g, (_, rest), h | (_, .later _) :: _, _, _, _, .skip _ g, (_, rest), h | (_, .duty _ _) :: _, _, _, _, .skip _ g, (_, rest), h => Get.all g rest h
   | (_, .res _) :: _, _, _, _, .skip _ g, (_, rest), h =>
     have := Get.all g rest h.2; ⟨this.1, h.1, this.2⟩
 
@@ -74,12 +74,12 @@ theorem Fits.all : {Γ needs : Ctx} → (f : Fits Γ needs) → (e : Env T Γ) �
 
 theorem Env.all_join : {Γ Δ : Ctx} → (a : Env T Γ) → (b : Env T Δ) → a.all φ → b.all φ → (a.join b).all φ
   | [], _, _, _, _, h => h
-  | (_, .val _) :: _, _, (_, rest), b, h, h' | (_, .later _) :: _, _, (_, rest), b, h, h' => all_join rest b h h'
+  | (_, .val _) :: _, _, (_, rest), b, h, h' | (_, .later _) :: _, _, (_, rest), b, h, h' | (_, .duty _ _) :: _, _, (_, rest), b, h, h' => all_join rest b h h'
   | (_, .res _) :: _, _, (_, rest), b, h, h' => ⟨h.1, all_join rest b h.2 h'⟩
 
 theorem Env.all_rename (f : String → String) : {Γ : Ctx} → (a : Env T Γ) → a.all φ → (a.rename f).all φ
   | [], _, _ => trivial
-  | (_, .val _) :: _, (_, rest), h | (_, .later _) :: _, (_, rest), h => all_rename f rest h
+  | (_, .val _) :: _, (_, rest), h | (_, .later _) :: _, (_, rest), h | (_, .duty _ _) :: _, (_, rest), h => all_rename f rest h
   | (_, .res _) :: _, (_, rest), h => ⟨h.1, all_rename f rest h.2⟩
 end
 
@@ -87,7 +87,7 @@ end
 theorem Env.all_same {bases : List Res} {k k' : Kernel} : {Γ : Ctx} → (e : Env T Γ) → e.all (Holds bases k) →
     (∀ fd ∈ e.fds, k' fd = k fd) → e.all (Holds bases k')
   | [], _, _, _ => trivial
-  | (_, .val _) :: _, (_, rest), h, s | (_, .later _) :: _, (_, rest), h, s => all_same rest h s
+  | (_, .val _) :: _, (_, rest), h, s | (_, .later _) :: _, (_, rest), h, s | (_, .duty _ _) :: _, (_, rest), h, s => all_same rest h s
   | (_, .res _) :: _, (_, rest), ⟨⟨o, ho, tr, w⟩, h⟩, s =>
     ⟨⟨o, (s _ (by simp [Env.fds, Env.handles])).trans ho, tr, w⟩,
       all_same rest h fun fd m => s fd (by simp only [Env.fds, Env.handles, List.map_cons]; exact .tail _ m)⟩
@@ -95,7 +95,7 @@ theorem Env.all_same {bases : List Res} {k k' : Kernel} : {Γ : Ctx} → (e : En
 theorem Env.all_open {bases : List Res} {k : Kernel} : {Γ : Ctx} → (e : Env T Γ) → e.all (Holds bases k) →
     ∀ fd ∈ e.fds, k fd ≠ none
   | [], _, _, _, m => by cases m
-  | (_, .val _) :: _, (_, rest), h, fd, m | (_, .later _) :: _, (_, rest), h, fd, m => all_open rest h fd m
+  | (_, .val _) :: _, (_, rest), h, fd, m | (_, .later _) :: _, (_, rest), h, fd, m | (_, .duty _ _) :: _, (_, rest), h, fd, m => all_open rest h fd m
   | (_, .res _) :: _, (_, rest), ⟨⟨o, ho, _⟩, h⟩, fd, m => by
     simp only [Env.fds, Env.handles, List.map_cons, List.mem_cons] at m
     rcases m with rfl | m
@@ -109,11 +109,11 @@ theorem Env.all_noRes {φ : Res → Handle → Prop} : {Γ : Ctx} → Γ.noRes =
   | [], _, _ => trivial
   | (_, .val _) :: _, h, (_, rest) => by
     simp only [Ctx.noRes, List.all_cons, Ty.isOpen, Bool.not_false, Bool.true_and] at h; exact all_noRes h rest
-  | (_, .res _) :: _, h, _ | (_, .later _) :: _, h, _ => by simp [Ctx.noRes, Ty.isOpen] at h
+  | (_, .res _) :: _, h, _ | (_, .later _) :: _, h, _ | (_, .duty _ _) :: _, h, _ => by simp [Ctx.noRes, Ty.isOpen] at h
 
 theorem Env.all_nil {φ : Res → Handle → Prop} : {Γ : Ctx} → (e : Env T Γ) → e.fds = [] → e.all φ
   | [], _, _ => trivial
-  | (_, .val _) :: _, (_, rest), h | (_, .later _) :: _, (_, rest), h => all_nil rest h
+  | (_, .val _) :: _, (_, rest), h | (_, .later _) :: _, (_, rest), h | (_, .duty _ _) :: _, (_, rest), h => all_nil rest h
   | (_, .res _) :: _, _, h => by simp [Env.fds, Env.handles] at h
 
 /-! ## Pools -/
@@ -483,6 +483,16 @@ theorem At.node_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
   | make i mine =>
     exact .inl ⟨rfl, goes _ ⟨State.make_all k _ i (base i) e h, by
       have : (P.world.states[i].make i e).env.fds = e.fds := congrArg (List.map Handle.fd) (State.make_handles P.world.states[i] i e)
+      rw [this]; exact Changed.same k fine⟩⟩
+  | owe i mine =>
+    have q := Owed.make_handles P.world.duties[i] i e
+    exact .inl ⟨rfl, goes _ ⟨Env.all_nil _ (congrArg (List.map Handle.fd) q.1), by
+      have : (P.world.duties[i].make i e).env.fds = e.fds := congrArg (List.map Handle.fd) (q.1.trans q.2.symm)
+      rw [this]; exact Changed.same k fine⟩⟩
+  | settle i mine =>
+    have q := Owed.open_handles P.world.duties[i] i e
+    exact .inl ⟨rfl, goes _ ⟨Env.all_nil _ (congrArg (List.map Handle.fd) q.1), by
+      have : (P.world.duties[i].open i e).env.fds = e.fds := congrArg (List.map Handle.fd) (q.1.trans q.2.symm)
       rw [this]; exact Changed.same k fine⟩⟩
   | open_ i mine =>
     exact .inl ⟨rfl, goes _ ⟨State.open_all k _ i (base i) e h, by

@@ -15,6 +15,7 @@ def getIn : (Γ : Ctx) → (x : String) → (t : Ty) → Try (Sigma (Get Γ x t)
       | .val v, .val w => if h' : v = w then return ⟨(y, .val v) :: Γ, by subst h h'; exact .val⟩ else throw s!"'{x}' has another type"
       | .res r, .res r' => if le : r.le r' = true then return ⟨Γ, by subst h; exact .res le⟩ else throw s!"'{x}' has another type"
       | .later i, .later j => if h' : i = j then return ⟨Γ, by subst h h'; exact .later⟩ else throw s!"'{x}' has another type"
+      | .duty i v, .duty j w => if h' : i = j ∧ v = w then return ⟨Γ, by obtain ⟨rfl, rfl⟩ := h'; subst h; exact .duty⟩ else throw s!"'{x}' has another type"
       | _, _ => throw s!"'{x}' has another type"
     else do let ⟨_, g⟩ ← getIn Γ x t; return ⟨_, .skip h g⟩
 
@@ -80,6 +81,7 @@ structure Named (T : Types) where
   /-- The parts that another thread does. -/
   apart : List String
   states : List String
+  duties : List String
   pools : List String
 
 def seats : (ps : List Pool) → List (Sigma (Seat ps))
@@ -117,6 +119,12 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
       let state := named.states.getD i ""
       if name == state ++ ".make" then found := ⟨_, .make ⟨i, h⟩ mine⟩ :: found
       if name == state ++ ".open" then found := ⟨_, .open_ ⟨i, h⟩ mine⟩ :: found
+  for h : i in List.range W.duties.length do
+    have h : i < W.duties.length := by simpa using h
+    if mine : W.duties[(⟨i, h⟩ : Fin _)].home = home then
+      let duty := named.duties.getD i ""
+      if name == duty ++ ".make" then found := ⟨_, .owe ⟨i, h⟩ mine⟩ :: found
+      if name == duty ++ ".open" then found := ⟨_, .settle ⟨i, h⟩ mine⟩ :: found
   if name.endsWith ".put" || name.endsWith ".take" then
     for (⟨p, seat⟩, pool) in (seats W.pools).zip named.pools do
       if mine : p.home = home then
@@ -170,12 +178,14 @@ def homeOf (name : String) : String := ".".intercalate (name.splitOn ".").dropLa
 
 def RawState.state (s : RawState) : Option State :=
   if h : s.base.isOwn = false then some ⟨homeOf s.name, s.base, s.field, h⟩ else none
+def RawDuty.duty (d : RawDuty) : Owed := ⟨homeOf d.name, d.field⟩
 def RawPool.pool (l : RawPool) : Pool := ⟨homeOf l.name, l.res, l.most⟩
 /-- How a state is made and opened, and what one does with a pool, as operations with their library. -/
 def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
   (p.names.states.zipIdx.flatMap fun (s, i) => match s.state with
     | some t => [(s.name ++ ".make", t.home, t.making i), (s.name ++ ".open", t.home, t.opening i)]
     | none => [])
+  ++ (p.names.duties.zipIdx.flatMap fun (d, i) => let t := d.duty; [(d.name ++ ".make", t.home, t.making i), (d.name ++ ".open", t.home, t.opening i)])
   ++ p.names.pools.flatMap fun l =>
     let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
 
@@ -222,6 +232,7 @@ partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody
   for (x, t) in b.needs ++ b.outs.flatMap (·.2) do unless t.goes (p.names.states.map (·.base)) do
     let why := match t with
       | .later _ => "Only the task that has a future can wait for it"
+      | .duty .. => "It belongs to the tasks of the first thread"
       | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
       | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, and states made of them"
     out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
@@ -250,8 +261,8 @@ def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Exc
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
-  let W : World T := { states, pools := p.names.pools.map (·.pool), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
-  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.pools.map (·.name)⟩
+  let W : World T := { states, duties := p.names.duties.map (·.duty), pools := p.names.pools.map (·.pool), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
+  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.pools.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
     bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])

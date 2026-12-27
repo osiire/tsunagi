@@ -6,7 +6,18 @@ HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Sh
 TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
+D = "namespace lib\ntsu state call of nothing with n : nat\ntsu part take (n : nat) -> ok (it : call)\n  call.make\n  return ok\ntsu part answer (it : call) -> done\n  call.open\n  return done\nend lib\n"
 BAD = [
+ ("a duty that nobody does", D + "tsu main\n  lib.take n=1\n  finish", 16, "would leave open: it"),
+ ("a duty that is left on one way", D + 'tsu function g -> yes | no := yes\ntsu part f -> done\n  lib.take n=1\n  g\n    | yes => lib.answer; return done\n    | no => return done', 17, "leaves 'it' (lib.call) open"),
+ ("a duty done twice", D + "tsu main\n  lib.take n=1\n  lib.answer\n  lib.answer\n  finish", 17, "there is no 'it'"),
+ ("a duty of another library", D + "tsu main\n  lib.take n=1\n  lib.call.open\n  finish", 16, "only the library 'lib'"),
+ ("a duty out of nothing", D + "tsu main\n  lib.call.make n=1\n  lib.answer\n  finish", 15, "only the library 'lib'"),
+ ("to close a duty", D + "tsu main\n  lib.take n=1\n  close\n  finish", 16, "'it' is lib.call"),
+ ("another kind of duty", D + "tsu use lib as other\ntsu main\n  lib.take n=1\n  other.answer\n  finish", 17, "'it' is lib.call"),
+ ("a duty in a pool", D + "tsu pool p of lib.call most 3", 14, "is not open in Linux"),
+ ("a duty in a cell", D + "tsu cell c : lib.call := 1", 14, "only parts can have a lib.call"),
+ ("a duty to another thread", D + "tsu part f (it : lib.call) -> ok apart\n  lib.answer\n  return ok", 14, "belongs to the tasks of the first thread"),
  ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "another thread cannot use cells"),
  ("an outcome without `=>` over another one", 'tsu function g -> yes | no := yes\ntsu part f -> done\n  g\n    | no\n    | yes => print text="yes"\n  return done', 8, "`| no` has no `=>`, so it would do the same as `| yes` below it"),
  ("the same at the end of a line", 'tsu function g -> yes | no | other := yes\ntsu part f -> done\n  g\n    | no |\n      other => return done\n  return done', 8, "`| no` has no `=>`"),
@@ -166,6 +177,7 @@ tsu part c -> done
   a
   b
   return done"""),
+ ("a duty, and one of a copy", D + "tsu use lib as other\ntsu main\n  lib.take n=1\n  other.take n=2 it=second\n  lib.answer\n  other.answer it=second\n  finish"),
  ("a library with two states", "tsu use counts as a\ntsu use counts as b\ntsu main\n  a.load name=\".a\"\n    | failed => exit status=1\n  b.load name=\".b\"\n    | failed => exit status=1\n  exit status=0"),
 ]
 env = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}

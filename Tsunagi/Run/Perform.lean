@@ -604,7 +604,7 @@ def Env.all (φ : Res → Handle → Prop) : {Γ : Ctx} → Env T Γ → Prop
   | [], _ => True
   | (_, .val _) :: _, (_, rest) => all φ rest
   | (_, .res r) :: _, (a, rest) => φ r (r.thing a) ∧ all φ rest
-  | (_, .later _) :: _, (_, rest) => all φ rest
+  | (_, .later _) :: _, (_, rest) | (_, .duty _ _) :: _, (_, rest) => all φ rest
 
 def Env.fds {Γ : Ctx} (e : Env T Γ) : List UInt32 := e.handles.map (·.fd)
 

@@ -30,6 +30,9 @@ def Sig.apply (s : Sig) (show_ : Ty → String) (args : List (String × Arg)) (�
       | some (.later i), .later j =>
         unless i == j do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.later i)}"
         rest := rest.eraseP (·.1 == x)
+      | some (.duty i v), t' =>
+        unless .duty i v == t' do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.duty i v)}"
+        rest := rest.eraseP (·.1 == x)
       | some t', _ => unless t' == t do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ t'}"
     | .nat n => unless t == .val .nat do throw s!"needs {a}: {show_ t}, but {n} is a number"
     | .text q => match t with
@@ -59,7 +62,7 @@ def Ctx.meet (show_ : Ty → String) (Γ Δ : Ctx) : Except String Ctx := do
       | some j => return some (x, .res j)
       | none => throw s!"'{x}' is {show_ t} on one way to it and {show_ (.res r')} on another"
     | .res _, _ => throw s!"'{x}' ({show_ t}) is open only on one of the ways to it"
-    | .later _, t' => if some t == t' then return some (x, t) else throw s!"'{x}' ({show_ t}) is there only on one of the ways to it"
+    | .later _, t' | .duty .., t' => if some t == t' then return some (x, t) else throw s!"'{x}' ({show_ t}) is there only on one of the ways to it"
     | .val _, t' => return if some t == t' then some (x, t) else none
 
 def isOpen (x : String × Ty) : Bool := x.2.isOpen

@@ -148,6 +148,10 @@ where
       .done (all, .forget ticket ((same ▸ (⟨(0 : Fin 1), ()⟩ : Did T (forgetting callee)) : Did T block.sig).go block rest stack))
     | _, .make i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].make i e : Did T block.sig).go block rest stack))
+    | _, .owe i _, e, same, _ =>
+      .done (all, .go ((same ▸ P.world.duties[i].make i e : Did T block.sig).go block rest stack))
+    | _, .settle i _, e, same, _ =>
+      .done (all, .go ((same ▸ P.world.duties[i].open i e : Did T block.sig).go block rest stack))
     | _, .open_ i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].open i e : Did T block.sig).go block rest stack))
     | _, .put seat _, e, same, _ =>

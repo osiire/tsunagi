@@ -25,6 +25,8 @@ abbrev Named' := List (String × String)
 inductive Item
   | type (name : String)
   | state (name base field : String)
+  /-- Made of nothing that is open. -/
+  | duty (name field : String)
   | pool (name of : String) (most : Nat)
   /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
   | cell (name lean type : String)
@@ -40,15 +42,16 @@ initialize items : SimplePersistentEnvExtension Item (Array Item) ←
     addImportedFn := fun all => all.foldl (init := #[]) fun out l => out ++ l }
 
 def Item.name : Item → String
-  | .type n | .state n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
+  | .type n | .state n .. | .duty n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
   | .threads _ => ""
 
 def namesOf (l : List Item) : Except String Names := do
   let types := (l.filterMap fun | .type n => some n | _ => none).eraseDups
   let states ← l.filterMapM fun | .state n b f => some <$> readState types n b f | _ => pure none
   let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states } n r m | _ => pure none
+  let duties ← l.filterMapM fun | .duty n f => some <$> readDuty types n f | _ => pure none
   let futures := ((l.filterMap fun | .part n _ _ _ _ apart => some (n, apart) | _ => none).zipIdx).filterMap fun ((n, apart), i) => if apart then some (n, i) else none
-  return ⟨types, states, pools, futures⟩
+  return ⟨types, states, pools, futures, duties⟩
 /-- The part of `shrink.future`, `shrink.begin` and so on. -/
 def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
@@ -190,7 +193,7 @@ def typeName (x : Ident) : CommandElabM String := do
     return full
   for n in ← wholeNames x.getId do
     let s := stored (n.toString (escape := false))
-    if l.any fun | .state t .. => t == s | _ => false then return s
+    if l.any fun | .state t .. | .duty t .. => t == s | _ => false then return s
     if let some full := all.find? (privateToUserName · == n) then return ← lean full
   if let a :: b :: _ := all then throwErrorAt x "'{short}' can be {privateToUserName a} or {privateToUserName b}. Take another name, or write all of it"
   if let some full := all.head? then return ← lean full
@@ -303,6 +306,7 @@ def valText (names : Names) : Ty → Except String String
     | .time => "_root_.Tsunagi.Time" | .address => "_root_.Tsunagi.Address" | .reason => "_root_.Tsunagi.Linux.Reason"
     | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .own i => "_root_." ++ written (names.types.getD i "?"))
   | .res r => .error s!"a function can only use values, and {showTy names (.res r)} is something open"
+  | .duty i v => .error s!"only parts can have a {showTy names (.duty i v)}, not a function or a cell"
   | .later i => .error s!"only parts can have a {showTy names (.later i)}, not a function or a cell"
 def parsed (kind : Name) (text : String) : CommandElabM Syntax := do
   match Parser.runParserCategory (← getEnv) kind text with
@@ -385,13 +389,16 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
 def openType (t : Ident) : CommandElabM String := do
   let n ← typeName t
   if (ofFuture ["future"] n).isSome then throwErrorAt t "a future is not open in Linux. Only the task that has it can keep it"
+  if (← known).any fun | .duty d _ => d == n | _ => false then throwErrorAt t "'{written n}' is not open in Linux. Only the task that has it can keep it"
   return n
 
 @[command_elab tsuState] def elabState : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu state $x:ident of $t:ident $[with $f:tsuVar]?) := stx | throwUnsupportedSyntax
   let field ← match f with | some f => pure (showVars [← readVar f]) | none => pure ""
   let name ← newName x
-  let i := Item.state name (← openType t) field
+  -- `nothing`, if there is no type of this name: then nothing is open, but it must be handed on all the same.
+  let bare := t.getId == `nothing && (← try discard <| typeName t; pure false catch _ => pure true)
+  let i ← if bare then pure (Item.duty name field) else do pure (Item.state name (← openType t) field)
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
 @[command_elab tsuPool] def elabPool : CommandElab := fun stx => do
@@ -573,6 +580,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   fun
   | .type n => .type n
   | .state n b f => .state (move n) (move b) (types f)
+  | .duty n f => .duty (move n) (types f)
   | .pool n o m => .pool (move n) (move o) m
   | .cell n l t => .cell (move n) l t
   | .fn n l i o r w s => .fn (move n) l (types i) (outs o) (r.map move) (w.map move) s

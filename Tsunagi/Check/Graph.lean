@@ -27,7 +27,7 @@ def Res.core (bases : List Res) : Res → Option Thing
 def Ty.goes (bases : List Res) : Ty → Bool
   | .val _ => true
   | .res r => match r.core bases with | some t => t.goes | none => false
-  | .later _ => false
+  | .later _ | .duty .. => false
 def Ctx.goes (bases : List Res) (Γ : Ctx) : Bool := Γ.all fun (_, t) => t.goes bases
 def Sig.goes (bases : List Res) (s : Sig) : Bool := s.needs.goes bases && s.outs.all (·.2.goes bases)
 
@@ -475,6 +475,35 @@ theorem State.open_handles : (s : State) → (i : Nat) → (e : Env T (s.opening
   | ⟨_, base, none, k⟩, _, (a, _) => congrArg (· :: []) (base.thing_ofHandle k a)
   | ⟨_, base, some _, k⟩, _, ((a, _), _) => congrArg (· :: []) (base.thing_ofHandle k a)
 
+/-! ## Duties: what must be done once, and is nothing of the kernel -/
+
+/-- Such as an answer to a call that came over a connection with many calls. The connection belongs to another task, so nothing of the
+kernel could remind of it. -/
+structure Owed where
+  /-- The library, as with a state. -/
+  home : String
+  field : Option (String × Val)
+
+def Owed.fields (d : Owed) : Ctx := match d.field with | none => [] | some (x, t) => [(x, .val t)]
+def Owed.ty (d : Owed) (i : Nat) : Ty := .duty i (d.field.map (·.2))
+def Owed.making (d : Owed) (i : Nat) : Sig := ⟨d.fields, [("ok", [("it", d.ty i)])]⟩
+def Owed.opening (d : Owed) (i : Nat) : Sig := ⟨[("it", d.ty i)], [("ok", d.fields)]⟩
+
+def Owed.make : (d : Owed) → (i : Nat) → Env T (d.making i).needs → Did T (d.making i)
+  | ⟨_, none⟩, _, _ => ⟨(0 : Fin 1), (), ()⟩
+  | ⟨_, some _⟩, _, (v, _) => ⟨(0 : Fin 1), v, ()⟩
+def Owed.open : (d : Owed) → (i : Nat) → Env T (d.opening i).needs → Did T (d.opening i)
+  | ⟨_, none⟩, _, _ => ⟨(0 : Fin 1), ()⟩
+  | ⟨_, some _⟩, _, (v, _) => ⟨(0 : Fin 1), v, ()⟩
+
+/-- Nothing of the kernel is in it, neither before nor after. -/
+theorem Owed.make_handles : (d : Owed) → (i : Nat) → (e : Env T (d.making i).needs) → (d.make i e).env.handles = [] ∧ e.handles = []
+  | ⟨_, none⟩, _, _ => ⟨rfl, rfl⟩
+  | ⟨_, some _⟩, _, (_, _) => ⟨rfl, rfl⟩
+theorem Owed.open_handles : (d : Owed) → (i : Nat) → (e : Env T (d.opening i).needs) → (d.open i e).env.handles = [] ∧ e.handles = []
+  | ⟨_, none⟩, _, (_, _) => ⟨rfl, rfl⟩
+  | ⟨_, some _⟩, _, (_, _) => ⟨rfl, rfl⟩
+
 /-! ## Pools -/
 
 /-- A place where open things lie that no task holds, such as connections for the next who needs one. -/
@@ -536,6 +565,7 @@ def forgetting (part : Nat) : Sig := ⟨[("it", .later part)], [("ok", [])]⟩
 /-- What all graphs of a program know of each other. -/
 structure World (T : Types) where
   states : List State := []
+  duties : List Owed := []
   pools : List Pool := []
   /-- The library of each part. -/
   homes : Nat → String := fun _ => ""
@@ -561,6 +591,8 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)
+  | owe (i : Fin W.duties.length) (mine : W.duties[i].home = home) : Op W home (W.duties[i].making i)
+  | settle (i : Fin W.duties.length) (mine : W.duties[i].home = home) : Op W home (W.duties[i].opening i)
   /-- The same is true of a pool. -/
   | put {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.putting
   | take {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.taking

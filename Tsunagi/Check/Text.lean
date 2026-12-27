@@ -32,6 +32,12 @@ structure RawState where
   field : Option (String × Val)
   deriving BEq, Repr, Inhabited
 
+/-- What a library wants done, and what is nothing of the kernel. -/
+structure RawDuty where
+  name : String
+  field : Option (String × Val)
+  deriving BEq, Repr, Inhabited
+
 structure RawPool where
   name : String
   res : Res
@@ -45,6 +51,7 @@ structure Names where
   pools : List RawPool := []
   /-- The parts that another thread does, each with its place among all parts. -/
   futures : List (String × Nat) := []
+  duties : List RawDuty := []
   deriving BEq, Repr, Inhabited
 
 structure RawProg where
@@ -71,7 +78,9 @@ def readTy (names : Names) (s : String) : Except String Ty :=
   | none => match names.types.findIdx? (· == s), names.states.zipIdx.find? (·.1.name == s) with
     | some i, _ => .ok (.val (.own i))
     | none, some (state, i) => .ok (.res (.own i (state.field.map (·.2))))
-    | none, none => match names.futures.find? fun (n, _) => s == n ++ ".future" with
+    | none, none => match names.duties.zipIdx.find? (·.1.name == s) with
+    | some (duty, i) => .ok (.duty i (duty.field.map (·.2)))
+    | none => match names.futures.find? fun (n, _) => s == n ++ ".future" with
       | some (_, i) => .ok (.later i)
       | none => .error s!"there is no type '{s}'"
 
@@ -79,6 +88,7 @@ def showTy (names : Names) (t : Ty) : String :=
   match t with
   | .val (.own i) => names.types.getD i "?"
   | .res (.own i _) => (names.states[i]?.map (·.name)).getD "?"
+  | .duty i _ => (names.duties[i]?.map (·.name)).getD "?"
   | .later i => ((names.futures.find? (·.2 == i)).map (·.1 ++ ".future")).getD "?"
   | t => ((tyNames.find? (·.2 == t)).map (·.1)).getD "?"
 
@@ -149,7 +159,7 @@ def RawNode.text (n : RawNode) : String :=
 
 /-- One line for each type, part, exit and node, with tabs between the fields. -/
 def RawProg.text (p : RawProg) : String :=
-  "\n".intercalate <| p.names.types.map ("T\t" ++ ·) ++ p.names.states.map (fun s => s!"S\t{s.name}\t{showTy p.names (.res s.base)}\t{showCtx p.names (s.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.pools.map (fun l => s!"L\t{l.name}\t{showTy p.names (.res l.res)}\t{l.most}") ++ p.bodies.flatMap fun b =>
+  "\n".intercalate <| p.names.types.map ("T\t" ++ ·) ++ p.names.states.map (fun s => s!"S\t{s.name}\t{showTy p.names (.res s.base)}\t{showCtx p.names (s.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.duties.map (fun d => s!"D\t{d.name}\t{showCtx p.names (d.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.pools.map (fun l => s!"L\t{l.name}\t{showTy p.names (.res l.res)}\t{l.most}") ++ p.bodies.flatMap fun b =>
     s!"P\t{b.name}\t{showCtx p.names b.needs}\t{b.entry}{if b.apart then s!"\t{p.threads}" else ""}"
       :: b.outs.map (fun (e, Γ) => s!"E\t{e}\t{showCtx p.names Γ}")
       ++ b.nodes.map fun n =>
@@ -169,6 +179,9 @@ def readState (types : List String) (name base field : String) : Except String R
   | [(x, .val v)] => if x == "it" then throw s!"state {name}: a value cannot be called 'it'" else return ⟨name, r, some (x, v)⟩
   | _ => throw s!"state {name}: only one value can belong to it"
 
+/-- Reads a duty. -/
+def readDuty (types : List String) (name field : String) : Except String RawDuty := return ⟨name, (← readState types name "udp" field).field⟩
+
 def readPool (names : Names) (name res : String) (most : Nat) : Except String RawPool := do
   let .res r ← (readTy names res).mapError (s!"pool {name}: " ++ ·) | throw s!"pool {name}: '{res}' is a value. Values can be in cells"
   return ⟨name, r, most⟩
@@ -185,10 +198,13 @@ def readProg (text : String) : Except String RawProg := do
   let pools ← (text.splitOn "\n").filterMapM fun line => match line.splitOn "\t" with
     | ["L", name, res, most] => some <$> readPool { types, states } name res (most.toNat?.getD 0)
     | _ => pure none
+  let duties ← (text.splitOn "\n").filterMapM fun line => match line.splitOn "\t" with
+    | ["D", name, field] => some <$> readDuty types name field
+    | _ => pure none
   let futures := ((text.splitOn "\n").filterMap fun line => match line.splitOn "\t" with
     | "P" :: name :: _ :: _ :: apart => some (name, !apart.isEmpty)
     | _ => none).zipIdx.filterMap fun ((n, apart), i) => if apart then some (n, i) else none
-  let names : Names := ⟨types, states, pools, futures⟩
+  let names : Names := ⟨types, states, pools, futures, duties⟩
   let mut outs := []
   let mut threads := none
   for line in (text.splitOn "\n").reverse do
@@ -204,7 +220,7 @@ def readProg (text : String) : Except String RawProg := do
         threads := some n
       bodies := ⟨name, ← readCtx names Γ, outs, entry, nodes, !apart.isEmpty⟩ :: bodies
       outs := []; nodes := []
-    | ["T", _] | ["S", _, _, _] | ["L", _, _, _] | [""] => pure ()
+    | ["T", _] | ["S", _, _, _] | ["D", _, _] | ["L", _, _, _] | [""] => pure ()
     | _ => throw s!"a line that makes no sense: {line}"
   return { names, bodies, threads := threads.getD 4 }
 
