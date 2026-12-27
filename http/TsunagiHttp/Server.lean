@@ -54,12 +54,12 @@ tsu function portion (out : Out, data : bytes) -> ok (out : Out, data : bytes) |
   if out.left.any (· < data.size) then tooMuch else
   let out := { out with left := out.left.map (· - data.size) }
   if out.bare || data.isEmpty then nothing out
-  else ok out (if out.chunked then chunkOf data else data)
+  else let (out, data) := out.wrap data; ok out data
 /-- what comes behind the whole body. `short`: some of it is missing -/
 tsu function finishing (out : Out) -> send (data : bytes) | nothing | short :=
   if out.bare then nothing
   else if out.left.any (· > 0) then short
-  else if out.chunked then send "0\r\n\r\n".toUTF8 else nothing
+  else if out.chunked then send out.stop else nothing
 tsu function nowOf (out : Out) -> ok (now : Exchange) := ok out.now
 
 /-- whether something of the client may still be on its way -/

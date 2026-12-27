@@ -8,10 +8,12 @@ open Tsunagi
 /-- The sum of all bytes, so that whoever sent them can compare. -/
 def add (sum : Nat) (data : ByteArray) : Nat := data.foldl (fun a b => (a * 31 + b.toNat) % 1000003) sum
 
-tsu function route (request : http.Request) -> file (path : path) | upload | numbers (most : nat) | echo | missing (answer : http.Answer) :=
+tsu function route (request : http.Request) -> file (path : path) | upload | numbers (most : nat) | echo | large | small | missing (answer : http.Answer) :=
   if request.path == "/upload" && request.method == "POST" then upload
   else if request.path == "/echo" && request.method == "POST" then echo
   else if request.path.startsWith "/numbers/" && request.reads then numbers (min 1000000 (((request.path.drop 9).toString.toNat?).getD 0))
+  else if request.path == "/large" then large
+  else if request.path == "/small" then small
   else match (http.fileOf.run request "/").1 with
     | .inl (p, _) => file p
     | .inr _ => missing (.text "not found\n" 404)
@@ -22,6 +24,8 @@ tsu function count (size : nat, sum : nat, data : bytes) -> ok (size : nat, sum 
 tsu function counted (size : nat, sum : nat) -> ok (answer : http.Answer) := ok (.text s!"{size} {sum}\n")
 tsu function broken -> ok (answer : http.Answer) := ok (.text "This upload makes no sense.\n" 400)
 tsu function late -> ok (answer : http.Answer) := ok (.text "This upload took too long.\n" 408)
+tsu function large -> ok (answer : http.Answer) := ok (http.Answer.html (String.join (List.replicate 20000 "<p>all the same</p>\n"))).packed
+tsu function small -> ok (answer : http.Answer) := ok ((http.Answer.html (String.join (List.replicate 100 "<p>all the same</p>\n"))).with "ETag" "\"1\"").packed
 tsu function same (body : bytes) -> ok (answer : http.Answer) := ok { type := "application/octet-stream", body }
 
 /-- adds up what comes, without keeping it -/
@@ -36,7 +40,7 @@ tsu part upload (conn : http.owing) -> done (conn : http.owing, answer : http.An
       | gone => close it=conn; return gone
     count
 
-tsu function start -> ok (answer : http.Answer, at_ : nat) := ok (.text "") 0
+tsu function start -> ok (answer : http.Answer, at_ : nat) := ok (http.Answer.text "").packed 0
 tsu function next (at_ : nat, most : nat) -> ok (data : bytes, at_ : nat) | done :=
   if at_ ≥ most then done else
   let last := min most (at_ + 1000)
@@ -76,6 +80,8 @@ tsu main
       | upload =>
         upload
           | gone => finish
+      | large => large
+      | small => small
       | echo =>
         http.takeBody most=1000000 seconds=2
           | over => finish

@@ -1,6 +1,6 @@
 """Tests HTTP/1.1 with programs/Web.lean: clients that stay, bodies in chunks, files and ranges, and what no client should send.
 Usage: web.py ELF PORT"""
-import concurrent.futures, email.utils, hashlib, http.client, os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import concurrent.futures, email.utils, gzip, hashlib, http.client, os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time
 elf = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]); ADDRESS = ("127.0.0.1", PORT); failed = 0
 if socket.socket().connect_ex(ADDRESS) == 0: sys.exit(f"port {PORT} is in use")
 def check(n, ok, got=""):
@@ -49,7 +49,7 @@ def get(path, *headers, method=b"GET"):
 def fds(p): return len(os.listdir(f"/proc/{p.pid}/fd"))
 
 d = tempfile.mkdtemp(); root = d + "/www"; os.makedirs(root + "/sub"); big = random.Random(1).randbytes(3_000_001)
-files = {"index.html": b"<h1>hi</h1>", "a.txt": bytes(range(65, 91)), "empty": b"", "big.bin": big, "sub/index.html": b"below", "a b.txt": b"space", ".secret": b"SECRET"}
+text = b"".join(b"line %d of a long text\n" % i for i in range(20000)); files = {"long.txt": text, "short.txt": b"a" * 999, "p.png": b"a" * 5000, "index.html": b"<h1>hi</h1>", "a.txt": bytes(range(65, 91)), "empty": b"", "big.bin": big, "sub/index.html": b"below", "a b.txt": b"space", ".secret": b"SECRET"}
 for n, b in files.items(): open(f"{root}/{n}", "wb").write(b); os.utime(f"{root}/{n}", (1e9, 1e9))
 os.symlink("a.txt", root + "/link"); open(root + "/fresh", "w").write("new")
 p = subprocess.Popen([elf], cwd=root, stderr=subprocess.DEVNULL); 
@@ -142,10 +142,27 @@ try:
     for n, v, status in [("the same tag", tag, 206), ("the same date", changed, 206), ("another tag", b'"x"', 200), ("a weak one", b"W/" + tag, 200)]: check("If-Range with " + n, get(b"/a.txt", b"Range: bytes=1-2", b"If-Range: " + v)[0] == status)
     a = get(b"/big.bin", b"Range: bytes=2900000-2999999"); check("a range far behind", a[2] == big[2900000:3000000], (a[:2], len(a[2])))
     check("HEAD knows no ranges", get(b"/a.txt", b"Range: bytes=1-2", method=b"HEAD")[0] == 200)
-    check("what was changed just now has no tag", "etag" not in get(b"/fresh")[1] or time.time() - os.stat(root + "/fresh").st_mtime > 2); check("a link", get(b"/link")[2] == b)
+    os.utime(root + "/fresh"); a = get(b"/fresh"); check("what was changed just now has no tag", "etag" not in a[1] and "last-modified" not in a[1], a); check("a link", get(b"/link")[2] == b)
     open(root + "/a.txt", "ab").write(b"!"); check("a changed file is sent again", get(b"/a.txt", b"If-None-Match: " + tag)[2] == b + b"!"); open(root + "/a.txt", "wb").write(b)
     a = get(b"/a.txt", method=b"DELETE"); check("files can only be read", a[0] == 405 and a[1]["allow"] == "GET, HEAD", a)
     for path in (b"/.secret", b"/%2esecret", b"/../www/a.txt", b"/%2e%2e/www/a.txt", b"/sub", b"/sub/../a.txt", b"//a.txt", b"/a.txt%00", b"/a%", b"/%zz"): a = get(path); check(f"not found: {path.decode()}", a[0] == 404, a)
+    # Packed
+    Z = b"Accept-Encoding: gzip"; page = b"<p>all the same</p>\n"; numbers = b"".join(b"%d\n" % i for i in range(5000))
+    for path, body in [(b"/long.txt", text), (b"/numbers/5000", numbers), (b"/numbers/0", b""), (b"/large", page * 20000), (b"/small", page * 100)]:
+        a, b_ = get(path, Z), get(path); check(f"packed: {path.decode()}", a[0] == 200 and a[1].get("content-encoding") == "gzip" and a[1]["vary"] == b_[1]["vary"] == "Accept-Encoding" and gzip.decompress(a[2]) == body == b_[2] and "content-encoding" not in b_[1] and (not body or len(a[2]) < len(body) / 2), (a[:2], len(a[2]), b_[:2]))
+        with connect() as s:
+            s.sendall((b"HEAD " + path + b" HTTP/1.1\r\n" + Z + b"\r\n" + H + b"\r\n") + b"GET " + path + b" HTTP/1.1\r\n" + Z + b"\r\n" + H + b"\r\n" + b"GET /a.txt HTTP/1.1\r\n" + END); q = Reader(s); x, y = q.answer(True), q.answer(); z = q.answer()
+            for h in (x[1], y[1]): h.pop("date")
+            check(f"packed: HEAD {path.decode()}, and the client stays", x[:2] == y[:2] and gzip.decompress(y[2]) == body and z[2] == files["a.txt"], (x, y[:2], z))
+    for n, v, want in [("many", b"br, GZIP;q=0.5 , x", True), ("x-gzip", b"x-gzip", True), ("any", b"*", True), ("q=0", b"gzip;q=0", False), ("q = 0.000", b"gzip ; q = 0.000, *", False), ("any but this", b"*;q=1, gzip;q=0", False), ("nothing of all", b"*;q=0", False), ("q=0.001", b"gzip;q=0.001", True), ("others", b"br, zstd", False), ("empty", b"", False), ("a name that begins so", b"gzipped", False)]:
+        a = get(b"/long.txt", b"Accept-Encoding: " + v); check("Accept-Encoding: " + n, ("content-encoding" in a[1]) == want and (gzip.decompress(a[2]) if want else a[2]) == text, a[1])
+    for path in (b"/short.txt", b"/p.png", b"/nope"): a = get(path, Z); check(f"not packed: {path.decode()}", "content-encoding" not in a[1] and "vary" not in a[1] and "content-length" in a[1], a[1])
+    a = raw(b"GET /long.txt HTTP/1.0\r\nAccept-Encoding: gzip\r\n\r\n"); check("not packed for HTTP/1.0", a.endswith(text) and b"gzip" not in a, a[:300])
+    tag = get(b"/long.txt")[1]["etag"].encode(); a = get(b"/long.txt", Z); check("the tag of what is packed is weak", a[1]["etag"].encode() == b"W/" + tag and "accept-ranges" not in a[1], a[1])
+    for t in (tag, b"W/" + tag): a = get(b"/long.txt", Z, b"If-None-Match: " + t); check("304 for what the client has packed or not", a[0] == 304 and a[1]["vary"] == "Accept-Encoding" and "content-encoding" not in a[1], a)
+    check("the tag of an answer too", (get(b"/small", Z)[1]["etag"], get(b"/small")[1]["etag"]) == ('W/"1"', '"1"'))
+    a = get(b"/small", Z, b'If-None-Match: W/"1"'); check("304 for an answer of the program", a[0] == 304 and "content-encoding" not in a[1], a)
+    a = get(b"/long.txt", Z, b"Range: bytes=5-9"); check("a range is not packed", a[0] == 206 and a[2] == text[5:10] and "content-encoding" not in a[1], a)
     # Time
     def silent(data, low, high, want):
         with connect() as s: s.sendall(data); t = time.time(); a = rest(s); t = time.time() - t; return low < t < high and a.count(b"HTTP/1.1 ") == want.count(b"HTTP/1.1 ") and a.startswith(want[:12]), (t, a)
@@ -184,11 +201,12 @@ try:
         u = f"http://127.0.0.1:{PORT}"; open(d + "/up", "wb").write(big); open(d + "/part", "wb").write(big[:1000000])
         r = subprocess.run(["curl", "-sS", "-v", u + "/a.txt", u + "/numbers/3", "-T", d + "/up", "-X", "POST", u + "/upload"], capture_output=True, timeout=20); r = subprocess.run(["curl", "-sSv", u + "/a.txt", u + "/numbers/3"], capture_output=True, timeout=20)
         check("curl, over one connection", r.stdout == b + b"0\n1\n2\n" and r.stderr.count(b"Connected to") <= 1 and b"-use" in r.stderr.lower().replace(b"reusing", b"-use"), r)
+        r = subprocess.run(["curl", "-sS", "--compressed", u + "/long.txt", u + "/numbers/5000"], capture_output=True, timeout=20); check("curl unpacks it", r.stdout == text + numbers, len(r.stdout))
         for more in ([], ["-H", "Transfer-Encoding: chunked"], ["-H", "Expect: 100-continue"]): r = subprocess.run(["curl", "-sS", "--data-binary", "@" + d + "/up", *more, u + "/upload"], capture_output=True, timeout=20); check(f"curl sends 3 MB {more}", r.stdout == summed(big), r)
         r = subprocess.run(["curl", "-sS", "-C", "-", "-o", d + "/part", u + "/big.bin"], capture_output=True, timeout=20); check("curl goes on with half a file", open(d + "/part", "rb").read() == big, r)
     # Clients that vanish anywhere
     def vanish(i):
-        r = random.Random(i); s = connect(); data = r.choice([mixed, P + b"Content-Length: 99999\r\n\r\nabc", b"GET /big.bin HTTP/1.1\r\n" + H + b"\r\n", b"GET /numbers/100000 HTTP/1.1\r\n" + H + b"\r\n"]); s.sendall(data[:r.choice([5, 60, len(data)])])
+        r = random.Random(i); s = connect(); data = r.choice([mixed, P + b"Content-Length: 99999\r\n\r\nabc", b"GET /big.bin HTTP/1.1\r\n" + H + b"\r\n", b"GET /numbers/100000 HTTP/1.1\r\n" + H + b"\r\n", b"GET /long.txt HTTP/1.1\r\nAccept-Encoding: gzip\r\n" + H + b"\r\n"]); s.sendall(data[:r.choice([5, 60, len(data)])])
         if r.random() < .5: s.recv(r.choice([1, 5000]))
         if r.random() < .5: s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()

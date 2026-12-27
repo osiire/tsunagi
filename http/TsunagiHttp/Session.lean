@@ -82,15 +82,64 @@ tsu function nothingSeen -> ok (seen : nat) := ok 0
 
 /-- The status that a program may send. The others, such as 100, are no answers. -/
 def sound (a : Answer) : Answer := if a.status < 200 || a.status > 599 then .text "error\n" 500 else a
-/-- the bytes of an answer, and whether the connection stays after it -/
-tsu function answerIn (now : Exchange, answer : Answer, today : nat) -> stay (data : bytes, left : Rest) | leave (data : bytes) :=
-  let a := now.request.fresh (sound answer)
+tsu function afterwards (out : Out) -> stay (left : Rest) | leave (now : Exchange) :=
+  match out.next with | some rest => stay ⟨rest, out.now.count + 1⟩ | none => leave out.now
+
+tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) -> ok (conn : sending) | over
+  net.sendAll
+    | failed => close it=conn; return over
+  sending.make it=conn
+  return ok
+
+/-- ends an answer in pieces, and the client may ask again. `over`: the connection is closed, since the client did not want to stay, or something of the body is missing, and the client can see that -/
+tsu part last (conn : sending, seconds : nat) -> next (conn : client) | over
+  sending.open it=conn
+  finishing
+    | short => close it=conn; return over
+    | send => net.sendAll
+        | failed => close it=conn; return over
+  afterwards
+    | leave => leave; return over
+  client.make it=conn
+  return next
+
+/-- the bytes of an answer, and whether the connection stays after it. `pieces`: it is packed and long, so it goes out piece by piece -/
+tsu function answerIn (now : Exchange, answer : Answer, today : nat) -> stay (data : bytes, left : Rest) | leave (data : bytes) | pieces (data : bytes, out : Out, body : bytes) :=
+  let a := sound answer
+  let can := a.canPack && a.body.size ≥ leastPacked
+  let a := if can then a.varies else a
+  let packs := can && now.request.unpacks
+  let a := now.request.fresh (if packs then a.weak else a)
+  let packs := packs && a.status != 304
+  let long := packs && a.body.size > 65536
+  let whole := a.body
+  let a := if packs then { a.isPacked with body := if long then .empty else gzip.pack a.body } else a
   let next := if now.stays then now.nextOne else none
   let head := headBytes a (.size a.body.size) next.isSome now.request.old today
   let data := if now.head || bodiless a.status then head else head ++ a.body
-  match next with
+  if long then
+    let out : Out := { left := some whole.size, chunked := true, bare := now.head, now, pack := some {}, next }
+    pieces (headBytes a .chunks next.isSome now.request.old today ++ out.start) out (if now.head then .empty else whole)
+  else match next with
   | some rest => stay data ⟨rest, now.count + 1⟩
   | none => leave data
+
+/-- the next piece of what is there as a whole -/
+tsu function pieceOf (body : bytes, place : nat) -> ok (data : bytes, place : nat) | done :=
+  if place ≥ body.size then done else ok (body.extract place (place + 65536)) (place + 65536)
+/-- To pack takes time, so the other tasks get their turn after each piece. -/
+tsu part packPieces (conn : sending, body : bytes, seconds : nat) -> next (conn : client) | over
+  nothingSeen seen=place
+  repeat
+    pieceOf
+      | done => break
+    more
+      | tooMuch => break
+      | failed => return over
+    pause
+  last
+    | over => return over
+  return next
 
 /-- a whole answer. `next`: the client may ask again. `over`: it has not all of the answer, or did not want to stay, and the connection is closed. The client has `seconds` for each piece that it takes -/
 tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : client) | over
@@ -102,6 +151,12 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
         | failed => close it=conn; return over
       leave
       return over
+    | pieces =>
+      sendHead
+        | over => return over
+      packPieces
+        | over => return over
+      return next
   net.sendAll
     | failed => close it=conn; return over
   client.make it=conn
@@ -213,28 +268,25 @@ tsu part takeBody (conn : owing, most : nat, seconds : nat) -> got (conn : owing
 
 /-! ## Answers in pieces -/
 
-/-- the head for a body of `size` bytes -/
+/-- the head for a body of `size` bytes. If `answer` says `packs`, that is decided already -/
 tsu function sizedHead (now : Exchange, answer : Answer, size : nat, today : nat) -> ok (data : bytes, out : Out) :=
   let next := if now.stays then now.nextOne else none
-  ok (headBytes answer (.size size) next.isSome now.request.old today) { left := some size, bare := now.head || bodiless answer.status, now, next }
+  let out : Out := { left := some size, chunked := answer.packs, bare := now.head || bodiless answer.status, now, next, pack := if answer.packs then some {} else none }
+  ok (headBytes answer (if answer.packs then .chunks else .size size) next.isSome now.request.old today ++ out.start) out
 /-- the head for a body whose length nobody knows yet, and its first piece. HTTP/1.0 has no chunks: there the body ends with the connection -/
 tsu function streamHead (now : Exchange, answer : Answer, today : nat) -> ok (data : bytes, out : Out) :=
   let a := sound answer
   let old := now.request.old
   let next := if now.stays && !old then now.nextOne else none
   let bare := now.head || bodiless a.status
-  ok (headBytes a (if old then .close else .chunks) next.isSome old today ++ (if bare then .empty else if old then a.body else chunkOf a.body))
-    { chunked := !old, bare, now, next }
-tsu function afterwards (out : Out) -> stay (left : Rest) | leave (now : Exchange) :=
-  match out.next with | some rest => stay ⟨rest, out.now.count + 1⟩ | none => leave out.now
-
-tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) -> ok (conn : sending) | over
-  net.sendAll
-    | failed => close it=conn; return over
-  sending.make it=conn
-  return ok
-
-/-- begins an answer whose length is not known yet. What `answer` has as its body is the first piece, `more` sends the others, and `last` ends it -/
+  let packs := a.canPack && now.request.unpacks
+  let first := a.body
+  let a := if a.canPack then a.varies else a
+  let a := if packs then a.weak.isPacked else a
+  let out : Out := { chunked := !old, bare, now, next, pack := if packs then some {} else none }
+  let (after, data) := out.wrap first
+  ok (headBytes a (if old then .close else .chunks) next.isSome old today ++ out.start ++ data) after
+/-- begins an answer whose length is not known yet. What `answer` has as its body is the first piece, `more` sends the others, and `last` ends it. If it goes out packed, hand over pieces of some kilobytes, since each is packed for itself, and all other tasks wait meanwhile -/
 tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn : sending) | over
   owing.open it=conn
   clock seconds=today
@@ -242,18 +294,6 @@ tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn 
   sendHead
     | over => return over
   return ok
-
-/-- ends an answer in pieces, and the client may ask again. `over`: the connection is closed, since the client did not want to stay, or something of the body is missing, and the client can see that -/
-tsu part last (conn : sending, seconds : nat) -> next (conn : client) | over
-  sending.open it=conn
-  finishing
-    | short => close it=conn; return over
-    | send => net.sendAll
-        | failed => close it=conn; return over
-  afterwards
-    | leave => leave; return over
-  client.make it=conn
-  return next
 
 /-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
 tsu part breakOff (conn : sending) -> done
@@ -290,15 +330,24 @@ tsu function plan (now : Exchange, path : path, size : nat, marks : Marks, befor
   let marks : Marks := if before == size then marks else {}
   let r := now.request
   let said (name : String) (v : Option String) := (v.map fun v => (name, v)).toList
-  let a : Answer := { type := contentType path.1.data.toList, headers := said "ETag" marks.tag ++ said "Last-Modified" marks.changed ++ (if cache.isEmpty then [] else [("Cache-Control", cache)]) }
+  let type := contentType path.1.data.toList
+  let can := getsSmaller type && size ≥ leastPacked
+  let range := rangeOf r size marks.tag marks.changed
+  let packs := can && r.unpacks && range matches .all
+  let a : Answer := { type, packs, headers := said "ETag" marks.tag ++ said "Last-Modified" marks.changed ++ (if cache.isEmpty then [] else [("Cache-Control", cache)]) }
+  let a := if can then a.varies else a
+  let a := if packs then a.weak else a
+  let whole := if packs then a.isPacked else a.with "Accept-Ranges" "bytes"
   if r.differs marks.tag then only (.text "The file has changed.\n" 412)
   else if r.has marks.tag marks.changed then only { a with status := 304 }
-  else if now.head then head (a.with "Accept-Ranges" "bytes") size
-  else match rangeOf r size marks.tag marks.changed with
-    | .all => send (a.with "Accept-Ranges" "bytes") 0 size
+  else if now.head then head whole size
+  else match range with
+    | .all => send whole 0 size
     | .part first last => send ({ a with status := 206 }.with "Content-Range" s!"bytes {first}-{last}/{size}") first (last + 1 - first)
     | .outside => only ((Answer.text "The file is not that long.\n" 416).with "Content-Range" s!"bytes */{size}")
 
+/-- To pack takes time, so the other tasks get their turn after each piece. -/
+tsu function packing (answer : Answer) -> yes | no := if answer.packs then yes else no
 /-- goes on to the byte `first`. Linux has no short way for this kind of file, so it reads all before it. The other tasks go on meanwhile -/
 tsu part skip (file : file, first : nat) -> ok (file : file) | short (file : file)
   repeat
@@ -307,7 +356,7 @@ tsu part skip (file : file, first : nat) -> ok (file : file) | short (file : fil
       | short | err => return short
     pause
 
-/-- answers with a file, or with what the client has not of it: 304 if it has the same already, and 206 for a range. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405 -/
+/-- answers with a file, or with what the client has not of it: 304 if it has the same already, 206 for a range, and text goes out packed to those who can unpack it. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405 -/
 tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> next (conn : client) | over | missing (conn : owing)
   owing.open it=conn
   readsOnly
@@ -359,6 +408,8 @@ tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> n
     more
       | tooMuch => break
       | failed => close it=file; return over
+    packing
+      | yes => pause
   close it=file
   last
     | over => return over

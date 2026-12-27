@@ -7,6 +7,7 @@
 - That a program ever gets on or comes to an end.
 - What comes in: that a program puts together rightly what it has received, or what a file holds.
 - That the other side gets what Linux has taken. If the connection breaks off, it is lost.
+- That what `gzip` packs can be unpacked again. `tests/pack.py` and `tests/web.py` try it with zlib.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
 
 ## Linux
@@ -23,9 +24,9 @@
 - `dns.connectTo` tries one address after the other, IPv4 first, and not at the same time. IPv6 was tried only within one computer and its own network.
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
-- HTTP for servers is HTTP/1.1 and 1.0. There is no HTTP/2, no WebSocket and no packing (gzip). Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
+- HTTP for servers is HTTP/1.1 and 1.0. There is no HTTP/2, no WebSocket, and of the ways to pack only gzip. What a client sends packed is not unpacked. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
 - A range of a file is reached by reading all that comes before it, since there is no `seek` for a `file`. The other tasks go on meanwhile.
-- `http.replyFile` tells versions of a file apart by its size and the second in which it was changed. It gives no tag to a file that was changed less than two seconds ago, but a file that keeps both, for example after `touch -d`, looks the same.
+- `http.replyFile` tells versions of a file apart by its size and the second in which it was changed. It gives no tag to a file that was changed in this second or the one before, but a file that keeps both, for example after `touch -d`, looks the same.
 - HTTP for who asks (`httpClient.get`, `programs/Fetch.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy.lean` and `http.relay` also end the connection after each answer.
 - To answer a request from `http.readHead` that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this. With `http.nextRequest` the library sees to it.
 

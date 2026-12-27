@@ -1,5 +1,6 @@
 module
 public import TsunagiHttp.Words
+public import Tsunagi.Gzip
 public import Std.Time.DateTime
 /-! HTTP/1.1 as RFC 9110 and RFC 9112 have it, without any connection: what a request says, where its body ends, and the bytes of an answer.
 
@@ -72,6 +73,14 @@ def trimmed (s : String) : String := ((s.dropWhile isBlank).dropEndWhile isBlank
 /-- The parts of a list, in small letters. -/
 def listed (values : List String) : List String :=
   (values.flatMap (·.splitOn ",")).map (fun s => (trimmed s).toLower) |>.filter (!·.isEmpty)
+
+/-- Whether the client can unpack gzip, and wants to: `gzip;q=0` says no. -/
+def Request.unpacks (r : Request) : Bool :=
+  let all := (listed (r.all "accept-encoding")).map fun s => (s.replace " " "").splitOn ";"
+  let wants (more : List String) := !more.any fun q => q.startsWith "q=" && (q.drop 2).all fun c => c == '0' || c == '.'
+  !r.old && match all.find? fun l => l.head? == some "gzip" || l.head? == some "x-gzip" with
+    | some (_ :: more) => wants more
+    | _ => match all.find? fun l => l.head? == some "*" with | some (_ :: more) => wants more | _ => false
 
 def isPort (s : String) : Bool := s.length ≤ 5 && s.all isDigit
 /-- A name or an address, and perhaps a port. -/
@@ -266,6 +275,8 @@ structure Answer where
   /-- More headers. A control character in one is left out, so whatever is in a value, it is one line. If there is an `ETag`, a client that has the same already gets a 304. -/
   headers : List (String × String) := []
   body : ByteArray := .empty
+  /-- Whether it may go out packed (gzip), if the client can unpack it. Say no if there is a secret in it together with something that others can choose, such as the words of a search: from the length alone, somebody who can read along could guess the secret, also with TLS. -/
+  packs : Bool := false
 
 def Answer.text (body : String) (status : Nat := 200) : Answer := { status, body := body.toUTF8 }
 def Answer.html (body : String) (status : Nat := 200) : Answer := { status, type := "text/html; charset=utf-8", body := body.toUTF8 }
@@ -274,6 +285,9 @@ def Answer.json (body : String) (status : Nat := 200) : Answer := { status, type
 def Answer.goTo (place : String) (status : Nat := 303) : Answer := { status, type := "", headers := [("Location", place)] }
 /-- One more header. -/
 def Answer.with (a : Answer) (name value : String) : Answer := { a with headers := a.headers ++ [(name, value)] }
+
+/-- The same, but it may go out packed. -/
+def Answer.packed (a : Answer) : Answer := { a with packs := true }
 
 /-- Seconds since 1970, as HTTP writes them: `Sun, 06 Nov 1994 08:49:37 GMT`. -/
 def dateText (seconds : Nat) : String :=
@@ -292,6 +306,19 @@ inductive Length
 
 /-- Answers that never have a body. -/
 def bodiless (status : Nat) : Bool := status == 204 || status == 304
+/-- What is shorter gets no smaller, or not by much. -/
+def leastPacked : Nat := 1000
+/-- Whether this can go out packed to those who want it. -/
+def Answer.canPack (a : Answer) : Bool := a.packs && !bodiless a.status && a.status != 206 && !a.headers.any (·.1.toLower == "content-encoding")
+/-- What the head says then. Whoever keeps answers for others must know that not everybody gets the same. -/
+def Answer.varies (a : Answer) : Answer := a.with "Vary" "Accept-Encoding"
+/-- A tag then only says that both mean the same, and not that they are the same bytes. -/
+def Answer.weak (a : Answer) : Answer :=
+  { a with headers := a.headers.map fun (n, v) => (n, if n.toLower == "etag" && !v.startsWith "W/" then "W/" ++ v else v) }
+def Answer.isPacked (a : Answer) : Answer := a.with "Content-Encoding" "gzip"
+/-- The types of files that get smaller. Pictures and films are packed already. -/
+def getsSmaller (type : String) : Bool :=
+  type.startsWith "text/" || ["application/json", "application/wasm", "application/manifest+json", "image/svg+xml"].contains type
 /-- What a program cannot say itself, since the library does. -/
 def ours : List String := ["content-length", "transfer-encoding", "connection", "date", "keep-alive", "upgrade", "trailer"]
 
@@ -329,8 +356,22 @@ structure Out where
   /-- There is no body, since the client asked with `HEAD`, or the status has none. -/
   bare : Bool := false
   now : Exchange := {}
+  pack : Option gzip.Packing := none
   /-- What has come of the next request, if the connection stays. -/
   next : Option ByteArray := none
+
+/-- A piece of the body as it goes over the connection. -/
+def Out.wrap (out : Out) (data : ByteArray) : Out × ByteArray :=
+  if out.bare || data.isEmpty then (out, .empty) else
+  let (out, data) := match out.pack with
+    | some p => let (p, data) := p.add data; ({ out with pack := some p }, data)
+    | none => (out, data)
+  (out, if out.chunked then chunkOf data else data)
+/-- What comes before the first piece. -/
+def Out.start (out : Out) : ByteArray := if out.pack.isSome && !out.bare then chunkOf gzip.start else .empty
+/-- What comes behind the last one. -/
+def Out.stop (out : Out) : ByteArray :=
+  (match out.pack with | some p => chunkOf p.stop | none => .empty) ++ (if out.chunked then "0\r\n\r\n".toUTF8 else .empty)
 
 /-! ## What the client has already -/
 
