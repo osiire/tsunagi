@@ -107,7 +107,7 @@ Whatever `line` writes is read as the same again (`json.read_line`), as long as 
 - If the program does not read a body, it is skipped if it is there already. Else the connection ends after the answer, and nothing of the body is taken for a request.
 - No header can add another one, whatever is in its value (`headLines_plain`), and a range is always inside of the file (`rangeOf_inside`). Both are proved. The rest of the reading is not proved but tested: `tests/web.py`.
 
-`../programs/Web.lean` shows all of it, and `../programs/MemoApp.lean` is a larger one, also over TLS.
+`../programs/Web/Main.lean` shows all of it, and `../programs/Memo/App.lean` is a larger one, also over TLS.
 
 ## Browsers that listen
 
@@ -127,7 +127,7 @@ Whatever `line` writes is read as the same again (`json.read_line`), as long as 
         | tooMuch => http.breakOff; return over
         | failed => return over
 
-`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `http.waitTold` also ends if the browser goes, at once: then it is `over`, and its place in `serve` is free again. `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. What a client asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. If the request has a body, take it first (`takeBody`): otherwise it is not noticed that the client goes. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
+`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `http.waitTold` also ends if the browser goes, at once: then it is `over`, and its place in `serve` is free again. `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. What a client asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. If the request has a body, take it first (`takeBody`): otherwise it is not noticed that the client goes. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web/Main.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
 
 ## One request for each connection
 
@@ -142,7 +142,7 @@ This is less to write. The connection is closed after the answer, and the reques
 | `http.pathIn decodedPathIn typeOf` | which file a request names, and its type |
 | `http.respond head` | the bytes of an answer |
 
-These answers also work after `nextRequest`, and close the connection then. `../programs/Files.lean` is a small example.
+These answers also work after `nextRequest`, and close the connection then. `../programs/Files/Main.lean` is a small example.
 
 In Lean there are `http.decode` (`%2F` and the like), `http.safe` (what a `path` must be) and `http.plainHeader` (makes a text fit for a header). `tsu help http.reply` shows a type.
 

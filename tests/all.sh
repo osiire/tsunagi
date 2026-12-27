@@ -16,13 +16,13 @@ if [ -n "$only" ]; then echo "FAIL compiled for proofs only: $only"; bad=1; fi
 # This one builds everything once more, so it takes longest.
 run package tests/linux/package.sh
 # The programs, with other ports.
-mkdir "$d/p"; cp programs/*.lean tests/linux/Real.lean tests/Futures.lean lean-toolchain "$d/p"; sed "s|path = \"..|path = \"$root|" programs/lakefile.toml > "$d/p/lakefile.toml"
+mkdir "$d/p"; cp -r programs/*/ "$d/p"; cp tests/linux/Real.lean tests/Futures.lean lean-toolchain "$d/p"; sed "s|path = \"..|path = \"$root|" programs/lakefile.toml > "$d/p/lakefile.toml"
 printf '\n[[lean_exe]]\nname = "real"\nroot = "Real"\n\n[[lean_exe]]\nname = "futures"\nroot = "Futures"\n' >> "$d/p/lakefile.toml"
 cd "$d/p" || exit 1
 # Once more with the OpenSSL that comes with Lean.
-sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
+sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch/Main.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
 port() { sed -i "s/$2/$3/" "$1.lean"; }
-port Files 18080 18220; port Web 18084 18263; port Proxy 18080 18222; port Proxy 18081 18223; port Visits 18080 18224; port Store 18086 18235; port MemoPages 18088 18231; port Site '1808\([0-2]\)' '1806\1'
+port Files/Main 18080 18220; port Web/Main 18084 18263; port Proxy/Main 18080 18222; port Proxy/Main 18081 18223; port Visits/Main 18080 18224; port Store/Main 18086 18235; port Memo/Pages 18088 18231; port Site/Main '1808\([0-2]\)' '1806\1'
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 export MADE="$d/p/.lake/build/bin"
@@ -66,9 +66,9 @@ run postgrestls python3 -B tests/postgres.py 18247 tls
 run apart python3 -B tests/apart.py 18256
 run crossing python3 -B tests/crossing.py 18258
 run states python3 -B tests/states.py 18232
-run fuzz fuzz Files
-run fuzzpool fuzz Front
-run fuzzweb fuzz Web
+run fuzz fuzz Files.Main
+run fuzzpool fuzz Front.Main
+run fuzzweb fuzz Web.Main
 run fuzzfutures fuzz Futures
 run proofs proofs
 run early python3 -B tests/linux/early.py 18206

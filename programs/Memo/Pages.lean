@@ -1,7 +1,7 @@
 module
-public import Texts
+public import Shared.Texts
 public import Tsunagi.Data.Date
-/-! The pages of the memo programs, what a browser may ask for, and the rules by which a memo changes. Nothing here says how memos are kept: that is in `MemoFile.lean` and `MemoPostgres.lean`. -/
+/-! The pages of the memo programs, what a browser may ask for, and the rules by which a memo changes. Nothing here says how memos are kept: that is in `File.lean` and `Postgres.lean`. -/
 
 @[expose] public section
 open Tsunagi http.Html

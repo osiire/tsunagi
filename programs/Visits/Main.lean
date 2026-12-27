@@ -1,6 +1,6 @@
 module
 public import TsunagiHttp
-public import Counts
+public import Shared.Counts
 public import Tsunagi.Net
 /-! serves the files of the directory -/
 

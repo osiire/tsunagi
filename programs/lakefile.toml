@@ -13,92 +13,91 @@ path = "../http"
 name = "tsunagi-postgres"
 path = "../postgres"
 
-# Libraries for some of the programs.
+# What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
 name = "shared"
-roots = ["Counts", "Lines", "Texts", "MemoApp", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp"]
-globs = ["Counts", "Lines", "Texts", "CalendarData", "CalendarPage", "CalendarDesk", "CalendarApp", "MemoPages", "MemoFile", "MemoApp"]
+roots = ["Shared.Counts", "Shared.Texts", "Front.Lines", "Memo.Pages", "Memo.File", "Memo.App", "Calendar.Data", "Calendar.Page", "Calendar.Desk", "Calendar.App"]
 
 [[lean_exe]]
 name = "memo"
-root = "Memo"
+root = "Memo.Main"
 
 [[lean_exe]]
 name = "site"
-root = "Site"
+root = "Site.Main"
 
 [[lean_exe]]
 name = "chat"
-root = "Chat"
+root = "Chat.Main"
 
 [[lean_exe]]
 name = "front"
-root = "Front"
+root = "Front.Main"
 
 [[lean_exe]]
 name = "files"
-root = "Files"
+root = "Files.Main"
 
 [[lean_exe]]
 name = "proxy"
-root = "Proxy"
+root = "Proxy.Main"
 
 [[lean_exe]]
 name = "visits"
-root = "Visits"
+root = "Visits.Main"
 
 [[lean_exe]]
 name = "store"
-root = "Store"
+root = "Store.Main"
 
 [[lean_exe]]
 name = "sizes"
-root = "Sizes"
+root = "Sizes.Main"
 
 [[lean_exe]]
 name = "limited"
-root = "Limited"
+root = "Limited.Main"
 
 [[lean_exe]]
 name = "names"
-root = "Names"
+root = "Names.Main"
 
 [[lean_exe]]
 name = "watch"
-root = "Watch"
+root = "Watch.Main"
 
 [[lean_exe]]
 name = "status"
-root = "Status"
+root = "Status.Main"
 
 [[lean_exe]]
 name = "meter"
-root = "Meter"
+root = "Meter.Main"
 
 [[lean_exe]]
 name = "mirror"
-root = "Mirror"
+root = "Mirror.Main"
 
 [[lean_exe]]
 name = "fetch"
-root = "Fetch"
+root = "Fetch.Main"
 
 [[lean_exe]]
 name = "ledger"
-root = "Ledger"
+root = "Ledger.Main"
 
 [[lean_exe]]
 name = "memopostgres"
-root = "MemoPostgres"
+root = "Memo.Postgres"
 
 [[lean_exe]]
 name = "web"
-root = "Web"
+root = "Web.Main"
 
 [[lean_exe]]
 name = "calendar"
-root = "Calendar"
+root = "Calendar.Main"
 
 [[lean_exe]]
 name = "calendarpostgres"
-root = "CalendarPostgres"
+root = "Calendar.Postgres"

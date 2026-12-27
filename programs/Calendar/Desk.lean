@@ -1,5 +1,5 @@
 module
-public import CalendarData
+public import Calendar.Data
 /-! `room` is what browsers look at, whoever keeps it. `desk` keeps the calendars in the file `.calendars`. Browsers only wish for changes. One task takes all wishes that are there, sees what becomes of them, has another thread write that to the disk, and only then is it true. So nobody hears of a change that a power cut could take back, two people cannot change the same at the same moment, and while the disk works on some wishes, the next ones gather. -/
 
 @[expose] public section

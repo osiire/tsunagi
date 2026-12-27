@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""proxy.py EXECUTABLE PORT BACK: the proxy of programs/Proxy.lean, with a server behind it that misbehaves."""
+"""proxy.py EXECUTABLE PORT BACK: the proxy of programs/Proxy/Main.lean, with a server behind it that misbehaves."""
 import concurrent.futures, os, random, resource, socket, socketserver, subprocess, sys, threading, time
 exe, PORT, BACK = os.path.abspath(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 big = random.Random(1).randbytes(3_000_000); asked = []

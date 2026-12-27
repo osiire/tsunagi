@@ -74,7 +74,7 @@ tsu main
 - `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too.
 - What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
 - An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
-- Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger.lean` shows how to.
+- Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger/Main.lean` shows how to.
 
 ## In plain Lean: plans
 
@@ -113,7 +113,7 @@ or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMov
 - If a plan is `refused` with `40P01` or `40001`, it was in the way of another one. As nothing was kept, it can be run again; nothing here does so by itself.
 - `plan.pretend answer state` runs it with a function in place of the server: for tests without one, and for proofs that hold whatever the server says.
 
-`../programs/MemoPostgres.lean` is an example.
+`../programs/Memo/Postgres.lean` is an example.
 
 For parts, `beginWith` sends `BEGIN` and the first question at once, as `poolBeginWith` does for the pool. `mark`, `unmark` and `undoToMark` do the same as `tryQuery`, and `poolMark`, `poolUnmark` and `poolUndoToMark` for the pool.
 
@@ -136,7 +136,7 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
 - Before one is used again, it is looked whether the server has ended it. So after a new start of PostgreSQL the program simply goes on.
 - What `set` or a temporary table leaves behind in a connection, the next one finds there.
 
-`../tests/postgres/Pool.lean` uses these parts alone, and `../programs/MemoPostgres.lean` through plans.
+`../tests/postgres/Pool.lean` uses these parts alone, and `../programs/Memo/Postgres.lean` through plans.
 
 ## To hear what others change: `LISTEN`
 
@@ -167,7 +167,7 @@ and nobody hears it before the transaction is kept, or at all if it is not. Who 
 - A text has less than 8000 bytes. So rather say which row it is than what is in it. **Everybody who can connect to the database can listen, and can say anything**: no secrets, and what comes must be looked at like anything from outside.
 - It does not go through a PgBouncer that gives out connections for one transaction each.
 
-`../programs/CalendarPostgres.lean` does all of this.
+`../programs/Calendar/Postgres.lean` does all of this.
 
 ## Values
 
@@ -217,7 +217,7 @@ They are those of `Std.Time`, which comes with Lean:
 
 - The server must have a certificate for `host`, from somebody in `trust`. There is no way to leave that out. In the words of `libpq` this is always `sslmode=verify-full`. If the server does not do TLS, there is no connection, and nothing goes out in the clear.
 - `Values`, `Rows`, `Problem` and `Server` are the same, and are called `postgres.Rows` here too. For the pool, `place` is `.secure host port dns trust`.
-- Parts of a program that take a `postgres.ready` can be had for the other kind with one line, `tsu use bank as safeBank with postgres as postgresTls`, as in `../programs/Ledger.lean`.
+- Parts of a program that take a `postgres.ready` can be had for the other kind with one line, `tsu use bank as safeBank with postgres as postgresTls`, as in `../programs/Ledger/Main.lean`.
 - Whether the certificate was called back is not asked. Who wants that takes `postgresTlsDoor.go`, then `revocation.check` of `tsunagi-http`, then `postgresTls.agree`.
 - To agree takes some milliseconds for each new connection, besides the 30 ms for the password, and all other tasks wait for so long.
 

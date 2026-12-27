@@ -1,5 +1,5 @@
 module
-public import Counts
+public import Shared.Counts
 public import TsunagiHttp
 public import Tsunagi.Net
 /-! the company's server; every route is a part `on...` that answers and closes the connection; who may use a route is in the note of its part -/

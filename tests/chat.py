@@ -6,7 +6,7 @@ def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:500])
 d = tempfile.TemporaryDirectory()
 def text(name):  # a program of the examples, with the ports of this test
-    s = open(f"{ROOT}/programs/{name}.lean").read()
+    s = open(f"{ROOT}/programs/{name}/Main.lean").read()
     for i in range(3): s = s.replace(str(18083 + i), str(PORT + i))
     return s
 def build(name, text, head=tools.HEAD): ok, out = tools.build(d.name, name, text, head); return "built\n" if ok else out
@@ -39,7 +39,7 @@ class Client:
 # --- what the types refuse
 def types():
     POOL = 'tsu pool idle of connection most 2\n'
-    def refused(name, text, why, head=POOL): ok, out = tools.check(d.name, "bad", head + text, tools.HEAD.replace("import Tsunagi ", "import Tsunagi public import Lines ")); check(name, not ok and why in out, out)
+    def refused(name, text, why, head=POOL): ok, out = tools.check(d.name, "bad", head + text, tools.HEAD.replace("import Tsunagi ", "import Tsunagi public import Front.Lines ")); check(name, not ok and why in out, out)
     def main(body): return f"tsu main\n  net.listenOn port={PORT}\n    | failed => exit status=1\n  serve most=9\n    | err => close it=socket; exit status=1\n" + body
     refused("a connection in the pool and still used", main("  idle.put it=conn key=0\n    | full => close it=conn; finish\n  net.sendAll data=\"x\" seconds=1\n    | failed => finish\n  close it=conn\n  finish\n"), "there is no 'conn'")
     refused("put twice", main("  idle.put it=conn key=0\n    | full => close it=conn; finish\n  idle.put it=conn key=0\n    | full => close it=conn; finish\n  finish\n"), "there is no 'conn'")

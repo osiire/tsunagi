@@ -1,10 +1,10 @@
 module
-public import CalendarApp
+public import Calendar.App
 /-! Calendars that several people share in the browser: what one writes, the others see at once. `mkdir ~/calendars && cd ~/calendars && /path/to/calendar`, then open http://127.0.0.1:18090/ and make one. Its address holds a key that nobody can guess: whoever has the address can read and change the calendar, all others cannot. So give it only to those who should.
 
 `calendar 0.0.0.0:18090` lets other computers in, or `[::]:18090` over IPv6 too. Put `.certificate.pem` and `.key.pem` into the directory then: without them it is HTTP, and who sits on the way can read the addresses.
 
-All is in the file `.calendars` there. With `CalendarPostgres.lean` it is in PostgreSQL. `CalendarData.lean` has the rules, `CalendarDesk.lean` keeps the calendars, `CalendarApp.lean` answers the browsers, and `CalendarPage.lean` is what they get. -/
+All is in the file `.calendars` there. With `Postgres.lean` it is in PostgreSQL. `Data.lean` has the rules, `Desk.lean` keeps the calendars, `App.lean` answers the browsers, and `Page.lean` is what they get. -/
 
 public section
 open Tsunagi

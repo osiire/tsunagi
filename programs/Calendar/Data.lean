@@ -1,5 +1,5 @@
 module
-public import Texts
+public import Shared.Texts
 public import Std.Data.TreeMap
 public import Tsunagi.Data.Date
 /-! What a shared calendar is: its events, the rules by which they change, and how it all is in a file, in JSON for the browser, and in iCalendar for other programs. Plain Lean, nothing here asks Linux for anything. -/

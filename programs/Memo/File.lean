@@ -1,5 +1,5 @@
 module
-public import MemoPages
+public import Memo.Pages
 /-! Memos in memory, and all of them in the file `.memos` after each change. -/
 
 @[expose] public section

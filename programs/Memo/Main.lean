@@ -1,8 +1,8 @@
 module
-public import MemoApp
+public import Memo.App
 /-! Memos in the browser: write, change, search and throw away. For one person on this computer: nobody else can connect. All of it is in memory, and each change goes to the file .memos in the directory where the program runs. `mkdir ~/memo && cd ~/memo && /path/to/memo`, then open http://127.0.0.1:18088/
 
-The port and the time zone are in `MemoPages.lean`. With `MemoPostgres.lean` the memos are in PostgreSQL. -/
+The port and the time zone are in `Pages.lean`. With `Postgres.lean` the memos are in PostgreSQL. -/
 
 public section
 open Tsunagi

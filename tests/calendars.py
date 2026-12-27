@@ -1,7 +1,7 @@
-"""Tests programs/Calendar.lean: what one browser writes, the others hear, and nobody writes over what they have not seen.
+"""Tests programs/Calendar/Main.lean: what one browser writes, the others hear, and nobody writes over what they have not seen.
 usage: MADE=DIRECTORY python3 -B tests/calendars.py PORT talk|keep [tls] [postgres] (see all.sh)
 `talk` is about what is said, `keep` about what is kept, and about many at once. They can run at the same time, with ports of their own; `keep` takes PORT + 1 too.
-With `postgres` it is programs/CalendarPostgres.lean: `tests/postgres/calendars.py` makes the server for it."""
+With `postgres` it is programs/Calendar/Postgres.lean: `tests/postgres/calendars.py` makes the server for it."""
 import http.client, json, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlencode
 PORT = int(sys.argv[1]); KEEP = sys.argv[2] == "keep"; TLS = "tls" in sys.argv[2:]; TABLE = "postgres" in sys.argv[2:]; HOST = f"127.0.0.1:{PORT}"

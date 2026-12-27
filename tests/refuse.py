@@ -2,8 +2,8 @@
 """Lean files that must be refused, each with the line and words that the message must have, and some that must work."""
 import concurrent.futures, os, re, subprocess, sys, tempfile
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/.."); failed = 0
-HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
-TLS = HEAD.replace("import Counts\n", "import Counts public import TsunagiHttp.Https\n")
+HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Shared.Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
+TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 BAD = [
@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as d:
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
     cases = [(n, (TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
-    cases.append(("behind `private`", HEAD.replace("import Counts\n", "import Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
+    cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
 for good, name, out in results: failed += not good; print("ok  " if good else "FAIL", name, "" if good else "\n" + out[:700])

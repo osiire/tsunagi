@@ -1,6 +1,6 @@
 module
 public import Tsunagi
-/-! What the browser gets from `Calendar.lean`: one page, its style and its script. The script shows all that people wrote only as text, never as HTML, and the page allows no script but this one. Japanese or English, as the browser is set. -/
+/-! What the browser gets from `Main.lean`: one page, its style and its script. The script shows all that people wrote only as text, never as HTML, and the page allows no script but this one. Japanese or English, as the browser is set. -/
 
 @[expose] public section
 namespace calendar

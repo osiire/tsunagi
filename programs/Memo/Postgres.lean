@@ -1,7 +1,7 @@
 module
-public import MemoApp
+public import Memo.App
 public import TsunagiPostgres
-/-! The same as `Memo.lean`, but the memos are in PostgreSQL, in the table `memo`. So several of these programs can run at once on the same
+/-! The same as `Main.lean`, but the memos are in PostgreSQL, in the table `memo`. So several of these programs can run at once on the same
 memos, and other programs can use them too.
 
 `DATABASE` is a socket such as `/run/postgresql/.s.PGSQL.5432`, or an address of this computer such as `127.0.0.1:5432`; `PGUSER`,

@@ -1,6 +1,6 @@
 module
 public import TsunagiHttp
-public import Lines
+public import Front.Lines
 /-! HTTP in front of a server that answers lines: GET /ask/WORD sends WORD and passes on the answer. -/
 
 public section

@@ -1,6 +1,6 @@
-"""Tests programs/Memo.lean like a browser would use it, and with what a browser would not send.
+"""Tests programs/Memo/Main.lean like a browser would use it, and with what a browser would not send.
 usage: MADE=DIRECTORY python3 -B tests/memo.py PORT [tls] [postgres] (see all.sh)
-With `postgres` it is programs/MemoPostgres.lean: `tests/postgres/memo.py` makes the server for it."""
+With `postgres` it is programs/Memo/Postgres.lean: `tests/postgres/memo.py` makes the server for it."""
 import datetime, html, http.client, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlencode
 PORT = int(sys.argv[1]); TLS = "tls" in sys.argv[2:]; TABLE = "postgres" in sys.argv[2:]; SCHEME = "https" if TLS else "http"

@@ -1,4 +1,4 @@
-"""Tests HTTP/1.1 with programs/Web.lean: clients that stay, bodies in chunks, files and ranges, and what no client should send.
+"""Tests HTTP/1.1 with programs/Web/Main.lean: clients that stay, bodies in chunks, files and ranges, and what no client should send.
 Usage: web.py ELF PORT"""
 import concurrent.futures, email.utils, gzip, hashlib, http.client, os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time
 elf = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]); ADDRESS = ("127.0.0.1", PORT); failed = 0

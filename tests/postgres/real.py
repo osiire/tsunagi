@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as d:
         ask_ = pool.submit(build.build, d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/Ask.lean").read(), HEAD)
         db_ = pool.submit(build.build, d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/Db.lean").read(), HEAD)
         listen_ = pool.submit(build.build, d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/Listen.lean").read(), HEAD)
-        ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger.lean").read(), "")
+        ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger/Main.lean").read(), "")
         r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:

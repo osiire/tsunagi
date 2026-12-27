@@ -37,7 +37,7 @@
 - `gzip.unpack` needs all of its input at once, and all other tasks wait meanwhile. That is about 10 ms for a megabyte of text, but somebody can write a megabyte that takes more than half a second. So do not take more from strangers than is needed, or take `gzip.unpackApart`: then only one of the other threads is busy with it.
 - `http` packs in other threads, from 1000 bytes on. So each program that answers with `http.reply`, `replyFile` or `replyStream` starts these threads, four if nothing is said, even if it packs nothing, and at least one. If all of them are busy, for example with a slow `apart` of the program, whoever wants something packed waits.
 - `http.waitTold` notices at once that a client has closed the connection. That a computer has vanished without a word, such as a telephone without a network, is seen only when something is sent to it, and then only after some time. A client that ends its side and still listens (`nc -N`) counts as gone. Each browser that listens holds one of the places of `serve`.
-- HTTP for who asks (`httpClient.get`, `programs/Fetch.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy.lean` and `http.relay` also end the connection after each answer.
+- HTTP for who asks (`httpClient.get`, `programs/Fetch/Main.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy/Main.lean` and `http.relay` also end the connection after each answer.
 - To answer a request from `http.readHead` that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this. With `http.nextRequest` the library sees to it.
 
 ## PostgreSQL
@@ -60,10 +60,10 @@
 - A server is not told that its certificate will soon end, and does not get new ones by itself. Clients cannot be asked for a certificate.
 - The key stays in the memory of the program. Whether others can read its file is not looked at.
 
-## The calendar (`programs/Calendar.lean`)
+## The calendar (`programs/Calendar/Main.lean`)
 
 - Whoever has the address of a calendar can read and change it, and it cannot be taken back or changed. There are no accounts: names are what people say. Anybody who reaches the server can make calendars, up to 1000, and none can be thrown away in the browser.
 - Times are those of a clock on the wall, without a time zone. An event that repeats can only be changed as a whole.
-- Several `CalendarPostgres.lean` on the same tables hear of each other's changes at once, but each shows only its own visitors as here. For each change the others read the whole calendar again, which is slow if it is large. Who changes the tables by hand must raise `seq` in `calendar`; it is then seen after the next change through a program, or when the connection that listens is made anew.
+- Several `Calendar/Postgres.lean` on the same tables hear of each other's changes at once, but each shows only its own visitors as here. For each change the others read the whole calendar again, which is slow if it is large. Who changes the tables by hand must raise `seq` in `calendar`; it is then seen after the next change through a program, or when the connection that listens is made anew.
 - Somebody whose computer vanishes without a word is still shown as here for a while: see `http.waitTold` above. A tab that nobody looks at stops to listen after a minute, and gets everything when it is looked at again.
 - The script for the browser is plain JavaScript, and nothing here checks it. It was tried in Chrome alone.

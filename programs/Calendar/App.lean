@@ -1,6 +1,6 @@
 module
-public import CalendarDesk
-public import CalendarPage
+public import Calendar.Desk
+public import Calendar.Page
 public import Tsunagi.TlsFiles
 public import TsunagiHttp.Https
 /-! What the calendar programs have in common: the clients, and how it begins. Calendars are kept by `desk`, if nothing else is said. -/

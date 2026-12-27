@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""calendars.py PORT: programs/CalendarPostgres.lean with a real PostgreSQL in Docker, which must have `postgres:18` already. All that
+"""calendars.py PORT: programs/Calendar/Postgres.lean with a real PostgreSQL in Docker, which must have `postgres:18` already. All that
 `tests/calendars.py` asks, and what only a database can do to it. Not part of `tests/all.sh`. PORT and the next eight must be free: 7 and 8 are two programs with the same tables, and the program must be built."""
 import concurrent.futures, http.client, json, os, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlencode

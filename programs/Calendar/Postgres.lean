@@ -1,9 +1,9 @@
 module
-public import CalendarApp
+public import Calendar.App
 public import TsunagiPostgres
-/-! The same as `Calendar.lean`, but the calendars are in PostgreSQL, in the tables `calendar` and `calendar_event`, which other programs can read too. Each change is a transaction, and those of different calendars go on at the same time, over the connections of the pool. What browsers look at is in memory as well, so to tell them asks the database nothing.
+/-! The same as `Main.lean`, but the calendars are in PostgreSQL, in the tables `calendar` and `calendar_event`, which other programs can read too. Each change is a transaction, and those of different calendars go on at the same time, over the connections of the pool. What browsers look at is in memory as well, so to tell them asks the database nothing.
 
-`DATABASE`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` say which database: see `../postgres/TsunagiPostgres/Settings.lean`. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
+`DATABASE`, `PGUSER`, `PGDATABASE` and `PGPASSWORD` say which database: see `../../postgres/TsunagiPostgres/Settings.lean`. Several of these programs can use the same tables, also on different computers: each tells the others with `NOTIFY` what has changed. -/
 
 @[expose] public section
 open Tsunagi
