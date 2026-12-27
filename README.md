@@ -8,20 +8,30 @@
 Programs for Linux, in Lean 4, whose dealings with the kernel are checked before they run. What a program opens, it must close. Every answer that Linux can give has to be handled. If something is forgotten, Lean says so at that line, and there is no program.
 
 ```lean
-tsu main
-  net.listenOn port=18209
-    | failed => print text="the port is in use\n"; exit status=1
-  serve most=100
-    | err => close it=socket; exit status=1
-  http.readHead seconds=5
-    | tooLong => http.refuse status=431 body="too long\n"; finish
-    | late => http.answer status=408 body="too slow\n"; finish
-    | gone => close it=conn; finish
-  http.answer status=200 body="hello\n"
-  finish
+/-- Sends all of `data`, however little Linux takes at a time. -/
+tsu part sendAll (conn : connection, data : bytes, deadline : time) -> sent (conn : connection) | failed
+  send
+    | done => return sent
+    | err => close it=conn; return failed
+    | part =>  -- Linux took only some of it: `conn` is now `unsent`
+      repeat
+        waitWrite
+          | timeout | err => close it=conn; return failed
+        sendRest
+          | done => return sent     -- and here it is a `connection` again
+          | err => close it=conn; return failed
+          | part => continue
 ```
 
-Leave out one of the lines with `|`, or answer twice, and this does not build. All that is not about Linux is plain Lean, so one can prove things about it too.
+What Linux answers decides what `conn` is, and so what one may do with it. These mistakes do not build:
+
+| Mistake | What Lean says at that line |
+|---|---|
+| At `part`, `return sent`, as if all were sent | `... promises conn: connection, but there 'conn' is unsent` |
+| `send` again in place of `sendRest` | `'send' needs conn: connection, but 'conn' is unsent` |
+| No `close` when the time is over | `... leaves 'conn' (unsent) open` |
+
+A whole program, a web server, is at the top of [`Tsunagi/README.md`](Tsunagi/README.md). All that is not about Linux is plain Lean, so one can prove things about it too.
 
 It is made with the thought that programs will be written by an AI and read by nobody: then the checks must find what a reader would have found.
 
