@@ -54,7 +54,7 @@ tsu function nobody -> ok (gone : MaybeMemo) := ok none
 tsu function second (view : View, rows : postgres.Rows) -> ok (gone : MaybeMemo, sql : text, values : postgres.Values) :=
   let (sql, values) := match view with | .home q skip _ => searching q false skip | _ => searching "" false 0
   ok ((oneIn rows).bind id) sql values
-tsu function pageIn (view : View, gone : MaybeMemo, rows : postgres.Rows) -> ok (data : bytes) | missing | bad (why : text) :=
+tsu function pageIn (view : View, gone : MaybeMemo, rows : postgres.Rows) -> ok (answer : http.Answer) | missing | bad (why : text) :=
   let strange := "The table is not as this program has made it."
   match view with
   | .home q skip _ => match foundIn rows with | some f => ok (homePage q skip gone f) | none => bad strange
@@ -64,10 +64,10 @@ tsu function pageIn (view : View, gone : MaybeMemo, rows : postgres.Rows) -> ok 
     | none => bad strange
 
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
-tsu function noPage (why : text) -> ok (data : bytes) :=
-  ok (pageOf "503 Service Unavailable" "Memos" "" (notice (fixed "<strong>The database does not answer.</strong> " ++ esc why)))
+tsu function noPage (why : text) -> ok (answer : http.Answer) :=
+  ok (pageOf 503 "Memos" "" (notice (fixed "<strong>The database does not answer.</strong> " ++ esc why)))
 /-- a page with memos. To ask twice does no harm, but whoever sits before the browser can do that -/
-tsu part render (view : View) -> ok (data : bytes) | missing | failed (data : bytes)
+tsu part render (view : View) -> ok (answer : http.Answer) | missing | failed (answer : http.Answer)
   first
     | last => nobody
     | gone =>
@@ -87,7 +87,7 @@ tsu part render (view : View) -> ok (data : bytes) | missing | failed (data : by
 tsu function about (act : Action) -> new | old (sql : text, values : postgres.Values) :=
   match act.id with | none => new | some id => let (sql, values) := getting id " for update"; old sql values
 tsu function noRows -> ok (rows : postgres.Rows) := ok {}
-tsu function decide (act : Action, rows : postgres.Rows, seconds : nat) -> write (sql : text, values : postgres.Values, to : text) | nothing (to : text) | missing | conflict (data : bytes) | bad (why : text) :=
+tsu function decide (act : Action, rows : postgres.Rows, seconds : nat) -> write (sql : text, values : postgres.Values, to : text) | nothing (to : text) | missing | conflict (answer : http.Answer) | bad (why : text) :=
   match oneIn rows with
   | none => bad "The table is not as this program has made it."
   | some x => match act.on x seconds with
@@ -95,11 +95,11 @@ tsu function decide (act : Action, rows : postgres.Rows, seconds : nat) -> write
     | .put x to => write "update memo set changed = $2, rev = $3, trash = $4, text = $5, key = $6 where id = $1" [.nat x.id, .nat x.changed, .nat x.rev, .bool x.trash, .text x.text, .text (keyOf x.text)] to
     | .purge id => write "delete from memo where id = $1" [.nat id] "/trash"
     | .nothing to => nothing to | .missing => missing | .conflict p => conflict p
-tsu function notSaved (act : Action, why : text) -> ok (data : bytes) := ok (act.again (esc why))
-tsu function unsure (act : Action, why : text) -> ok (data : bytes) := ok (act.again (esc why) (sure := false))
+tsu function notSaved (act : Action, why : text) -> ok (answer : http.Answer) := ok (act.again (esc why))
+tsu function unsure (act : Action, why : text) -> ok (answer : http.Answer) := ok (act.again (esc why) (sure := false))
 
 /-- does it, and says where the browser goes then -/
-tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (data : bytes) | failed (data : bytes)
+tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer)
   postgres.poolBegin seconds=10
     | none => notSaved; return failed
   about

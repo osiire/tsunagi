@@ -1,12 +1,16 @@
 module
-public import TsunagiHttp.Server
+public import TsunagiHttp.Session
 public import Tsunagi.Tls
 /-! `http` once more, over TLS. First `tlsServer.agree`, then all is as there. -/
 
 @[expose] public section
 namespace Tsunagi
 
-tsu use http as https with net as tlsServer, connection as served
+/-- `tlsServer.agree` has done it -/
+tsu part httpsDoor.atOnce (conn : served) -> done (conn : served)
+  return done
+
+tsu use http as https with net as tlsServer, httpDoor as httpsDoor, connection as served
 
 end Tsunagi
 

@@ -108,9 +108,6 @@ inductive Action
   /-- Out of the trash, for ever. -/
   | purge (id : Nat)
 
-def headers (head : String) (name : String) : List String :=
-  ((head.splitOn "\r\n").drop 1).filterMap fun l =>
-    if l.toLower.startsWith (name ++ ":") then some (l.drop (name.length + 1)).trimAscii.toString else none
 /-- Our own pages. Other sites can make a browser send requests here, also under a name of their own that
 leads to this computer. -/
 def ours : List String := [s!"127.0.0.1:{port}", s!"localhost:{port}"]
@@ -138,13 +135,12 @@ textarea{width:100%;resize:vertical;display:block}button{cursor:pointer}button.m
 time{opacity:.7;margin-right:auto}footer form{margin:0}footer button{padding:.1rem .6rem}a{color:var(--main)}.tag{text-decoration:none}
 .notice{border-left:4px solid var(--main);padding:.4rem .8rem;margin:1rem 0}nav{margin:1rem 0;display:flex;gap:1rem}.none{opacity:.7}\n"
 
-def reply (status type : String) (more : String) (body : String) : ByteArray :=
-  let body := body.toUTF8
-  (s!"HTTP/1.1 {status}\r\nContent-Type: {type}; charset=utf-8\r\nContent-Length: {body.size}\r\nConnection: close\r\n{more}" ++
-   "X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n").toUTF8 ++ body
+def reply (status : Nat) (type cache body : String) : http.Answer :=
+  { status, type := type ++ "; charset=utf-8", body := body.toUTF8, headers := [("Cache-Control", cache), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
+      ("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")] }
 
 /-- A page, with the search on top. -/
-def pageOf (status title q : String) (body : Html) : ByteArray := reply status "text/html" "Cache-Control: no-cache\r\n" (
+def pageOf (status : Nat) (title q : String) (body : Html) : http.Answer := reply status "text/html" "no-cache" (
   fixed "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>" ++ esc title ++
   fixed "</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><header><h1><a href=\"/\">Memos</a></h1><form action=\"/\"><input type=\"search\" name=\"q\" aria-label=\"Search\" placeholder=\"Search\" value=\"" ++ esc q ++
   fixed "\"><button>Search</button></form><a href=\"/trash\">Trash</a></header><main>" ++ body ++ fixed "</main></body></html>\n").raw
@@ -170,15 +166,15 @@ def nav (start : Html) (skip total : Nat) : Html :=
   let link (skip : Nat) (label : String) : Html := fixed "<a href=\"" ++ start ++ fixed s!"skip={skip}\">{label}</a>"
   fixed "<nav>" ++ (if skip > 0 then link (skip - perPage) "Newer" else fixed "") ++ (if skip + perPage < total then link (skip + perPage) "Older" else fixed "") ++ fixed "</nav>"
 /-- `gone`: the memo that has just been thrown away. -/
-def homePage (q : String) (skip : Nat) (gone : Option Memo) (found : Found) : ByteArray := pageOf "200 OK" "Memos" q (
+def homePage (q : String) (skip : Nat) (gone : Option Memo) (found : Found) : http.Answer := pageOf 200 "Memos" q (
   (match gone with
     | some x => if x.trash then notice (fixed "Moved to the trash. " ++ button "restore" "Restore" x.id) else fixed ""
     | none => fixed "")
   ++ (if q.isEmpty && skip == 0 then writeForm "" else fixed s!"<p class=\"none\">{found.total} found</p>")
   ++ (if found.memos.isEmpty then fixed "<p class=\"none\">There are no memos.</p>" else all (found.memos.map Memo.html))
   ++ nav (fixed "/?q=" ++ esc (urlOf q) ++ fixed "&amp;") skip found.total)
-def editPage (x : Memo) : Option ByteArray := if x.trash then none else some (pageOf "200 OK" "Edit" "" (editForm x.id x.rev x.text))
-def trashPage (skip : Nat) (found : Found) : ByteArray := pageOf "200 OK" "Trash" "" (fixed "<h2>Trash</h2>" ++
+def editPage (x : Memo) : Option http.Answer := if x.trash then none else some (pageOf 200 "Edit" "" (editForm x.id x.rev x.text))
+def trashPage (skip : Nat) (found : Found) : http.Answer := pageOf 200 "Trash" "" (fixed "<h2>Trash</h2>" ++
   (if found.memos.isEmpty then fixed "<p class=\"none\">It is empty.</p>" else all (found.memos.map Memo.html)) ++ nav (fixed "/trash?") skip found.total)
 
 /-- What an action makes of the memo that it is about, and where the browser goes then. How it is kept is not said here. -/
@@ -188,7 +184,7 @@ inductive Change
   | purge (id : Nat)
   | nothing (to : String)
   | missing
-  | conflict (page : ByteArray)
+  | conflict (page : http.Answer)
 /-- The memo that it is about, if there is one already. -/
 def Action.id : Action → Option Nat
   | .add _ => none
@@ -199,7 +195,7 @@ def Action.on (a : Action) (x : Option Memo) (now : Nat) : Change :=
   | .add text, _ => if text.isEmpty then .nothing "/" else .add text
   | _, none => .missing
   | .save id rev text, some x =>
-    if x.rev != rev || x.trash then .conflict (pageOf "409 Conflict" "Edit" "" (
+    if x.rev != rev || x.trash then .conflict (pageOf 409 "Edit" "" (
       notice (fixed "This memo was changed in another window. Below is what is saved now. If you save again, yours takes its place.") ++ x.html ++ editForm id x.rev text))
     else if text.isEmpty then toTrash x
     else if text == x.text then .nothing "/"
@@ -209,9 +205,9 @@ def Action.on (a : Action) (x : Option Memo) (now : Nat) : Change :=
   | .purge id, some x => if x.trash then .purge id else .nothing "/trash"
 
 /-- The words that somebody wrote must not get lost if they cannot be saved. `sure`: it is known that they are not. -/
-def Action.again (a : Action) (why : Html) (sure : Bool := true) : ByteArray :=
+def Action.again (a : Action) (why : Html) (sure : Bool := true) : http.Answer :=
   let says := notice (fixed (if sure then "<strong>This could not be saved.</strong> " else "<strong>Nobody knows whether this was saved.</strong> Look at <a href=\"/\">your memos</a> before you save it again. ") ++ why)
-  pageOf "500 Internal Server Error" "Not saved" "" (match a with
+  pageOf 500 "Not saved" "" (match a with
     | .add text => says ++ writeForm text
     | .save id rev text => says ++ editForm id rev text
     | _ => says ++ fixed "<p><a href=\"/\">Back</a></p>")

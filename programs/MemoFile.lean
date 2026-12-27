@@ -72,7 +72,7 @@ def Memos.search (m : Memos) (q : String) (trash : Bool) (skip : Nat) : Found :=
   let l := (m.all.filter fun x => x.memo.trash == trash && words.all (has x.key)).qsort fun a b =>
     a.memo.changed > b.memo.changed || (a.memo.changed == b.memo.changed && a.memo.id > b.memo.id)
   ⟨l.size, (l.extract skip (skip + perPage)).toList.map (·.memo)⟩
-def Memos.page (m : Memos) : View → Option ByteArray
+def Memos.page (m : Memos) : View → Option http.Answer
   | .home q skip gone => some (homePage q skip (gone.bind m.find) (m.search q false skip))
   | .edit id => (m.find id).bind editPage
   | .trash skip => some (trashPage skip (m.search "" true skip))
@@ -100,16 +100,16 @@ tsu part remember -> ok | failed (text : text)
     | bad => unreadable; return failed
   return ok
 
-tsu function find (view : View) -> ok (data : bytes) | missing reads memos :=
+tsu function find (view : View) -> ok (answer : http.Answer) | missing reads memos :=
   match memos.page view with | some p => ok p | none => missing
 /-- a page with memos; `failed` never happens here -/
-tsu part render (view : View) -> ok (data : bytes) | missing | failed (data : bytes)
+tsu part render (view : View) -> ok (answer : http.Answer) | missing | failed (answer : http.Answer)
   find
     | missing => return missing
   return ok
 
 /-- what is to be saved; nothing changes before that has worked -/
-tsu function decide (act : Action, seconds : nat) -> save (new : Memos, file : bytes, to : text) | nothing (to : text) | missing | conflict (data : bytes) reads memos :=
+tsu function decide (act : Action, seconds : nat) -> save (new : Memos, file : bytes, to : text) | nothing (to : text) | missing | conflict (answer : http.Answer) reads memos :=
   let new (m : Memos) (to : String) := save m m.file to
   match act.on (act.id.bind memos.find) seconds with
   | .add text => new (memos.add text seconds) "/"
@@ -117,9 +117,9 @@ tsu function decide (act : Action, seconds : nat) -> save (new : Memos, file : b
   | .purge id => new (memos.purge id) "/trash"
   | .nothing to => nothing to | .missing => missing | .conflict p => conflict p
 tsu function keep (new : Memos) -> ok writes memos := ok new
-tsu function notSaved (act : Action, why : reason) -> ok (data : bytes) := ok (act.again (esc why.text))
+tsu function notSaved (act : Action, why : reason) -> ok (answer : http.Answer) := ok (act.again (esc why.text))
 /-- does it, and says where the browser goes then. No other task runs between `decide` and `keep`, so no change gets lost -/
-tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (data : bytes) | failed (data : bytes)
+tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer)
   decide
     | nothing => return done
     | missing => return missing

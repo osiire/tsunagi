@@ -1,6 +1,6 @@
 # HTTP for Tsunagi
 
-What a small web server needs, and no more: it reads one request, answers it, and closes the connection. This is not all of HTTP. There is no keep-alive, no body in chunks, and no HTTP/2, and it does not check all that the standard says of a request. It is for small servers, or for those behind a larger one. `tsunagi` itself knows nothing of HTTP, so another package can do it in another way.
+HTTP/1.1 for servers. Clients can stay and ask again, send bodies of any size, also in chunks, and get files, or only what they do not have of them. There is no HTTP/2. `tsunagi` itself knows nothing of HTTP, so another package can do it in another way.
 
 ```toml
 [[require]]
@@ -15,18 +15,86 @@ This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/READ
 | Take | For |
 |---|---|
 | `public import TsunagiHttp` | `http` |
+| `public import TsunagiHttp.Https` | also `https`, the same over TLS, for connections from `tlsServer.agree` |
 | `public import TsunagiHttp.Get` | `httpClient.get`: something small from another server, without TLS |
 | `public import TsunagiHttp.Revocation` | `revocation.check`: whether the certificate of the other side was called back |
-| `public import TsunagiHttp.Https` | also `https`, the same over TLS, for connections from `tlsServer.agree` |
+
+## Clients that stay
+
+```lean
+module
+public import Tsunagi
+public import TsunagiHttp
+public section
+open Tsunagi
+
+tsu function route (request : http.Request) -> file (path : path) | other (answer : http.Answer) :=
+  match request.method, request.path with
+  | "GET", "/hello" => other (.html "<p>hello</p>")
+  | _, _ => match (http.fileOf.run request "/").1 with
+    | .inl (p, _) => file p
+    | .inr _ => other (.text "not found\n" 404)
+tsu function notFound -> ok (answer : http.Answer) := ok (.text "not found\n" 404)
+
+tsu main
+  net.listenOn port=18209
+    | failed => print text="the port is in use\n"; exit status=1
+  serve most=100
+    | err => close it=socket; exit status=1
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => finish
+    route
+      | file =>
+        http.replyFile cache="no-cache" seconds=10
+          | next => continue
+          | over => finish
+          | missing => notFound
+    http.reply seconds=10
+      | over => finish
+```
+
+The types keep the order. `welcome` makes a `client` of a connection, and `nextRequest` makes it `owing`. Only an answer makes it a `client` again, so none is forgotten, none is given twice, and nobody asks for the next request before. **`over` always means that the connection is closed already**, and that the client was told why if it did something wrong.
 
 | Words | For |
 |---|---|
-| `http.readHead readBody` | a request. The connection is `owing` from then on: only an answer gets rid of it |
+| `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time: take less than `serve` has places |
+| `http.takeBody` | the body, as a whole |
+| `http.takePiece` | the body piece by piece, for uploads that should not be in memory |
+| `http.reply` | a whole answer, an `http.Answer` |
+| `http.replyFile` | a file. A client that has it already gets a 304, and one that asks for a range gets that |
+| `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
+| `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
+
+In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
+
+What it does without being asked:
+
+- It refuses what two servers could read in two ways, since a request could be hidden in it: two lengths, a length and chunks, a space before the colon, folded lines, lines that end without CR, two `Host`. It is more strict there than nginx.
+- A head may have 16 KB and 100 headers, and a target 8 KB.
+- It says `100 Continue` when the program asks for the body, and not before. So a body that is too long is not even sent.
+- If the program does not read a body, it is skipped if it is there already. Else the connection ends after the answer, and nothing of the body is taken for a request.
+- No header can add another one, whatever is in its value (`headLines_plain`), and a range is always inside of the file (`rangeOf_inside`). Both are proved. The rest of the reading is not proved but tested: `tests/web.py`.
+
+`../programs/Web.lean` shows all of it, and `../programs/MemoApp.lean` is a larger one, also over TLS.
+
+## One request for each connection
+
+This is less to write. The connection is closed after the answer, and the request comes as `bytes`. Little is checked, so take the other one for all that is not small.
+
+| Words | For |
+|---|---|
+| `http.readHead readBody` | a request. The connection is `owing` from then on |
 | `http.answer refuse answerWith sendFile` | a whole answer |
 | `http.begin more end` | an answer in pieces, never longer than its head said |
 | `http.relay` | the answer of a server behind |
 | `http.pathIn decodedPathIn typeOf` | which file a request names, and its type |
 | `http.respond head` | the bytes of an answer |
+
+These answers also work after `nextRequest`, and close the connection then. `../programs/Files.lean` is a small example.
+
+In Lean there are `http.decode` (`%2F` and the like), `http.safe` (what a `path` must be) and `http.plainHeader` (makes a text fit for a header). `tsu help http.reply` shows a type.
 
 ## Was the certificate called back?
 
@@ -39,5 +107,3 @@ This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/READ
       | unknown => tls.close; exit status=3
 
 It fetches the lists that the certificates name (CRL, over HTTP; they are signed) each time anew, and keeps none. `unknown` means that a list cannot be had, is too old or is not signed by the right one. Somebody on the way can bring that about, so it is safer to stop there. A certificate that names no list passes. OCSP is not asked.
-
-In Lean there are `http.decode` (`%2F` and the like), `http.safe` (what a `path` must be) and `http.plainHeader` (makes a text fit for a header). `tsu help http.readHead` shows a type. `../programs/Files.lean` is a small example and `../programs/Memo.lean` a larger one.

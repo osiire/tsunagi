@@ -109,22 +109,28 @@ try:
     check("another name for this computer", ask("GET", "/", host="evil.example")[0] == 403 and ask("POST", "/add", {"text": "x"}, host=f"evil.example:{PORT}")[0] == 403)
     check("nothing changed", len(ids(get("/")[1])) == n)
     check("a change needs POST", get("/trash?id=2")[0] == 200 and get("/purge?id=2")[0] == 404 and len(ids(get("/")[1])) == n)
-    H = f"Host: 127.0.0.1:{PORT}\r\n".encode()
+    H = f"Host: 127.0.0.1:{PORT}\r\nConnection: close\r\n".encode()
     P = b"POST /add HTTP/1.1\r\n" + H
     for name, data, status in [
-        ("chunks", P + b"Transfer-Encoding: chunked\r\n\r\n6\r\ntext=x\r\n0\r\n\r\n", b"400"),
+        ("broken chunks", P + b"Transfer-Encoding: chunked\r\n\r\n5\r\ntext=x\r\n0\r\n\r\n", b"400"),
         ("two lengths", P + b"Content-Length: 6\r\nContent-Length: 7\r\n\r\ntext=xy", b"400"),
         ("more than the length", P + b"Content-Length: 3\r\n\r\ntext=x", b"400"),
         ("an odd length", P + b"Content-Length: -1\r\n\r\n", b"400"),
         ("a huge length", P + b"Content-Length: 99999999999\r\n\r\n", b"413"),
         ("no UTF-8", P + b"Content-Length: 8\r\n\r\ntext=%ff", b"400"),
         ("half a %", P + b"Content-Length: 7\r\n\r\ntext=%f", b"400"),
-        ("no host", b"GET / HTTP/1.1\r\n\r\n", b"403"),
-        ("two hosts", b"GET / HTTP/1.1\r\n" + H + b"Host: x\r\n\r\n", b"403"),
+        ("no host", b"GET / HTTP/1.1\r\n\r\n", b"400"),
+        ("no host in HTTP/1.0", b"GET / HTTP/1.0\r\n\r\n", b"403"),
+        ("two hosts", b"GET / HTTP/1.1\r\n" + H + b"Host: x\r\n\r\n", b"400"),
         ("noise", b"\x00\xff\xfe\r\n\r\n", b"400"),
         ("id too large", b"GET /edit?id=" + b"9" * 3000 + b" HTTP/1.1\r\n" + H + b"\r\n", b"404")]:
         got = raw(data); check("refuses: " + name, got[9:12] == status, got[:200])
     check("a body that ends early", raw(P + b"Content-Length: 10\r\n\r\ntext=", True) == b"")
+    got = raw(P + b"Transfer-Encoding: chunked\r\n\r\n5\r\ntext=\r\n6\r\nchunks\r\n0\r\n\r\n"); check("a memo in chunks", got[9:12] == b"303" and texts(get("/")[1])[0] == "chunks", got)
+    c = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=10, context=trust) if TLS else http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    ports, seen = set(), []
+    for path in ("/", "/style.css", "/nothing", "/trash", "/"): c.request("GET", path, headers={"Host": f"127.0.0.1:{PORT}"}); a = c.getresponse(); a.read(); seen.append(a.status); ports.add(c.sock.getsockname())
+    c.close(); check("a browser stays connected", seen == [200, 200, 404, 200, 200] and len(ports) == 1, (seen, ports))
     s = connect(); s.sendall(P + b"Content-Length: 11\r\nExpect: x\r\n\r\n"); time.sleep(.2)
     t = time.time(); get("/"); check("others need not wait for a slow body", time.time() - t < .2)
     for c in b"text=slowly": s.sendall(bytes([c])); time.sleep(.01)
@@ -218,7 +224,7 @@ try:
         shutil.copy(d + "/next.key", w + "/.key.pem"); line = said(); check("with its key it is taken", "new certificate" in line and now() == open(d + "/next.pem").read(), line)
         try: mine.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % PORT); answer = mine.recv(99)
         except OSError as e: answer = repr(e).encode()
-        check("who was there before has the time that everybody has", b" 200 " in answer or b" 408 " in answer, answer)
+        check("who was there before has the time that everybody has", b" 200 " in answer or answer == b"", answer)
         os.remove(w + "/.key.pem"); time.sleep(11); check("without files it goes on", now() == open(d + "/next.pem").read()); stop()
     # dates
     w = tempfile.mkdtemp(dir=d); moments = [0, 951782399, 951782400, 951868800, 1709164800, 1709251199, 1767193199, 1767193200, 4107542400] + [random.randrange(1 << 32) for _ in range(38)]

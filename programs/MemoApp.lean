@@ -14,34 +14,25 @@ tsu function thePort (scheme : text) -> ok (port : nat, text : text) := ok port 
 tsu function cannotStart (why : reason) -> ok (text : text) := ok s!"memo cannot start: {why.text}\n"
 
 /-- `foreign`: another site made the browser send this -/
-tsu function route (request : bytes, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=
-  match String.fromUTF8? request with
+tsu function route (request : http.Request, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=
+  let r := request
+  if !ours.contains r.host then foreign
+  else if r.method == "POST" then
+    if !(r.all "origin").all fun o => ours.any fun h => o == scheme ++ h then foreign
+    else if ["/add", "/save", "/trash", "/restore", "/purge"].contains r.target then post r.target else nowhere
+  else if !r.reads then bad
+  else match fields r.query with
   | none => bad
-  | some s =>
-    let head := (s.splitOn "\r\n\r\n").headD ""
-    match ((head.splitOn "\r\n").headD "").splitOn " " with
-    | [method, target, _] =>
-      let hosts := headers head "host"
-      if hosts.length != 1 || !hosts.all ours.contains then foreign
-      else if method == "POST" then
-        if !(headers head "origin").all fun o => ours.any fun h => o == scheme ++ h then foreign
-        else if ["/add", "/save", "/trash", "/restore", "/purge"].contains target then post target else nowhere
-      else if method != "GET" then bad
-      else
-        let path := (target.splitOn "?").headD ""
-        match fields (target.drop (path.length + 1)).toString with
-        | none => bad
-        | some f =>
-          let number (x : String) := (f.lookup x).bind (·.toNat?)
-          match path with
-          | "/" => look (.home (cleaned ((f.lookup "q").getD "")) ((number "skip").getD 0) (number "gone"))
-          | "/edit" => match number "id" with | some id => look (.edit id) | none => nowhere
-          | "/trash" => look (.trash ((number "skip").getD 0))
-          | "/style.css" => style
-          | _ => nowhere
-    | _ => bad
+  | some f =>
+    let number (x : String) := (f.lookup x).bind (·.toNat?)
+    match r.path with
+    | "/" => look (.home (cleaned ((f.lookup "q").getD "")) ((number "skip").getD 0) (number "gone"))
+    | "/edit" => match number "id" with | some id => look (.edit id) | none => nowhere
+    | "/trash" => look (.trash ((number "skip").getD 0))
+    | "/style.css" => style
+    | _ => nowhere
 
-tsu function styleSheet -> ok (data : bytes) := ok (reply "200 OK" "text/css" "Cache-Control: max-age=3600\r\n" style)
+tsu function styleSheet -> ok (answer : http.Answer) := ok (reply 200 "text/css" "max-age=3600" style)
 
 tsu function actionOf (action : text, body : bytes) -> ok (act : Action) | bad :=
   match (String.fromUTF8? body).bind fields with
@@ -57,58 +48,52 @@ tsu function actionOf (action : text, body : bytes) -> ok (act : Action) | bad :
     | _, _, _ => bad
 
 /-- 303: the browser asks for the page now, and to load it again sends nothing twice -/
-tsu function goTo (to : text) -> ok (data : bytes) :=
-  ok s!"HTTP/1.1 303 See Other\r\nLocation: {http.plainHeader to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toUTF8
+tsu function goTo (to : text) -> ok (answer : http.Answer) := ok (.goTo to)
+tsu function nothingHere -> ok (answer : http.Answer) := ok (.text "There is nothing here.\n" 404)
+tsu function notFromThere -> ok (answer : http.Answer) := ok (.text "This cannot be used from another site.\n" 403)
+tsu function noSense -> ok (answer : http.Answer) := ok (.text "This request makes no sense.\n" 400)
 
 /-! What a browser may ask for. A program takes it once more for TLS, or for memos that are kept in another way, with `tsu use`. -/
 namespace app
 
-tsu part give (conn : http.owing, data : bytes) -> done
-  http.answerWith seconds=20
-    | failed => return done
-  return done
-
-tsu part nothingHere (conn : http.owing) -> done
-  http.answer status=404 body="There is nothing here.\n"
-  return done
-
-/-- does what a form says -/
-tsu part onForm (conn : http.owing, request : bytes, action : text) -> done
-  http.readBody most=1000000 seconds=30
-    | tooLong => http.refuse status=413 body="The memo is too long.\n"; return done
-    | bad => http.refuse status=400 body="This request makes no sense.\n"; return done
-    | late => http.refuse status=408 body="This took too long.\n"; return done
-    | gone => close it=conn; return done
+/-- does what a form says, and gives what there is to say about it -/
+tsu part onForm (conn : http.owing, action : text) -> done (conn : http.owing, answer : http.Answer) | over
+  http.takeBody most=1000000 seconds=30
+    | over => return over
   actionOf
-    | bad => http.answer status=400 body="This request makes no sense.\n"; return done
+    | bad => noSense; return done
   clock
   memoFile.change
     | missing => nothingHere; return done
-    | conflict | failed => give; return done
+    | conflict | failed => return done
   goTo
-  give
   return done
 
-/-- answers one request -/
-tsu part answer (conn : http.owing, request : bytes, scheme : text) -> done
+/-- the answer to a request -/
+tsu part answer (conn : http.owing, request : http.Request, scheme : text) -> done (conn : http.owing, answer : http.Answer) | over
   route
-    | post => onForm; return done
-    | style => styleSheet; give; return done
+    | post =>
+      onForm
+        | over => return over
+      return done
+    | style => styleSheet; return done
     | nowhere => nothingHere; return done
-    | foreign => http.refuse status=403 body="This cannot be used from another site.\n"; return done
-    | bad => http.refuse status=400 body="This request makes no sense.\n"; return done
+    | foreign => notFromThere; return done
+    | bad => noSense; return done
   memoFile.render
     | missing => nothingHere; return done
-    | ok | failed => give; return done
+    | ok | failed => return done
 
 /-- one client, from its first word to the end -/
 tsu part client (conn : connection, scheme : text) -> done
-  http.readHead seconds=10
-    | tooLong => http.refuse status=431 body="The request is too long.\n"; return done
-    | late => http.answer status=408 body="This took too long.\n"; return done
-    | gone => close it=conn; return done
-  answer
-  return done
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => return done
+    answer
+      | over => return done
+    http.reply seconds=20
+      | over => return done
 
 end app
 

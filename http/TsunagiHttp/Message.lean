@@ -1,0 +1,399 @@
+module
+public import TsunagiHttp.Words
+public import Std.Time.DateTime
+/-! HTTP/1.1 as RFC 9110 and RFC 9112 have it, without any connection: what a request says, where its body ends, and the bytes of an answer.
+
+Whatever two servers could read in two ways is refused here: two lengths, a length together with chunks, a space before the colon, a line that is folded or ends without CR. If one of them stands before the other, somebody could hide a second request in such a place. -/
+
+@[expose] public section
+namespace Tsunagi.http
+
+/-! ## Requests -/
+
+structure Request where
+  method : String := ""
+  /-- The path and what comes after `?`, as the client wrote it. `*` for `OPTIONS *`. -/
+  target : String := ""
+  /-- In small letters, with the port if the client wrote one. Empty only if the client named none, which HTTP/1.0 allows. -/
+  host : String := ""
+  /-- The names are in small letters. -/
+  headers : List (String × String) := []
+  /-- HTTP/1.0. -/
+  old : Bool := false
+
+/-- All values of a header, in their order. The name is in small letters. -/
+def Request.all (r : Request) (name : String) : List String := (r.headers.filter (·.1 == name)).map (·.2)
+/-- The value of a header. If it is there more than once, all of them with `, ` between them, which means the same. -/
+def Request.header (r : Request) (name : String) : Option String :=
+  match r.all name with | [] => none | l => some (", ".intercalate l)
+/-- What comes before `?`, as the client wrote it. -/
+def Request.path (r : Request) : String := (r.target.takeWhile (· != '?')).toString
+/-- What comes after `?`, or nothing. -/
+def Request.query (r : Request) : String := ((r.target.dropWhile (· != '?')).drop 1).toString
+/-- `GET`, or `HEAD`, which asks for the same without its body. The library leaves the body out by itself. -/
+def Request.reads (r : Request) : Bool := r.method == "GET" || r.method == "HEAD"
+
+/-- What of the body is still to come. -/
+inductive Body
+  | size (left : Nat)
+  /-- Before the line with the size of a chunk. -/
+  | chunk
+  /-- Inside of a chunk. -/
+  | inside (left : Nat)
+  /-- Behind a chunk, before the end of its line. -/
+  | behind
+  /-- Behind the last chunk. There may be more headers, which are thrown away. `seen`: how long they were until now. -/
+  | trailer (seen : Nat)
+  | whole
+  /-- It makes no sense, or came too late. So nobody knows where the next request would begin. -/
+  | lost
+  /-- For `readHead`, which does not look. -/
+  | unread
+
+/-- What the library knows of a request that has no answer yet. -/
+structure Exchange where
+  request : Request := {}
+  /-- Whether the client wants to go on after the answer. -/
+  stays : Bool := false
+  /-- The client sends the body only after `100 Continue`. -/
+  waits : Bool := false
+  body : Body := .unread
+  /-- What has come, and nobody has looked at. -/
+  rest : ByteArray := .empty
+  /-- How many answers the client had before. -/
+  count : Nat := 0
+
+def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
+/-- What names of methods and headers are made of. -/
+def isToken (s : String) : Bool := !s.isEmpty && s.all fun c =>
+  ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || isDigit c || "!#$%&'*+-.^_`|~".contains c
+def isBlank (c : Char) : Bool := c == ' ' || c == '\t'
+def trimmed (s : String) : String := ((s.dropWhile isBlank).dropEndWhile isBlank).toString
+/-- The parts of a list, in small letters. -/
+def listed (values : List String) : List String :=
+  (values.flatMap (·.splitOn ",")).map (fun s => (trimmed s).toLower) |>.filter (!·.isEmpty)
+
+def isPort (s : String) : Bool := s.length ≤ 5 && s.all isDigit
+/-- A name or an address, and perhaps a port. -/
+def isHost (s : String) : Bool :=
+  let plain (s : String) := s.all fun (c : Char) => c.isAlphanum || "-._~!$&'()*+,;=%".contains c
+  if s.startsWith "[" then match (s.drop 1).toString.splitOn "]" with
+    | [a, p] => !a.isEmpty && a.all (fun c => c.isAlphanum || c == ':' || c == '.' || c == '%') && (p.isEmpty || (p.startsWith ":" && isPort (p.drop 1).toString))
+    | _ => false
+  else match s.splitOn ":" with | [n] => plain n | [n, p] => !n.isEmpty && plain n && isPort p | _ => false
+
+/-- Why a request is refused. -/
+structure Refusal where
+  status : Nat
+  says : String
+
+/-- The target, and the host if it is in there: a client may write `http://host/path`, and then `Host` does not count. -/
+def targetOf (method target : String) : Except Refusal (String × Option String) :=
+  let bad := Except.error ⟨400, "This is no address.\n"⟩
+  if !(target.all fun c => 0x20 < c.toNat && c.toNat < 0x7f && c != '#') then bad
+  else if target.length > 8192 then .error ⟨414, "The address is too long.\n"⟩
+  else if target.startsWith "/" then .ok (target, none)
+  else if target == "*" && method == "OPTIONS" then .ok (target, none)
+  else
+    let small := target.toLower
+    let start := if small.startsWith "http://" then 7 else if small.startsWith "https://" then 8 else 0
+    if start == 0 then bad else
+    let rest := (target.drop start).toString
+    let host := (rest.takeWhile fun c => c != '/' && c != '?').toString
+    let path := (rest.drop host.length).toString
+    if host.isEmpty || !isHost host then bad
+    else .ok (if path.startsWith "/" then path else "/" ++ path, some host)
+
+def headerOf (line : String) : Option (String × String) :=
+  let name := (line.takeWhile (· != ':')).toString
+  -- A space before the colon, or at the begin of the line, is no part of a name.
+  if name.length == line.length || !isToken name then none
+  else some (name.toLower, trimmed (line.drop (name.length + 1)).toString)
+
+/-- How long the body is. -/
+def bodyOf (old : Bool) (headers : List (String × String)) : Except Refusal Body :=
+  let values (name : String) := (headers.filter (·.1 == name)).map (·.2)
+  let bad := Except.error ⟨400, "Nobody can say where this body ends.\n"⟩
+  match values "transfer-encoding", values "content-length" with
+  | [], [] => .ok .whole
+  | [], [n] =>
+    if n.isEmpty || !n.all isDigit then bad
+    else if n.length > 15 then .error ⟨413, "The body is too long.\n"⟩
+    else .ok (match n.toNat?.getD 0 with | 0 => .whole | n => .size n)
+  | how, [] =>
+    if old then bad
+    else match listed how with
+      | ["chunked"] => .ok .chunk
+      | l => if l.getLast? == some "chunked" && !l.dropLast.contains "chunked" then .error ⟨501, "Chunks are fine, but nothing else besides.\n"⟩ else bad
+  | _, _ => bad
+
+/-- `rest`: what came behind the head. -/
+def requestOf (head rest : ByteArray) : Except Refusal Exchange := do
+  -- An old client may have written a header in Latin-1.
+  let text := (String.fromUTF8? head).getD (String.ofList (head.toList.map fun b => Char.ofNat b.toNat))
+  let first :: lines := text.splitOn "\r\n" | throw ⟨400, "This is no request.\n"⟩
+  if !(text.splitOn "\r\n").all (·.all fun c => (c.val ≥ 32 && c.val != 127) || c == '\t') then throw ⟨400, "This is no request.\n"⟩
+  let [method, target, version] := first.splitOn " " | throw ⟨400, "This is no request.\n"⟩
+  if !isToken method then throw ⟨400, "This is no request.\n"⟩
+  let old ← match version.toList with
+    | ['H', 'T', 'T', 'P', '/', a, '.', b] =>
+      if !isDigit a || !isDigit b then throw ⟨400, "This is no request.\n"⟩
+      else if a != '1' then throw ⟨505, "Only HTTP/1.0 and HTTP/1.1.\n"⟩
+      else pure (b == '0')
+    | _ => throw ⟨400, "This is no request.\n"⟩
+  if method == "CONNECT" then throw ⟨501, "This is no proxy.\n"⟩
+  let (target, inside) ← targetOf method target
+  if lines.length > 100 then throw ⟨431, "There are too many headers.\n"⟩
+  let some headers := lines.mapM headerOf | throw ⟨400, "This is no header.\n"⟩
+  let values (name : String) := (headers.filter (·.1 == name)).map (·.2)
+  let host ← match values "host" with
+    | [] => if old then pure "" else throw ⟨400, "There is no Host.\n"⟩
+    | [h] => if isHost h then pure h else throw ⟨400, "This is no Host.\n"⟩
+    | _ => throw ⟨400, "There is more than one Host.\n"⟩
+  let body ← bodyOf old headers
+  let connection := listed (values "connection")
+  return {
+    request := { method, target, headers, old, host := (inside.getD host).toLower }
+    stays := !connection.contains "close" && (!old || connection.contains "keep-alive")
+    waits := !old && rest.isEmpty && !(body matches .whole) && (listed (values "expect")).contains "100-continue"
+    body, rest }
+
+inductive Scan
+  | none
+  /-- A line without CR at its end. -/
+  | bad
+  /-- The first byte behind the empty line. -/
+  | «end» (at_ : Nat)
+/-- Looks for the empty line behind a head, from `i` on. -/
+def scan (b : ByteArray) : (fuel : Nat) → (i : Nat) → Scan
+  | 0, _ => .none
+  | fuel + 1, i =>
+    if h : i < b.size then
+      if b[i] != 10 then scan b fuel (i + 1)
+      else if i == 0 || b[i - 1]! != 13 then .bad
+      else if i ≥ 3 && b[i - 2]! == 10 then .end (i + 1)
+      else scan b fuel (i + 1)
+    else .none
+/-- Empty lines before a request mean nothing. Some clients send one behind a body. -/
+def withoutEmpty (b : ByteArray) : (fuel : Nat) → (i : Nat) → Nat
+  | 0, i => i
+  | fuel + 1, i => if b[i]? == some 13 && b[i + 1]? == some 10 then withoutEmpty b fuel (i + 2) else i
+
+/-- How long a head may be. -/
+def longestHead : Nat := 16384
+
+/-! ## Bodies in chunks -/
+
+def hexOf (l : List UInt8) : Option Nat :=
+  if l.isEmpty || l.length > 15 then none
+  else l.foldlM (fun n c => (digitValue c).map fun d => 16 * n + d.toNat) 0
+def lineEnd (b : ByteArray) : (fuel : Nat) → (i : Nat) → Option Nat
+  | 0, _ => none
+  | fuel + 1, i => if h : i < b.size then (if b[i] == 10 then some i else lineEnd b fuel (i + 1)) else none
+/-- No control character but a tab, up to the CR before `last`. -/
+def lineIsPlain (b : ByteArray) (i last : Nat) : Bool :=
+  last > i && b[last - 1]! == 13 && (b.extract i (last - 1)).toList.all fun c => (c ≥ 32 && c != 127) || c == 9
+
+inductive Step
+  | got (data : ByteArray) (body : Body) (at_ : Nat)
+  | whole (at_ : Nat)
+  | more (body : Body) (at_ : Nat)
+  | bad
+/-- Takes chunks out of `b`, from `i` on, as far as they are there. `out` is what they held until now. -/
+def chunks (b : ByteArray) : (fuel : Nat) → (i : Nat) → Body → (out : ByteArray) → Step
+  | 0, _, _, _ => .bad
+  | fuel + 1, i, body, out =>
+    let stop (body : Body) (i : Nat) : Step := if out.isEmpty then .more body i else .got out body i
+    match body with
+    | .chunk => match lineEnd b 260 i with
+      | none => if b.size - i ≥ 260 then .bad else stop .chunk i
+      | some last =>
+        if !lineIsPlain b i last then .bad else
+        -- Behind a `;` there may be more, which nobody needs to understand.
+        let line := (b.extract i (last - 1)).toList
+        let digits := line.takeWhile fun c => c != 0x3b && c != 32 && c != 9
+        let behind := (line.drop digits.length).dropWhile fun c => c == 32 || c == 9
+        if !behind.isEmpty && behind.head? != some 0x3b then .bad else
+        match hexOf digits with
+        | none => .bad
+        | some 0 => chunks b fuel (last + 1) (.trailer 0) out
+        | some n => chunks b fuel (last + 1) (.inside n) out
+    | .inside n =>
+      let have_ := min n (b.size - i)
+      if have_ == 0 then stop (.inside n) i
+      else chunks b fuel (i + have_) (if have_ == n then .behind else .inside (n - have_)) (out ++ b.extract i (i + have_))
+    | .behind =>
+      if b.size < i + 2 then (if b.size == i + 1 && b[i]! != 13 then .bad else stop .behind i)
+      else if b[i]! == 13 && b[i + 1]! == 10 then chunks b fuel (i + 2) .chunk out else .bad
+    | .trailer seen => match lineEnd b 4100 i with
+      | none => if seen + (b.size - i) ≥ 4096 then .bad else stop (.trailer seen) i
+      | some last =>
+        if !lineIsPlain b i last || seen + (last - i) ≥ 4096 then .bad
+        else if last == i + 1 then (if out.isEmpty then .whole (last + 1) else .got out .whole (last + 1))
+        else chunks b fuel (last + 1) (.trailer (seen + (last + 1 - i))) out
+    | _ => .bad
+
+/-- The next piece of the body, if it is there already. -/
+def Exchange.step (now : Exchange) : Step :=
+  match now.body with
+  | .whole => .whole 0
+  | .lost | .unread => .bad
+  | .size n =>
+    let have_ := min n now.rest.size
+    if have_ == 0 then .more now.body 0
+    else .got (now.rest.extract 0 have_) (if have_ == n then .whole else .size (n - have_)) have_
+  -- Each turn takes a byte or more, or goes from the inside of a chunk to what is behind it.
+  | body => chunks now.rest (2 * now.rest.size + 4) 0 body .empty
+
+/-- What belongs to the next request, if this one is all there. What the program has not read of the body is thrown away. -/
+def Exchange.nextOne (now : Exchange) : Option ByteArray :=
+  match now.step with
+  | .whole at_ => some (now.rest.extract at_ now.rest.size)
+  | .got _ .whole at_ => some (now.rest.extract at_ now.rest.size)
+  | _ => none
+
+/-- Whether something of the client may still be on its way. To close then would break the connection off, and the answer could get lost. -/
+def Exchange.unfinished (now : Exchange) : Bool := !(now.body matches .unread) && (match now.nextOne with | some rest => !rest.isEmpty | none => true)
+def Exchange.head (now : Exchange) : Bool := now.request.method == "HEAD"
+
+/-! ## Answers -/
+
+/-- A whole answer. The library adds the length, the date, and whether the connection stays. -/
+structure Answer where
+  status : Nat := 200
+  /-- What is in the body, such as `text/html; charset=utf-8`. Empty: nothing is said. -/
+  type : String := "text/plain; charset=utf-8"
+  /-- More headers. A control character in one is left out, so whatever is in a value, it is one line. If there is an `ETag`, a client that has the same already gets a 304. -/
+  headers : List (String × String) := []
+  body : ByteArray := .empty
+
+def Answer.text (body : String) (status : Nat := 200) : Answer := { status, body := body.toUTF8 }
+def Answer.html (body : String) (status : Nat := 200) : Answer := { status, type := "text/html; charset=utf-8", body := body.toUTF8 }
+def Answer.json (body : String) (status : Nat := 200) : Answer := { status, type := "application/json", body := body.toUTF8 }
+/-- 303: the browser goes there with GET, also after a form. -/
+def Answer.goTo (place : String) (status : Nat := 303) : Answer := { status, type := "", headers := [("Location", place)] }
+/-- One more header. -/
+def Answer.with (a : Answer) (name value : String) : Answer := { a with headers := a.headers ++ [(name, value)] }
+
+/-- Seconds since 1970, as HTTP writes them: `Sun, 06 Nov 1994 08:49:37 GMT`. -/
+def dateText (seconds : Nat) : String :=
+  let t := (Std.Time.DateTime.ofTimestampWithZone (.ofSecondsSinceUnixEpoch (.ofNat seconds)) .UTC).toPlainDateTime
+  let two (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
+  let day := ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][seconds / 86400 % 7]!
+  let month := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.month.val.toNat - 1]!
+  s!"{day}, {two t.day.val.toNat} {month} {t.year} {two t.hour.val.toNat}:{two t.minute.val.toNat}:{two t.second.val.toNat} GMT"
+
+/-- How the other side finds the end of the body. -/
+inductive Length
+  | size (n : Nat)
+  | chunks
+  /-- Where the connection ends. -/
+  | close
+
+/-- Answers that never have a body. -/
+def bodiless (status : Nat) : Bool := status == 204 || status == 304
+/-- What a program cannot say itself, since the library does. -/
+def ours : List String := ["content-length", "transfer-encoding", "connection", "date", "keep-alive", "upgrade", "trailer"]
+
+/-- The lines of a head. -/
+def headLines (a : Answer) (length : Length) (stays : Bool) (old : Bool) (today : Nat) : List String :=
+  ([s!"HTTP/1.1 {statusLine a.status}", s!"Date: {dateText today}"]
+  ++ (if a.type.isEmpty || a.status == 304 then [] else [s!"Content-Type: {a.type}"])
+  ++ (if bodiless a.status then [] else match length with
+    | .size n => [s!"Content-Length: {n}"]
+    | .chunks => ["Transfer-Encoding: chunked"]
+    | .close => [])
+  ++ (if !stays then ["Connection: close"] else if old then ["Connection: keep-alive"] else [])
+  ++ (a.headers.filter fun h => isToken h.1 && !ours.contains h.1.toLower && (a.type.isEmpty || h.1.toLower != "content-type")).map fun h => s!"{h.1}: {h.2}").map plainHeader
+
+/-- **Whatever a program puts into an answer, no header can end its line, and so none can add another one.** -/
+theorem headLines_plain (a : Answer) (length : Length) (stays old : Bool) (today : Nat) :
+    ∀ l ∈ headLines a length stays old today, ∀ c ∈ l.toList, c.val ≥ 32 := by
+  intro l h c hc
+  obtain ⟨s, _, rfl⟩ := List.mem_map.mp h
+  simp only [plainHeader, String.toList_ofList, List.mem_filter, decide_eq_true_eq] at hc
+  exact hc.2
+
+def headBytes (a : Answer) (length : Length) (stays old : Bool) (today : Nat) : ByteArray :=
+  (String.join ((headLines a length stays old today).map (· ++ "\r\n")) ++ "\r\n").toUTF8
+
+/-- A piece of a body in chunks. An empty one would mean that this was all. -/
+def chunkOf (data : ByteArray) : ByteArray :=
+  if data.isEmpty then .empty else (String.ofList (Nat.toDigits 16 data.size) ++ "\r\n").toUTF8 ++ data ++ "\r\n".toUTF8
+
+/-- An answer whose head is sent. -/
+structure Out where
+  /-- How much of the body is missing, if that was said. -/
+  left : Option Nat := none
+  chunked : Bool := false
+  /-- There is no body, since the client asked with `HEAD`, or the status has none. -/
+  bare : Bool := false
+  now : Exchange := {}
+  /-- What has come of the next request, if the connection stays. -/
+  next : Option ByteArray := none
+
+/-! ## What the client has already -/
+
+/-- Whether one of the tags in a header is this one. `weak`: whether `W/` makes no difference. -/
+def tagIn (values : List String) (tag : String) (weak : Bool) : Bool :=
+  let plain (s : String) : String := if weak && s.startsWith "W/" then (s.drop 2).toString else s
+  (values.flatMap (·.splitOn ",")).any fun s => trimmed s == "*" || (plain (trimmed s) == plain tag && !(plain tag).startsWith "W/")
+
+/-- Whether the client has what we would send. A date counts only if it is the same as ours, as nginx has it: so a file that was put back from an older copy is sent again. -/
+def Request.has (r : Request) (tag changed : Option String) : Bool :=
+  r.reads && match r.all "if-none-match", tag with
+  | [], _ => changed.isSome && r.header "if-modified-since" == changed
+  | l, some tag => tagIn l tag true
+  | _, none => false
+/-- Whether the client wants this only if it still is what it knows, and it is not. -/
+def Request.differs (r : Request) (tag : Option String) : Bool :=
+  match r.all "if-match", tag with
+  | [], _ => false
+  | l, some tag => !tagIn l tag false
+  | l, none => !(listed l).contains "*"
+
+/-- The same answer, but without what the client has already. -/
+def Request.fresh (r : Request) (a : Answer) : Answer :=
+  let value (name : String) := (a.headers.find? (·.1.toLower == name)).map (·.2)
+  if a.status == 200 && r.has (value "etag") (value "last-modified") then { a with status := 304, body := .empty } else a
+
+inductive Range
+  | all
+  | part (first last : Nat)
+  /-- It begins behind the end. -/
+  | outside
+def cut (size first last : Nat) : Range :=
+  let last := min last (size - 1)
+  if first ≤ last ∧ last < size then .part first last else .outside
+/-- What of a file of `size` bytes is asked for. More than one range at once is not done, and then the client gets all of it, which is allowed. -/
+def rangeOf (r : Request) (size : Nat) (tag changed : Option String) : Range :=
+  let number (s : String) : Option Nat := if s.isEmpty || s.length > 18 || !s.all isDigit then none else s.toNat?
+  -- With `If-Range`, the client has a piece already, and needs the rest only if it is of the same file.
+  let same := match r.all "if-range" with
+    | [] => true
+    | [v] => some v == tag || some v == changed
+    | _ => false
+  match r.method, same, r.all "range" with
+  | "GET", true, [v] =>
+    if !v.toLower.startsWith "bytes=" then .all else
+    match (trimmed (v.drop 6).toString).splitOn "-" with
+    | [a, b] => match a.isEmpty, number a, b.isEmpty, number b with
+      | false, some a, true, _ => cut size a (size - 1)
+      | false, some a, false, some b => if a ≤ b then cut size a b else .all
+      | true, _, false, some n => if n == 0 then .outside else cut size (size - n) (size - 1)
+      | _, _, _, _ => .all
+    | _ => .all
+  | _, _, _ => .all
+
+theorem cut_inside {size a b first last : Nat} (h : cut size a b = .part first last) : first ≤ last ∧ last < size := by
+  simp only [cut] at h; split at h
+  · next ok => cases h; exact ok
+  · cases h
+
+/-- **What is sent of a file is always inside of it.** -/
+theorem rangeOf_inside {r : Request} {size : Nat} {tag changed : Option String} {first last : Nat}
+    (h : rangeOf r size tag changed = .part first last) : first ≤ last ∧ last < size := by
+  simp only [rangeOf] at h
+  repeat' first | exact cut_inside h | cases h; done | split at h
+
+end Tsunagi.http

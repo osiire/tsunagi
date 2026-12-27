@@ -1,7 +1,9 @@
 module
 public import Tsunagi.Net
-public import TsunagiHttp.Words
-/-! Requests and answers, for servers. Whoever has an `owing` can only answer it with one of the parts here, and only once: they all take it, and the connection does not come back.
+public import TsunagiHttp.Message
+/-! Requests and answers, for servers. These are for one request to each connection, which is closed after it. For clients that stay there is `Session.lean`.
+
+Whoever has an `owing` can only answer it with one of the parts here, and only once: they all take it, and the connection does not come back.
 
 All that goes over the connection goes through `net`: so `TsunagiHttp/Https.lean` is this once more, with something else in its place. -/
 
@@ -32,10 +34,10 @@ def ends (data : ByteArray) (start : Nat) : Bool :=
     data[i]! == 13 && data[i+1]! == 10 && data[i+2]! == 13 && data[i+3]! == 10
 
 /-- a connection with a request that has got no answer yet -/
-tsu state owing of connection
+tsu state owing of connection with now : Exchange
 
-/-- an answer whose head is sent, and `left` bytes of it are not -/
-tsu state sending of connection with left : nat
+/-- an answer whose head is sent, and its body not all yet -/
+tsu state sending of connection with out : Out
 
 /-- puts a piece behind what came before, and says how many bytes may still come if the head is not complete -/
 tsu function headSoFar (first : bytes, second : bytes) -> complete (data : bytes) | part (data : bytes, most : nat) | tooLong :=
@@ -45,8 +47,29 @@ tsu function headSoFar (first : bytes, second : bytes) -> complete (data : bytes
 
 tsu function none -> ok (data : bytes) := ok .empty
 
-tsu function minus (left : nat, size : nat) -> ok (left : nat) | less :=
-  if size ≤ left then ok (left - size) else less
+/-- nobody has looked at what this request says -/
+tsu function unread -> ok (now : Exchange) := ok {}
+/-- how a piece of the body goes over the connection -/
+tsu function portion (out : Out, data : bytes) -> ok (out : Out, data : bytes) | nothing (out : Out) | tooMuch :=
+  if out.left.any (· < data.size) then tooMuch else
+  let out := { out with left := out.left.map (· - data.size) }
+  if out.bare || data.isEmpty then nothing out
+  else ok out (if out.chunked then chunkOf data else data)
+/-- what comes behind the whole body. `short`: some of it is missing -/
+tsu function finishing (out : Out) -> send (data : bytes) | nothing | short :=
+  if out.bare then nothing
+  else if out.left.any (· > 0) then short
+  else if out.chunked then send "0\r\n\r\n".toUTF8 else nothing
+tsu function nowOf (out : Out) -> ok (now : Exchange) := ok out.now
+
+/-- whether something of the client may still be on its way -/
+tsu function unfinished (now : Exchange) -> yes | no := if now.unfinished then yes else no
+/-- closes after an answer, but not before the client can have it -/
+tsu part leave (conn : connection, now : Exchange) -> done
+  unfinished
+    | yes => net.closeGently seconds=2; return done
+  net.close
+  return done
 
 /-- the head of a request, at most 4096 bytes; a body is not read. `seconds` is for all of it, so a client cannot hold a slot by sending little by little. Behind the head, `request` has what came of the body already, which need not be text -/
 tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, request : bytes) | tooLong (conn : owing) | late (conn : owing) | gone (conn : handle)
@@ -54,14 +77,14 @@ tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, reque
   none data=request
   net.receiveBy most=4096
     | eof | failed => return gone
-    | late => owing.make it=conn; return late
+    | late => unread; owing.make it=conn; return late
   repeat
     headSoFar first=request second=data data=request
-      | complete => owing.make it=conn; return got
-      | tooLong => owing.make it=conn; return tooLong
+      | complete => unread; owing.make it=conn; return got
+      | tooLong => unread; owing.make it=conn; return tooLong
     net.receiveBy
       | eof | failed => return gone
-      | late => owing.make it=conn; return late
+      | late => unread; owing.make it=conn; return late
 
 /-- what came of the body with the head, and how long the body will be; `bad` also for bodies in chunks, and if there is more than one length -/
 tsu function bodyBegin (request : bytes) -> ok (body : bytes, size : nat) | bad :=
@@ -102,12 +125,19 @@ tsu part answerWith (conn : owing, data : bytes, seconds : nat) -> done | failed
   owing.open it=conn
   net.sendAll
     | failed => close it=conn; return failed
-  net.close
+  leave
   return done
 
+/-- the same as `respond`, but `HEAD` gets no body -/
+tsu function shortAnswer (now : Exchange, status : nat, body : text) -> ok (data : bytes) :=
+  let body := body.toUTF8
+  let head := headOf status body.size "text/plain; charset=utf-8"
+  ok (if now.head then head else head ++ body)
 /-- a whole short answer; closes the connection -/
 tsu part answer (conn : owing, status : nat, body : text) -> done
-  respond
+  owing.open it=conn
+  shortAnswer
+  owing.make it=conn
   answerWith seconds=10
     | failed => return done
   return done
@@ -121,32 +151,38 @@ tsu part refuse (conn : owing, status : nat, body : text) -> done
   net.closeGently seconds=2
   return done
 
+tsu function outOf (now : Exchange, size : nat) -> ok (out : Out) := ok { left := some size, bare := now.head, now }
 /-- sends the head of an answer of `size` bytes, which `more` sends and `end` ends; `failed`: the connection is closed -/
 tsu part begin (conn : owing, status : nat, type : text, size : nat, seconds : nat) -> ok (conn : sending) | failed
   head
   owing.open it=conn
   net.sendAll
     | failed => close it=conn; return failed
-  sending.make it=conn left=size
+  outOf
+  sending.make it=conn
   return ok
 
 /-- sends a piece; `tooMuch`: there would be more than the head said, and nothing of the piece is sent; `failed`: the connection is closed -/
 tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sending) | tooMuch (conn : sending) | failed
   sending.open it=conn
-  size
-  minus left=left
-    | less => sending.make it=conn; return tooMuch
+  portion
+    | tooMuch => sending.make it=conn; return tooMuch
+    | nothing => sending.make it=conn; return ok
   net.sendAll
     | failed => close it=conn; return failed
   sending.make it=conn
   return ok
 
-/-- closes the connection; `short`: less was sent than the head said, and the client can see that -/
+/-- ends the answer, and closes the connection; `short`: less was sent than the head said, and the client can see that -/
 tsu part «end» (conn : sending) -> done | short
   sending.open it=conn
-  net.close
-  atMost number=left most=0
-    | no => return short
+  nowOf
+  finishing
+    | short => net.close; return short
+    | nothing => leave; return done
+  net.sendAll seconds=10
+    | failed => close it=conn; return short
+  leave
   return done
 
 /-- answers 200 with the file, and closes both; `size` is what fileSize said; if the file got shorter meanwhile, the answer ends early -/

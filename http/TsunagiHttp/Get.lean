@@ -1,5 +1,6 @@
 module
 public import Tsunagi.Dns
+public import TsunagiHttp.Words
 /-! For who asks a web server: one request for each connection, with HTTP/1.0. What an answer says about itself is read here, for any kind
 of connection, and `httpClient.get` fetches something small without TLS. It does not follow an answer that names another place. -/
 
@@ -40,14 +41,10 @@ tsu function pageIn (data : bytes, left : Left) -> all (data : bytes) | more (da
   | none => more data none
   | some n => if data.size ≥ n then all (data.extract 0 n) else more data (some (n - data.size))
 
-/-- What came until now, in pieces: to put them together each time would take long. -/
-structure Pieces where
-  all : Array ByteArray := #[]
-  size : Nat := 0
-tsu function noPieces -> ok (pieces : Pieces) := ok {}
-tsu function addPiece (pieces : Pieces, data : bytes, most : nat) -> ok (pieces : Pieces) | tooMuch :=
-  if pieces.size + data.size > most then tooMuch else ok ⟨pieces.all.push data, pieces.size + data.size⟩
-tsu function together (pieces : Pieces) -> ok (data : bytes) := ok (pieces.all.foldl (· ++ ·) (.emptyWithCapacity pieces.size))
+tsu function noPieces -> ok (pieces : http.Pieces) := ok {}
+tsu function addPiece (pieces : http.Pieces, data : bytes, most : nat) -> ok (pieces : http.Pieces) | tooMuch :=
+  if pieces.size + data.size > most then tooMuch else ok (pieces.add data)
+tsu function together (pieces : http.Pieces) -> ok (data : bytes) := ok pieces.together
 tsu function complete (left : Left) -> yes | no := if left.isNone then yes else no
 
 /-- `host` and `path` must not have a space or the end of a line in them -/

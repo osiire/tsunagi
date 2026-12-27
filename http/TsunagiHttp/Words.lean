@@ -78,10 +78,14 @@ theorem every_safe_name (name : List UInt8) (h : safe name = true) :
   simp [decoded, decode_encode, h]
 
 def statusLine (n : Nat) : String :=
-  match [(200, "OK"), (201, "Created"), (204, "No Content"), (400, "Bad Request"), (403, "Forbidden"),
-    (404, "Not Found"), (405, "Method Not Allowed"), (408, "Request Timeout"), (413, "Content Too Large"),
-    (429, "Too Many Requests"), (431, "Request Header Fields Too Large"), (500, "Internal Server Error"),
-    (502, "Bad Gateway"), (503, "Service Unavailable"), (504, "Gateway Timeout")].lookup n with
+  match [(200, "OK"), (201, "Created"), (202, "Accepted"), (204, "No Content"), (206, "Partial Content"),
+    (301, "Moved Permanently"), (302, "Found"), (303, "See Other"), (304, "Not Modified"), (307, "Temporary Redirect"), (308, "Permanent Redirect"),
+    (400, "Bad Request"), (401, "Unauthorized"), (403, "Forbidden"),
+    (404, "Not Found"), (405, "Method Not Allowed"), (406, "Not Acceptable"), (408, "Request Timeout"), (409, "Conflict"), (410, "Gone"),
+    (411, "Length Required"), (412, "Precondition Failed"), (413, "Content Too Large"), (414, "URI Too Long"), (415, "Unsupported Media Type"),
+    (416, "Range Not Satisfiable"), (417, "Expectation Failed"), (422, "Unprocessable Content"),
+    (429, "Too Many Requests"), (431, "Request Header Fields Too Large"), (500, "Internal Server Error"), (501, "Not Implemented"),
+    (502, "Bad Gateway"), (503, "Service Unavailable"), (504, "Gateway Timeout"), (505, "HTTP Version Not Supported")].lookup n with
   | some s => s!"{n} {s}"
   | none => s!"{n} Status"
 
@@ -97,7 +101,19 @@ def contentType (name : List UInt8) : String :=
   ((contentTypes.find? fun (s, _) => ends s).map (·.2)).getD "application/octet-stream"
 where contentTypes := [(".html", "text/html; charset=utf-8"), (".txt", "text/plain; charset=utf-8"),
   (".css", "text/css; charset=utf-8"), (".js", "text/javascript; charset=utf-8"), (".json", "application/json"),
-  (".png", "image/png"), (".jpg", "image/jpeg"), (".svg", "image/svg+xml")]
+  (".png", "image/png"), (".jpg", "image/jpeg"), (".svg", "image/svg+xml"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp"),
+  (".avif", "image/avif"), (".ico", "image/x-icon"), (".htm", "text/html; charset=utf-8"), (".mjs", "text/javascript; charset=utf-8"),
+  (".md", "text/markdown; charset=utf-8"), (".csv", "text/csv; charset=utf-8"), (".xml", "text/xml; charset=utf-8"), (".wasm", "application/wasm"),
+  (".webmanifest", "application/manifest+json"), (".pdf", "application/pdf"), (".zip", "application/zip"), (".gz", "application/gzip"),
+  (".woff2", "font/woff2"), (".woff", "font/woff"), (".ttf", "font/ttf"), (".mp4", "video/mp4"), (".webm", "video/webm"), (".mp3", "audio/mpeg"),
+  (".ogg", "audio/ogg"), (".wav", "audio/wav")]
+
+/-- What came until now, in pieces: to put them together each time would take long. -/
+structure Pieces where
+  all : Array ByteArray := #[]
+  size : Nat := 0
+def Pieces.add (p : Pieces) (data : ByteArray) : Pieces := ⟨p.all.push data, p.size + data.size⟩
+def Pieces.together (p : Pieces) : ByteArray := p.all.foldl (· ++ ·) (.emptyWithCapacity p.size)
 
 theorem plain_safe {raw l : List UInt8} (h : plain raw = some l) : safe l = true := by
   unfold plain at h; split at h

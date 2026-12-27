@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres"]
 
 [[require]]
 name = "tsunagi"
@@ -90,3 +90,7 @@ root = "Ledger"
 [[lean_exe]]
 name = "memopostgres"
 root = "MemoPostgres"
+
+[[lean_exe]]
+name = "web"
+root = "Web"

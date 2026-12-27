@@ -1,4 +1,5 @@
 module
 public import TsunagiHttp.Server
+public import TsunagiHttp.Session
 public import TsunagiHttp.Relay
-/-! HTTP for small servers: one answer for each connection. See `README.md`. Over TLS it is `TsunagiHttp.Https`. -/
+/-! HTTP/1.1 for servers. See `README.md`. Over TLS it is `TsunagiHttp.Https`. -/

@@ -1,0 +1,88 @@
+module
+public import TsunagiHttp
+/-! What `http` can do for clients that stay: serves the files below the directory where it runs, takes uploads of any size, and sends an answer whose length it does not know at the begin. `web`, then open http://127.0.0.1:18084/ -/
+
+public section
+open Tsunagi
+
+/-- The sum of all bytes, so that whoever sent them can compare. -/
+def add (sum : Nat) (data : ByteArray) : Nat := data.foldl (fun a b => (a * 31 + b.toNat) % 1000003) sum
+
+tsu function route (request : http.Request) -> file (path : path) | upload | numbers (most : nat) | echo | missing (answer : http.Answer) :=
+  if request.path == "/upload" && request.method == "POST" then upload
+  else if request.path == "/echo" && request.method == "POST" then echo
+  else if request.path.startsWith "/numbers/" && request.reads then numbers (min 1000000 (((request.path.drop 9).toString.toNat?).getD 0))
+  else match (http.fileOf.run request "/").1 with
+    | .inl (p, _) => file p
+    | .inr _ => missing (.text "not found\n" 404)
+tsu function notFound -> ok (answer : http.Answer) := ok (.text "not found\n" 404)
+
+tsu function nothing -> ok (size : nat, sum : nat) := ok 0 7
+tsu function count (size : nat, sum : nat, data : bytes) -> ok (size : nat, sum : nat) := ok (size + data.size) (add sum data)
+tsu function counted (size : nat, sum : nat) -> ok (answer : http.Answer) := ok (.text s!"{size} {sum}\n")
+tsu function broken -> ok (answer : http.Answer) := ok (.text "This upload makes no sense.\n" 400)
+tsu function late -> ok (answer : http.Answer) := ok (.text "This upload took too long.\n" 408)
+tsu function same (body : bytes) -> ok (answer : http.Answer) := ok { type := "application/octet-stream", body }
+
+/-- adds up what comes, without keeping it -/
+tsu part upload (conn : http.owing) -> done (conn : http.owing, answer : http.Answer) | gone
+  nothing
+  after seconds=600
+  repeat
+    http.takePiece
+      | whole => counted; return done
+      | bad => broken; return done
+      | late => late; return done
+      | gone => close it=conn; return gone
+    count
+
+tsu function start -> ok (answer : http.Answer, at_ : nat) := ok (.text "") 0
+tsu function next (at_ : nat, most : nat) -> ok (data : bytes, at_ : nat) | done :=
+  if at_ ≥ most then done else
+  let last := min most (at_ + 1000)
+  ok (String.join ((List.range' at_ (last - at_)).map fun n => s!"{n}\n")).toUTF8 last
+
+/-- numbers, one to a line, made while they are sent -/
+tsu part numbers (conn : http.owing, most : nat) -> next (conn : http.client) | over
+  start
+  http.replyStream seconds=5
+    | over => return over
+  repeat
+    next
+      | done => break
+    http.more seconds=5
+      | tooMuch => http.breakOff; return over
+      | failed => return over
+  http.last seconds=5
+    | over => return over
+  return next
+
+tsu main
+  net.listenOn port=18084
+    | failed => print text="the port is in use\n"; exit status=1
+  http.limitIdle most=40
+  serve most=60
+    | err => close it=socket; exit status=1
+  http.welcome
+  repeat
+    http.nextRequest idle=5 seconds=2
+      | over => finish
+    route
+      | file =>
+        http.replyFile cache="no-cache" seconds=5
+          | next => continue
+          | over => finish
+          | missing => notFound
+      | upload =>
+        upload
+          | gone => finish
+      | echo =>
+        http.takeBody most=1000000 seconds=2
+          | over => finish
+        same
+      | numbers =>
+        numbers
+          | over => finish
+        continue
+    http.reply seconds=5
+      | over => finish
