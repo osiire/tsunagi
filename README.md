@@ -1,6 +1,6 @@
-![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS and logging, on these HTTP, gRPC and PostgreSQL, and on top your application.](assets/banner.png)
+![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, TLS, logging and config, on these HTTP, gRPC and PostgreSQL, and on top your application.](assets/banner.png)
 
-**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, a database, a log. Tsunagi has these for Linux, with types that are strict from the system calls up.
+**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, a database, a log, settings. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
 ## What is here
 
