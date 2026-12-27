@@ -40,6 +40,69 @@ def main : IO Unit := do
 | `Files.lean`, `Replace.lean` | Files and directories, and `Checked`. `replace` keeps who may read a file |
 | `Children.lean`, `More.lean` | Starting other programs, connections inside of the computer, watching directories |
 
+## System calls
+
+The headers of Linux 7.0 have 385 numbers for x86-64. The calls of the table use 59 of them. Which ones they are was looked up with `strace`, since libc often takes another one than its function is called.
+
+### Supported
+
+A call is here if there is a use for it in the table, and not with all that it can do.
+
+| For | System calls | In the table | |
+|---|---|---|---|
+| Files | `openat2 openat` | `openFile create openDir openData createIn openInput openTerminal` | Only with the flags that these need. What is below the directory of the program is kept there by `RESOLVE_BENEATH` |
+|  | `read write pread64 pwrite64` | `read write recv send print output readAt writeAt` | `recv` and `send` for pipes and the terminal |
+|  | `fstat newfstatat stat faccessat2` | `stat info runnable` | Kind, permissions, size and time of the last change; not the owner |
+|  | `close fsync ftruncate fchmod flock fcntl` | `close sync resize setMode lock setNonblocking` | `flock` only for one alone and without waiting, `fcntl` only for `O_NONBLOCK` |
+|  | `getdents64 mkdirat unlinkat rename renameat2 fstatfs` | `list makeDir remove rename move space` |  |
+| Network | `socket bind listen accept4 connect shutdown` | `socket udp localSocket bind bindUdp bindLocal listen accept connect connectLocal endSending` | TCP and UDP over IPv4 and IPv6, and streams inside of the computer (`AF_UNIX`). `shutdown` only for sending |
+|  | `sendto recvfrom getpeername` | `send recv sendTo receiveFrom peer peerAddress` |  |
+|  | `setsockopt getsockopt` | `setOption problem peerUser` | `SO_REUSEADDR SO_SNDBUF SO_RCVBUF TCP_NODELAY SO_KEEPALIVE` and the times for it, `IPV6_V6ONLY`; to read, `SO_ERROR SO_PEERCRED` |
+| Waiting | `epoll_create1 epoll_ctl epoll_wait` | `epollCreate epollCtl epollWait` |  |
+|  | `inotify_init1 inotify_add_watch` | `notices watchDir` | Directories only |
+| Programs and signals | `clone3 execve dup2 pipe2` | `spawn pipe` | `clone3` also begins threads, see below |
+|  | `waitid pidfd_send_signal` | `outcome signal` | For programs that we have started, by a descriptor and not by a number |
+|  | `rt_sigaction rt_sigprocmask dup3` | `signals` | SIGINT, SIGTERM and SIGHUP |
+| Threads | `eventfd2 futex` | `crew thread hand nextJob report reports` | `futex` by way of libc |
+| The program itself | `prctl prlimit64 getrusage` | `setProcess setLimit usage` | `PR_SET_NAME PR_SET_NO_NEW_PRIVS PR_SET_DUMPABLE`; limits for memory, open files, processes, size of a file and processor time |
+|  | `landlock_create_ruleset landlock_add_rule landlock_restrict_self` | `confine` | One fixed set of rules, for files |
+| The rest | `clock_gettime getrandom sysinfo ioctl` | `clock now random system windowSize rawOn rawOff` | `ioctl` only for the terminal: `TIOCGWINSZ TCGETS TCSETS` |
+
+`arguments` and `environment` are not calls of their own: the first reads `/proc/self/cmdline`, the second asks libc. TLS is OpenSSL, which never touches what is open.
+
+libc and the runtime of Lean make 22 more by themselves, for memory, threads, signals and their start. They are not in the table: `mmap munmap mprotect madvise brk exit exit_group rseq set_robust_list set_tid_address arch_prctl sigaltstack gettid getcpu access open statx epoll_pwait io_uring_setup io_uring_enter rt_sigreturn tgkill`.
+
+### Not supported
+
+These 304 have no entry in the table, so nothing here makes them. Lean's own `IO` can still make some, and the table does not know of it.
+
+| For | System calls |
+|---|---|
+| Older or other forms of calls above | `creat lstat poll select pselect6 ppoll epoll_create epoll_pwait2 accept pipe eventfd inotify_init dup fork vfork clone wait4 getdents mkdir rmdir unlink renameat chmod fchmodat fchmodat2 faccessat truncate statfs fdatasync getrlimit setrlimit time gettimeofday` |
+| Position in a file, and several pieces at once | `lseek readv writev preadv pwritev preadv2 pwritev2` |
+| From one descriptor to another without copying | `sendfile splice tee vmsplice copy_file_range` |
+| Space and cache of files | `fallocate fadvise64 readahead sync_file_range sync syncfs cachestat` |
+| Owner, times and other attributes of files | `chown fchown lchown fchownat utime utimes futimesat utimensat umask file_getattr file_setattr setxattr lsetxattr fsetxattr setxattrat getxattr lgetxattr fgetxattr getxattrat listxattr llistxattr flistxattr listxattrat removexattr lremovexattr fremovexattr removexattrat` |
+| Links and special files | `link linkat symlink symlinkat readlink readlinkat mknod mknodat name_to_handle_at open_by_handle_at` |
+| The directory where the program runs | `getcwd chdir fchdir chroot` |
+| Watching files: the rest | `inotify_rm_watch fanotify_init fanotify_mark` |
+| Network: the rest | `sendmsg recvmsg sendmmsg recvmmsg socketpair getsockname` |
+| Clocks and timers | `nanosleep clock_nanosleep clock_getres alarm getitimer setitimer timer_create timer_settime timer_gettime timer_getoverrun timer_delete timerfd_create timerfd_settime timerfd_gettime times` |
+| Setting the clock | `settimeofday clock_settime clock_adjtime adjtimex` |
+| Signals: the rest | `kill tkill rt_sigpending rt_sigtimedwait rt_sigqueueinfo rt_tgsigqueueinfo rt_sigsuspend pause signalfd signalfd4 restart_syscall` |
+| Processes: the rest | `execveat pidfd_open pidfd_getfd close_range kcmp getpid getppid getpgrp getpgid setpgid getsid setsid ptrace process_vm_readv process_vm_writev process_madvise process_mrelease personality acct` |
+| Users, groups and rights | `getuid geteuid getgid getegid getresuid getresgid getgroups setuid setgid setreuid setregid setresuid setresgid setfsuid setfsgid setgroups capget capset` |
+| Locking oneself in: the rest | `seccomp unshare setns listns lsm_get_self_attr lsm_set_self_attr lsm_list_modules` |
+| Shared memory, queues and semaphores | `shmget shmat shmctl shmdt memfd_create memfd_secret semget semop semtimedop semctl msgget msgsnd msgrcv msgctl mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr` |
+| Memory | `mremap msync mincore mlock mlock2 mlockall munlock munlockall remap_file_pages pkey_mprotect pkey_alloc pkey_free mseal map_shadow_stack userfaultfd mbind set_mempolicy get_mempolicy set_mempolicy_home_node migrate_pages move_pages` |
+| Threads and the scheduler | `futex_wait futex_wake futex_requeue futex_waitv get_robust_list membarrier rseq_slice_yield sched_yield sched_setparam sched_getparam sched_setscheduler sched_getscheduler sched_setattr sched_getattr sched_get_priority_max sched_get_priority_min sched_rr_get_interval sched_setaffinity sched_getaffinity getpriority setpriority ioprio_set ioprio_get` |
+| Files without waiting | `io_setup io_destroy io_getevents io_pgetevents io_submit io_cancel io_uring_register` |
+| Keys | `add_key request_key keyctl` |
+| Mounting | `mount umount2 pivot_root open_tree open_tree_attr move_mount fsopen fsconfig fsmount fspick mount_setattr statmount listmount quotactl quotactl_fd swapon swapoff` |
+| Running the computer | `reboot uname sethostname setdomainname syslog vhangup init_module finit_module delete_module kexec_load kexec_file_load iopl ioperm modify_ldt ustat sysfs` |
+| Watching the kernel | `bpf perf_event_open uprobe uretprobe` |
+| A number, but nothing behind it any more | `uselib _sysctl create_module get_kernel_syms query_module nfsservctl getpmsg putpmsg afs_syscall tuxcall security set_thread_area get_thread_area epoll_ctl_old epoll_wait_old vserver lookup_dcookie` |
+
 ## Kernels
 
 The table agreed with these, all on one computer with x86-64:
