@@ -10,6 +10,8 @@
 - What comes in: that a program puts together rightly what it has received, or what a file holds.
 - That the other side gets what Linux has taken. If the connection breaks off, it is lost.
 - That what `gzip` packs can be unpacked again, and that it unpacks rightly. `tests/pack.py` compares both with zlib. Proved is only that it never unpacks more than it was told to (`unpacked_most`).
+- That what reads and writes Protocol Buffers, and what `protoc-gen-tsunagi` makes, do as `protoc` does. `tests/plugin.py` compares both.
+- That HTTP/2 is spoken rightly. It was tried with grpc-go, curl and h2spec. That each call is ended once by the program is seen to by the types; that its end reaches the other side is not.
 - That `sha256` and `base64` are right. `tests/postgres.py` compares them with Python.
 - That `Decimal.div` and `round` do as each way to round says. It is proved how near they are for whole numbers (`Decimal.divide_near`, `divide_half`); the rest `tests/exact.py` compares with Python.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
@@ -30,7 +32,7 @@
 - `dns.connectTo` tries one address after the other, IPv4 first, and not at the same time. IPv6 was tried only within one computer and its own network.
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
-- HTTP for servers is HTTP/1.1 and 1.0. There is no HTTP/2, no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
+- HTTP for servers is HTTP/1.1 and 1.0. HTTP/2 is there for gRPC alone. There is no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
 - `http` does not read forms with files (`multipart/form-data`).
 - It is proved that `json.read` reads what `line` wrote as the same again, but not that both keep to the standard for JSON: that was compared with Python. JSON is read as a whole, not piece by piece, and there is nothing that turns it into a `structure` by itself.
 - A range of a file is reached by reading all that comes before it, since there is no `seek` for a `file`. The other tasks go on meanwhile.
@@ -59,6 +61,20 @@
 - What the server only warns of (`NOTICE`, `WARNING`) is thrown away.
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
+
+## gRPC
+
+- It was tried with grpc-go 1.86 and with itself, on one computer. Not with gRPC in other languages, not over a real network, and not behind a balancer such as ELB. How fast it is was not measured.
+- Nothing is packed. A message that is packed is refused with `UNIMPLEMENTED`, and we tell the other side only by that. Clients pack only if somebody tells them to.
+- Clients cannot be asked for a certificate, and ours cannot show one (mTLS).
+- All calls of a program share one connection to one server, and there is one address at a time: calls are not spread over several servers, unless a balancer does so for each call. A server that takes 100 calls at once makes the others wait. There is one server for each copy of the library.
+- A call fails at once if the server cannot be reached. There is no way to say that it should wait, no policy for asking again, and the wait between two tries is without chance in it, so many clients may come back at the same moment.
+- That a computer has vanished without a word is seen after two minutes (keepalive of TCP), or when the time of a call is over. No PING of HTTP/2 is sent, but one is answered.
+- What waits to be sent, and what came and was not taken yet, is in memory: for a call that is not much more than one message and 64 or 256 KB, and with 100 calls for each connection that can be much. The number of connections is limited by `serve`, all together by `limitMemory` alone.
+- All of HTTP/2 is done in the first thread, and so are the reading and writing of messages.
+- One task has a call. To send and to receive at the same time for the same call, for example in a chat, is not possible: a part waits for the one or the other.
+- The program does not hear by itself that a client has gone, only when it uses the call or waits with `grpc.pause`. When the time is over, nothing is stopped.
+- `.proto`: only proto3, without editions and extensions. Fields that are not known are lost. There is no JSON for messages, and no reflection (`grpcurl` needs the `.proto` file). A text that is not UTF-8 makes a message unreadable.
 
 ## TLS
 

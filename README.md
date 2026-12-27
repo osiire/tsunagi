@@ -40,6 +40,7 @@ Tsunagi itself was made together with Claude, the AI of Anthropic.
 | `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns` and `tls`, and in `Tsunagi/Data/` calculations that many programs need, such as JSON and SHA-256. **How to write a program: `Tsunagi/README.md`** |
 | `http/` | The package `tsunagi-http`: HTTP/1.1 for servers |
 | `postgres/` | The package `tsunagi-postgres`: PostgreSQL, also over TLS |
+| `grpc/` | The package `tsunagi-grpc`: gRPC for servers and clients, also over TLS, and what makes Lean of a `.proto` file |
 | `programs/` | Examples, each in a directory of its own, which begins at `Main.lean`: a web app for memos (`Memo/`, and `Memo/Postgres.lean` with a database), calendars that several people share, where each sees at once what another writes (`Calendar/`, and `Calendar/Postgres.lean`, of which several can share a database), a small database (`Store/`), a copy of a directory (`Mirror/`), `https` pages (`Fetch/`), load in the terminal (`Meter/`), accounts in PostgreSQL (`Ledger/`), and more. `Shared/` is what several of them use |
 | `tests/` | The tests |
 

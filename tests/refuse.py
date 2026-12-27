@@ -4,10 +4,17 @@ import concurrent.futures, os, re, subprocess, sys, tempfile
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/.."); failed = 0
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Shared.Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
 TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
+GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 D = "namespace lib\ntsu state call of nothing with n : nat\ntsu part take (n : nat) -> ok (it : call)\n  call.make\n  return ok\ntsu part answer (it : call) -> done\n  call.open\n  return done\nend lib\n"
+C = "tsu function empty -> ok (data : bytes) := ok .empty\ntsu function good -> ok (status : grpc.Status) := ok {}\ntsu part f (call : grpc.call) -> done\n"
 BAD = [
+ ("a call that nobody answers", C + "  grpc.receiveOne\n    | over => return done\n  return done", 8, "leaves 'call' (grpc.call) open"),
+ ("a call that is answered twice", C + "  empty\n  grpc.reply\n  grpc.reply\n  return done", 10, "there is no 'call'"),
+ ("a call that is over already", C + "  good\n  grpc.receiveOne\n    | over => grpc.finish; return done\n  grpc.finish\n  return done", 10, "there is no 'call'"),
+ ("a call whose client has gone", C + "  grpc.receiveOne\n  empty\n  grpc.reply\n  return done", 8, "the outcomes ok, over of `grpc.receiveOne`"),
+ ("a question that is left alone", 'tsu part f (call : grpc.asked) -> done\n  grpc.nextAnswer\n    | over => return done\n  return done', 6, "leaves 'call' (grpc.asked) open"),
  ("a duty that nobody does", D + "tsu main\n  lib.take n=1\n  finish", 16, "would leave open: it"),
  ("a duty that is left on one way", D + 'tsu function g -> yes | no := yes\ntsu part f -> done\n  lib.take n=1\n  g\n    | yes => lib.answer; return done\n    | no => return done', 17, "leaves 'it' (lib.call) open"),
  ("a duty done twice", D + "tsu main\n  lib.take n=1\n  lib.answer\n  lib.answer\n  finish", 17, "there is no 'it'"),
@@ -190,7 +197,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))

@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk"]
 
 [[require]]
 name = "tsunagi"
@@ -13,10 +13,14 @@ path = "../http"
 name = "tsunagi-postgres"
 path = "../postgres"
 
+[[require]]
+name = "tsunagi-grpc"
+path = "../grpc"
+
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
 name = "shared"
-roots = ["Shared.Counts", "Shared.Texts", "Front.Lines", "Memo.Pages", "Memo.File", "Memo.App", "Calendar.Data", "Calendar.Page", "Calendar.Desk", "Calendar.App"]
+roots = ["Shared.Counts", "Shared.Texts", "Front.Lines", "Memo.Pages", "Memo.File", "Memo.App", "Calendar.Data", "Calendar.Page", "Calendar.Desk", "Calendar.App", "Talk.Talk", "Talk.Answers"]
 
 [[lean_exe]]
 name = "memo"
@@ -101,3 +105,7 @@ root = "Calendar.Main"
 [[lean_exe]]
 name = "calendarpostgres"
 root = "Calendar.Postgres"
+
+[[lean_exe]]
+name = "talk"
+root = "Talk.Main"

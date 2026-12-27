@@ -1,13 +1,13 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18272 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18278 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py` and `calendars.py` there, and so has gRPC with others, `tests/grpc/real.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
 low="nice -n 19 ionice -c3"
 $low lake build > "$d/log" 2>&1 || { echo "FAIL Tsunagi"; cat "$d/log"; exit 1; }
-# `tsunagi-http`, `tsunagi-postgres` and the libraries of `programs`, for the tests that only ask Lean.
-(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
+# `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc` and the libraries of `programs`, for the tests that only ask Lean.
+(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres tsunagi-grpc/TsunagiGrpc shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 run() { name=$1; shift; ( t=$(date +%s); if "$@" > "$d/$name.log" 2>&1; then echo "pass $name ($(($(date +%s) - t)) s)"; else echo "FAIL $name"; grep -v "^ok" "$d/$name.log"; exit 1; fi ) & jobs="$jobs $!"; }
 # Functions that only the proofs use, but which Lean compiles: large ones make the build slow, see `perform_safe`.
@@ -68,6 +68,8 @@ run apart python3 -B tests/apart.py 18256
 run crossing python3 -B tests/crossing.py 18258
 run both python3 -B tests/both.py 18271
 run bothtls python3 -B tests/both.py 18272 tls
+run grpc python3 -B tests/grpc.py 18273
+run plugin python3 -B tests/plugin.py
 run states python3 -B tests/states.py 18232
 run fuzz fuzz Files.Main
 run fuzzpool fuzz Front.Main
@@ -77,6 +79,7 @@ run proofs proofs
 run early python3 -B tests/linux/early.py 18206
 run broken python3 -B tests/linux/broken.py 18207
 run races $low tests/linux/races.sh
-run real tests/linux/real.sh 60000 "$MADE/real"
 for j in $jobs; do wait "$j" || bad=1; done
+# Alone: it makes so many calls in a limited time that the others would slow it down too much.
+jobs=; run real tests/linux/real.sh 60000 "$MADE/real"; wait $jobs || bad=1
 exit $bad

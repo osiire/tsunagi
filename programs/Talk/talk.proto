@@ -1,0 +1,11 @@
+syntax = "proto3";
+package test.v1;
+option go_package = "peer/pb";
+message Ask { string name = 1; int32 count = 2; bytes body = 3; }
+message Say { string text = 1; int64 number = 2; bytes body = 3; }
+service Talk {
+  rpc One(Ask) returns (Say);
+  rpc Many(Ask) returns (stream Say);
+  rpc Collect(stream Ask) returns (Say);
+  rpc Both(stream Ask) returns (stream Say);
+}

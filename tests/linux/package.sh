@@ -1,14 +1,15 @@
 #!/bin/sh
-# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http` and `tsunagi-postgres` in others. Needs cc and git. Needs curl. Ports 18208 and 18209 must be free.
+# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres` and `tsunagi-grpc` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
 cd "$(dirname "$0")/../.." || exit 1
-root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
-export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=3
+root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
 low="nice -n 19 ionice -c3"
-check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; [ -z "$3" ] || cat "$3"; bad=1; fi; }
+check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; [ -z "$3" ] || cat "$3"; touch "$d/bad"; fi; }
 # What git would publish now, also what is not committed yet.
 mkdir "$d/pub" "$d/user"
 git ls-files -co --exclude-standard | while read -r f; do [ ! -f "$f" ] || echo "$f"; done | tar -c -T - | tar -x -C "$d/pub"
 (cd "$d/pub" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t && git tag v0.1.0) || exit 1
+alone() (
 cp tests/linux/user/Main.lean lean-toolchain "$d/user"; cd "$d/user" || exit 1
 printf 'name = "user"\ndefaultTargets = ["user"]\n[[require]]\nname = "tsunagi"\ngit = "file://%s"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "user"\nroot = "Main"\n' "$d/pub" > lakefile.toml
 $low lake build > log 2>&1; check "builds from git" $? log
@@ -27,8 +28,9 @@ wrong "bind after close" 's/^    let bound ← .*/    let _ ← (Call.close fd).
 wrong "no proof" 's/⟨portFree port, portFree_safe port⟩/portFree port/' "Checked Bool"
 awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/Tsunagi/Linux/README.md" > Readme.lean
 [ -s Readme.lean ] && $low lake env lean Readme.lean > readme.log 2>&1; check "the example of the guide" $? readme.log
-awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/Tsunagi/README.md" > Hello.lean
-mkdir "$d/web"; mv Hello.lean "$d/web"; cp lean-toolchain "$d/web"; cd "$d/web" || exit 1
+)
+web() (
+mkdir "$d/web"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/Tsunagi/README.md" > "$d/web/Hello.lean"; cp lean-toolchain "$d/web"; cd "$d/web" || exit 1
 printf 'name = "web"\n[[require]]\nname = "tsunagi-http"\ngit = "file://%s"\nsubDir = "http"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "hello"\nroot = "Hello"\n' "$d/pub" > lakefile.toml
 $low lake build hello > hello.log 2>&1; check "a server from the guide" $? hello.log
 .lake/build/bin/hello & p=$!; sleep .5; curl -s -m 5 http://127.0.0.1:18209/ > a; curl -s -m 5 http://127.0.0.1:18209/ >> a; kill $p
@@ -36,8 +38,25 @@ $low lake build hello > hello.log 2>&1; check "a server from the guide" $? hello
 hello, number 2" ]; check "it answers" $? a
 # OpenSSL and a solver are in every program of Lean since 4.37: its runtime names them. The compiler must not be.
 [ "$(stat -c %s .lake/build/bin/hello)" -lt 14000000 ]; check "without Lean in it" $?
+)
+data() (
 mkdir "$d/data"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/postgres/README.md" > "$d/data/Guest.lean"; cp lean-toolchain "$d/data"; cd "$d/data" || exit 1
 printf 'name = "data"\n[[require]]\nname = "tsunagi-postgres"\ngit = "file://%s"\nsubDir = "postgres"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "guest"\nroot = "Guest"\n' "$d/pub" > lakefile.toml
 $low lake build guest > guest.log 2>&1; check "the example for PostgreSQL" $? guest.log
 [ "$(env -u PGPASSWORD .lake/build/bin/guest 2>&1)" = "PGPASSWORD is not set" ]; check "it runs" $?
-[ $bad = 0 ] && echo pass; exit $bad
+)
+calls() (
+mkdir "$d/calls" "$d/calls/Talk"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/grpc/README.md" | sed 's/18209/18205/' > "$d/calls/Hello.lean"; cp lean-toolchain "$d/calls"; cd "$d/calls" || exit 1
+printf 'name = "calls"\n[[require]]\nname = "tsunagi-grpc"\ngit = "file://%s"\nsubDir = "grpc"\nrev = "v0.1.0"\n[[lean_lib]]\nname = "Talk"\n[[lean_exe]]\nname = "hello"\nroot = "Hello"\n' "$d/pub" > lakefile.toml
+$low lake build tsunagi-grpc/protoc-gen-tsunagi > plugin.log 2>&1; check "the plugin for protoc" $? plugin.log
+# In place of `protoc`: what it has sent. The answer has the file in it.
+.lake/packages/tsunagi-grpc/grpc/.lake/build/bin/protoc-gen-tsunagi < "$root/tests/grpc/talk.request" | LC_ALL=C sed -n '/module$/,$p' | LC_ALL=C sed '1s/.*/module/' > Talk/Talk.lean
+$low lake build hello > hello.log 2>&1; check "the example for gRPC" $? hello.log
+.lake/build/bin/hello & p=$!; sleep .5; printf '\0\0\0\0\5\12\3Ann' | curl -s -m 5 --http2-prior-knowledge -H 'content-type: application/grpc' --data-binary @- http://127.0.0.1:18205/test.v1.Talk/One | tr '\0' . > a; kill $p
+grep -q "hello Ann" a; check "it answers" $? a
+)
+(alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1) &
+(data > "$d/data.out" 2>&1; calls > "$d/calls.out" 2>&1) &
+wait
+for t in alone web data calls; do cat "$d/$t.out"; done
+[ ! -e "$d/bad" ] && echo pass

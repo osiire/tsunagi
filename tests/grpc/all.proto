@@ -1,0 +1,18 @@
+syntax = "proto3";
+package odd.v1;
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/struct.proto";
+enum Color { COLOR_NONE = 0; COLOR_RED = 1; COLOR_BLUE = -3; }
+message Tree { string name = 1; repeated Tree children = 2; Leaf leaf = 3; }
+service Odd { rpc Get (All) returns (All.Inner); rpc At (google.protobuf.Timestamp) returns (stream All); }
+message Leaf { Tree back = 1; }
+message All {
+  double a = 1; float b = 2; int32 c = 3; int64 d = 4; uint32 e = 5; uint64 f = 6; sint32 g = 7; sint64 h = 8;
+  fixed32 i = 9; fixed64 j = 10; sfixed32 k = 11; sfixed64 l = 12; bool m = 13; string n = 14; bytes o = 15;
+  repeated sint32 many = 16; repeated string texts = 17; repeated int32 loose = 18 [packed = false];
+  optional int32 maybe = 19; Color color = 20; repeated Color colors = 21;
+  map<string, int32> counts = 22; map<int64, Inner> inners = 23;
+  oneof pick { string text = 24; Inner inner = 25; int32 end = 26; }
+  message Inner { int32 x = 1; enum Kind { A = 0; B = 1; } Kind kind = 2; }
+  Inner one = 27; google.protobuf.Timestamp when = 28; Tree tree = 29; repeated double doubles = 30; google.protobuf.Struct json = 31;
+}

@@ -1,0 +1,22 @@
+name = "tsunagi-grpc"
+version = "0.1.0"
+description = "gRPC for Tsunagi, for servers and clients: no call is left without an answer"
+keywords = ["linux", "grpc", "http2", "networking"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiGrpc"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiGrpc"
+globs = ["TsunagiGrpc.*"]
+
+[[lean_lib]]
+name = "Plugin"
+roots = ["Plugin.Generate"]
+
+[[lean_exe]]
+name = "protoc-gen-tsunagi"
+root = "Plugin.Main"

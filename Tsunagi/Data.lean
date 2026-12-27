@@ -7,4 +7,5 @@ public import Tsunagi.Data.Date
 public import Tsunagi.Data.Json
 public import Tsunagi.Data.ReadJson
 public import Tsunagi.Data.Decimal
+public import Tsunagi.Data.Protobuf
 /-! What many programs need and what asks nobody for anything: values and calculations, in plain Lean. -/
