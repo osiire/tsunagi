@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         check("what is saved is there, once", len(set(kept)) == len(kept) and set(yes) <= set(kept)); check("what is not saved is not there", not set(no) & set(kept)); check("if it does not know, it gives the text back", all(f"\n{t}</textarea>" in said[t][1] for t in no + maybe))
         check("then all is well", add("after")[0] == 303 and texts(ask("GET", "/")[1])[0] == "after")
         # No memory is lost with the connections.
-        n = len(os.listdir(f"/proc/{servers[-1].pid}/fd")); check("nothing stays open", n <= 16, n)
+        n = len(os.listdir(f"/proc/{servers[-1].pid}/fd")); check("nothing stays open", n <= 21, n)  # five are for the other threads: an epoll for each, and the bell
         # The database stops, and comes back.
         docker("stop", "-t", "5", NAMES[1]); s, page = add("while it is away"); check("it is away: writing", s == 500 and "could not be saved" in page and "while it is away</textarea>" in page, (s, page[-600:]))
         s, page = ask("GET", "/"); check("it is away: reading", s == 503 and "does not answer" in page, (s, page[-600:])); check("the rest goes on", ask("GET", "/style.css")[0] == 200)

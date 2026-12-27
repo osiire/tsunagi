@@ -424,7 +424,13 @@ partial def Machine.drive (m : Machine P) : IO Unit := do
   | .over _ => return
   | .exit status => IO.Process.exit status
 
+unsafe def keepUnsafe {α : Type u} (a : α) : BaseIO Unit := discard (Runtime.markPersistent (unsafeCast a : NonScalar))
+/-- Nobody counts any more who uses `a`, and it stays until the program ends. No other thread may have it yet. -/
+@[implemented_by keepUnsafe] def keep {α : Type u} (_ : α) : BaseIO Unit := return
+
 def Prog.run (P : Prog T) (cells : Env T P.world.cells) : IO Unit := do
+  -- All threads look at the program at each step. If they counted that, they would wait for each other all the time.
+  keep P
   let duty (crew : Crew (Job P) (Report P)) : Duty := ⟨do
     match ← (P.other cells crew).run with
     | some m => discard m.drive.toBaseIO
