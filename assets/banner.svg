@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="670" viewBox="0 0 1280 670" role="img" aria-label="Tsunagi: strict types, from system calls to the application" font-family="Ubuntu, 'Noto Sans', sans-serif" font-weight="500">
+  <title>Tsunagi: strict types, from system calls to the application</title>
+  <rect width="1280" height="670" fill="#1C2738"/>
+  <g transform="translate(76 145) scale(1.03125)">
+  <g fill="none" stroke-width="17" stroke-linejoin="round">
+    <path stroke="#F3F0E9" d="M86 21H33a14 14 0 0 0-14 14v28a14 14 0 0 0 14 14h53"/>
+    <path stroke="#E2492F" d="M42 51h53a14 14 0 0 1 14 14v28a14 14 0 0 1-14 14H42"/>
+  </g>
+  <g fill="none" stroke="#F3F0E9" stroke-width="10" transform="translate(152 39)">
+    <path transform="translate(0)" d="M9-17V31a14 14 0 0 0 14 14h7M-3 5H29"/>
+    <path transform="translate(42)" d="M34 5H12a10 10 0 0 0 0 20H24a10 10 0 0 1 0 20H1"/>
+    <path transform="translate(92)" d="M0 0V31a14 14 0 0 0 14 14H34M34 0V50"/>
+    <path transform="translate(145)" d="M0 0V50M0 5H20a14 14 0 0 1 14 14V50"/>
+    <path transform="translate(198)" d="M34 0V50M34 5H14a14 14 0 0 0-14 14V31a14 14 0 0 0 14 14H34"/>
+    <path transform="translate(251)" d="M34 0V54a14 14 0 0 1-14 14H3M34 5H14a14 14 0 0 0-14 14V31a14 14 0 0 0 14 14H34"/>
+    <path transform="translate(304)" d="M0 0V50M0-19V-8"/>
+  </g>
+  </g>
+  <g fill="#FFFFFF" font-size="54">
+    <text x="84" y="378">Strict types,</text>
+    <text x="84" y="445">from system calls</text>
+    <text x="84" y="512">to the application</text>
+  </g>
+  <g font-size="36" stroke-width="3">
+    <rect x="697.5" y="96.5" width="497" height="105" rx="13" fill="#E2492F" stroke="#E2492F"/><text x="733" y="162" fill="#FFFFFF">Your application</text>
+    <rect x="697.5" y="220.5" width="497" height="105" rx="13" fill="#263449" stroke="#56657D"/><text x="733" y="286" fill="#F3F0E9">HTTP, gRPC, PostgreSQL</text>
+    <rect x="697.5" y="344.5" width="497" height="105" rx="13" fill="#263449" stroke="#56657D"/><text x="733" y="410" fill="#F3F0E9">TCP, DNS, TLS</text>
+    <rect x="697.5" y="468.5" width="497" height="105" rx="13" fill="#F3F0E9" stroke="#F3F0E9"/><text x="733" y="534" fill="#1C2738">Linux system calls</text>
+  </g>
+</svg>

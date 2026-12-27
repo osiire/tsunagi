@@ -1,6 +1,8 @@
-![Tsunagi](assets/logo.png)
+![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS and TLS, on these HTTP, gRPC and PostgreSQL, and on top your application.](assets/banner.png)
 
-Programs for Linux, in Lean 4, whose dealings with the kernel are checked before they run. What a program opens, it must close. Every answer that Linux can give has to be handled. If something is forgotten, Lean says so at that line, and there is no program.
+**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, a database. Tsunagi has these for Linux, with types that are strict from the system calls up.
+
+What a program does with the kernel is checked before it runs. What it opens, it must close. Every answer that Linux can give has to be handled. If something is forgotten, Lean says so at that line, and there is no program.
 
 ```lean
 /-- Sends all of `data`, however little Linux takes at a time. -/
@@ -28,7 +30,7 @@ What Linux answers decides what `conn` is, and so what one may do with it. These
 
 A whole program, a web server, is at the top of [`Tsunagi/README.md`](Tsunagi/README.md). All that is not about Linux is plain Lean, so one can prove things about it too.
 
-It is made with the thought that programs will be written by an AI and read by nobody: then the checks must find what a reader would have found.
+It began with a thought: if programs are written by an AI and read by nobody, their types can be as strict as one likes, and the checks must find what a reader would have found. First it was to show whether system calls can have such types, and whether that is of use. It is, so the aim is now a set of libraries for Lean that are ready for production. What is still missing is in [`LIMITS.md`](LIMITS.md).
 
 Tsunagi itself was made together with Claude, the AI of Anthropic.
 
