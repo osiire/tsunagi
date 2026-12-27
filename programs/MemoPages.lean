@@ -1,5 +1,6 @@
 module
 public import TsunagiHttp
+public import Std.Time.DateTime
 /-! The pages of the memo programs, what a browser may ask for, and the rules by which a memo changes. Nothing here says how memos are kept: that is in `MemoFile.lean` and `MemoPostgres.lean`. -/
 
 @[expose] public section
@@ -40,17 +41,10 @@ def urlOf (s : String) : String := String.ofList (s.toUTF8.toList.flatMap fun b 
   if b < 128 && c.isAlphanum then [c] else ['%', hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
 
 def two (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
-/-- A moment, for people. The days are counted from the first of March of the year 0. -/
+/-- A moment, for people. -/
 def dateOf (seconds : Nat) : String :=
-  let t := seconds + zone * 3600
-  let z := t / 86400 + 719468
-  let day := z % 146097
-  let year := (day - day / 1460 + day / 36524 - day / 146096) / 365
-  let d := day - (365 * year + year / 4 - year / 100)
-  let m := (5 * d + 2) / 153
-  let month := if m < 10 then m + 3 else m - 9
-  let y := year + z / 146097 * 400 + if month ≤ 2 then 1 else 0
-  s!"{y}-{two month}-{two (d - (153 * m + 2) / 5 + 1)} {two (t / 3600 % 24)}:{two (t / 60 % 60)}"
+  let t := (Std.Time.DateTime.ofTimestampWithZone (.ofSecondsSinceUnixEpoch (.ofNat (seconds + zone * 3600))) .UTC).toPlainDateTime
+  s!"{t.year}-{two t.month.val.toNat}-{two t.day.val.toNat} {two t.hour.val.toNat}:{two t.minute.val.toNat}"
 
 /-- The address at the begin of `cs`. A stop after an address belongs to the sentence. -/
 def urlAt (cs : List Char) : List Char :=
