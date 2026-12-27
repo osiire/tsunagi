@@ -1,5 +1,5 @@
-"""Tests `gzip`: what it packs, all at once and piece by piece, the zlib of Python must unpack to the same."""
-import build, glob, gzip, os, random, subprocess, sys, tempfile, zlib
+"""Tests `gzip`: what it packs, all at once and piece by piece, the zlib of Python must unpack to the same. And what it unpacks, broken files too, must be what zlib says."""
+import build, glob, gzip, os, random, struct, subprocess, sys, tempfile, time, zlib
 PROGRAM = '''tsu cell at_ : nat := 0
 tsu function next (arguments : texts) -> all (from_ : text, to : text) | pieces (from_ : text, to : text) | done writes at_ :=
   match arguments with
@@ -48,6 +48,63 @@ tsu main (outside : outside)
         saveFile data=whole
           | err => exit status=6
 '''
+UNPACK = '''tsu cell at_ : nat := 0
+tsu function next (arguments : texts) -> one (from_ : text, to : text) | done writes at_ :=
+  match arguments with
+  | [d, n] => if at_ ≥ n.toNat?.getD 0 then done at_ else one s!"{d}/{at_}" s!"{d}/{at_}.un" (at_ + 1)
+  | _ => done at_
+tsu function good (data : bytes) -> ok (data : bytes) := ok ("ok".toUTF8 ++ data)
+tsu function word (text : text) -> ok (data : bytes) := ok text.toUTF8
+
+tsu main (outside : outside)
+  arguments
+    | err => exit status=9
+  repeat
+    next
+      | done => exit status=0
+    placeOf text=from_
+      | bad => exit status=8
+    loadFile
+      | missing | err => exit status=7
+    gzip.unpack most=3000000
+      | bad => word text="bad"
+      | tooLong => word text="tooLong"
+      | ok => good
+    placeOf text=to
+      | bad => exit status=8
+    saveFile
+      | err => exit status=6
+'''
+def judge(b):
+    """What zlib says. Python itself lets zeros stand behind the last file."""
+    out = b""
+    if not b: return b"bad"
+    try:
+        while b:
+            o = zlib.decompressobj(31); out += o.decompress(b, 3000001 - len(out))
+            if len(out) > 3000000: return b"tooLong"
+            if not o.eof: return b"bad"
+            b = o.unused_data
+    except zlib.error: return b"bad"
+    return b"ok" + out
+def zipped(b, level=6, how=0, w=31): o = zlib.compressobj(level, 8, w, 8, how); return o.compress(b) + o.flush()
+def strange():
+    """Codes of all kinds, with nothing in the block but its end. The lengths: of 18 (many zeros) and 1, then of the symbols 255 and 256 and of a distance."""
+    f = lambda x, k: "".join(str(x >> i & 1) for i in range(k)); out = []
+    for L, many, one, zero in [({18: 1, 1: 1}, "1", "0", None), ({18: 2, 1: 1}, "10", "0", None), ({18: 2, 1: 1, 0: 2}, "11", "0", "10")]:
+        for kinds in ((1, 1, 1), (0, 1, 1), (1, 1, 0), (0, 1, 0), (1, 0, 1)):
+            if zero is None and 0 in kinds: continue
+            for end in "01":
+                b = "1" + f(2, 2) + f(0, 10) + f(14, 4) + "".join(f(L.get(x, 0), 3) for x in (16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1)) + many + f(127, 7) + many + f(106, 7) + "".join(one if k else zero for k in kinds) + end
+                b += "0" * (-len(b) % 8); out.append(zipped(b"")[:10] + int(b[::-1], 2).to_bytes(len(b) // 8, "little") + bytes(8))
+    return out
+def dear():
+    """A megabyte of blocks as short as can be, each with codes of its own, and nothing in them."""
+    f = lambda x, k: "".join(str(x >> i & 1) for i in range(k)); L = {18: 1, 1: 1}
+    b = "0" + f(2, 2) + f(0, 10) + f(14, 4) + "".join(f(L.get(x, 0), 3) for x in (16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1)) + "1" + f(127, 7) + "1" + f(106, 7) + "0001"
+    b = b * (8000000 // len(b)) + "1" + f(1, 2) + "0000000"; b += "0" * (-len(b) % 8)
+    return zipped(b"")[:10] + int(b[::-1], 2).to_bytes(len(b) // 8, "little") + bytes(8)
+
 failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:900], flush=True)
@@ -85,4 +142,26 @@ with tempfile.TemporaryDirectory() as d:
                 if same is not True: bad.append((n, k, same))
             if n == "text": check("text gets as small as with zlib at its fastest", len(open(f"{d}/f/{i}.0", "rb").read()) < len(zlib.compress(b, 1)))
         check(f"{len(files)} files, packed in both ways, are the same again", not bad, bad[:5]); check("and never much larger", not larger, larger[:5])
+    ok, out = build.build(d, "u.bin", UNPACK, build.HEAD.replace("public import TsunagiHttp", "public import Tsunagi.Gzip")); check("builds", ok, out)
+    if ok:
+        os.mkdir(d + "/u"); head = b"\x1f\x8b\x08\x1f" + bytes(6) + b"\3\0abc" + b"name\0" + b"what it is\0"; head += struct.pack("<H", zlib.crc32(head) & 65535)
+        l = [zipped(b, k, h) for b in (b"", b"a", lean, bytes(2000000), r.randbytes(300000)) for k in (0, 1, 6, 9) for h in range(5)]
+        l += [b"", zipped(lean[:9]) + zipped(b"") + zipped(lean[:99]), head + zipped(lean, w=-15) + struct.pack("<II", zlib.crc32(lean), len(lean)), zipped(bytes(3000000)), zipped(bytes(3000001)), zipped(bytes(100000000), 9)]
+        o = zlib.compressobj(9, 8, -15, 8, 0, lean[:3000]); x = o.compress(lean[:3000]) + o.flush(); l.append(zipped(lean[:3000]) + zipped(b"")[:10] + x + struct.pack("<II", zlib.crc32(lean[:3000]), 3000))  # copies from the file before it
+        l += strange(); small = [zipped(lean[:n], k, h) for n in (5, 60, 900, 6000) for k in (1, 9) for h in (0, 2, 4)]
+        for i in range(3000):
+            b = bytearray(r.choice(small)); k = r.random()
+            if k < .2: b = b[:r.randrange(len(b))]
+            elif k < .3: b += r.randbytes(r.choice([1, 9, 30]))
+            elif k < .4: b = b[:10] + r.randbytes(r.randrange(200))
+            else:
+                for _ in range(r.choice([1, 1, 3])): b[r.randrange(len(b))] ^= 1 << r.randrange(8)
+            l.append(bytes(b))
+        def unpack(l):
+            for i, b in enumerate(l): open(f"{d}/u/{i}", "wb").write(b)
+            t = time.time(); p = subprocess.run([d + "/u.exe", d + "/u", str(len(l))], capture_output=True, timeout=60); return p, time.time() - t, [open(f"{d}/u/{i}.un", "rb").read() for i in range(len(l))] if p.returncode == 0 else []
+        os.rename(d + "/u.bin", d + "/u.exe"); p, _, got = unpack(l); check("runs, and says nothing", p.returncode == 0 and not p.stderr, p)
+        want = [judge(b) for b in l]; bad = [(i, g[:20], w[:20]) for i, (g, w) in enumerate(zip(got, want)) if g != w]; check(f"{len(l)} files, many of them broken: the same as zlib says", got and not bad, bad[:5])
+        check("of all kinds", want.count(b"bad") > 1000 and want.count(b"tooLong") == 2, (want.count(b"bad"), want.count(b"tooLong")))
+        p, t, got = unpack([dear()]); check("what is dear to read has an end", got == [b"ok"] and t < 5, (t, p))
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

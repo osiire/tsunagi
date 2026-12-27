@@ -1,6 +1,6 @@
 module
 public import TsunagiHttp
-/-! What `http` can do for clients that stay: serves the files below the directory where it runs, takes uploads of any size, and sends an answer whose length it does not know at the begin. `web`, then open http://127.0.0.1:18084/ -/
+/-! What `http` can do for clients that stay: serves the files below the directory where it runs, takes uploads of any size, tells browsers what is new while they wait (`EventSource`), and sends an answer whose length it does not know at the begin. `web`, then open http://127.0.0.1:18084/ -/
 
 public section
 open Tsunagi
@@ -8,10 +8,12 @@ open Tsunagi
 /-- The sum of all bytes, so that whoever sent them can compare. -/
 def add (sum : Nat) (data : ByteArray) : Nat := data.foldl (fun a b => (a * 31 + b.toNat) % 1000003) sum
 
-tsu function route (request : http.Request) -> file (path : path) | upload | numbers (most : nat) | echo | large | small | missing (answer : http.Answer) :=
+tsu function route (request : http.Request) -> file (path : path) | upload | numbers (most : nat) | echo | events | say | large | small | missing (answer : http.Answer) :=
   if request.path == "/upload" && request.method == "POST" then upload
   else if request.path == "/echo" && request.method == "POST" then echo
   else if request.path.startsWith "/numbers/" && request.reads then numbers (min 1000000 (((request.path.drop 9).toString.toNat?).getD 0))
+  else if request.path == "/events" && request.reads then events
+  else if request.path == "/say" && request.method == "POST" then say
   else if request.path == "/large" then large
   else if request.path == "/small" then small
   else match (http.fileOf.run request "/").1 with
@@ -61,6 +63,42 @@ tsu part numbers (conn : http.owing, most : nat) -> next (conn : http.client) | 
     | over => return over
   return next
 
+/-- What was said, and how much that was in all. Only the last hundred are kept. -/
+structure Said where
+  count : Nat := 0
+  last : Array String := #[]
+tsu cell said : Said := {}
+tsu function keep (body : bytes) -> ok (answer : http.Answer) | noText writes said :=
+  match String.fromUTF8? body with
+  | none => noText said
+  | some s => ok (.text "said\n") ⟨said.count + 1, (said.last.push s).extract (said.last.size - 99) (said.last.size + 1)⟩
+tsu function noText -> ok (answer : http.Answer) := ok (.text "This is no text.\n" 400)
+/-- Who comes again says what it has seen. Others hear only what is new. -/
+tsu function listening (request : http.Request) -> ok (answer : http.Answer, seen : nat) reads said :=
+  let seen := ((request.header "last-event-id").bind (·.toNat?)).getD said.count
+  ok { type := "text/event-stream", headers := [("Cache-Control", "no-cache")], body := http.quietEvent } (min seen said.count)
+tsu function news (seen : nat) -> some (data : bytes, seen : nat) | none reads said :=
+  if seen ≥ said.count then none else
+  let first := max seen (said.count - said.last.size)
+  some (http.event (said.last[first - (said.count - said.last.size)]!) (id := toString (first + 1))) (first + 1)
+tsu function quiet -> ok (data : bytes) := ok http.quietEvent
+
+/-- tells one browser all that is said, until it goes -/
+tsu part events (conn : http.owing, request : http.Request) -> over
+  listening
+  http.replyStream seconds=5
+    | over => return over
+  repeat
+    news
+      | none =>
+        after seconds=2
+        waitTold key=1
+          | told => continue
+          | timeout => quiet
+    http.more seconds=5
+      | tooMuch => http.breakOff; return over
+      | failed => return over
+
 tsu main
   net.listenOn port=18084
     | failed => print text="the port is in use\n"; exit status=1
@@ -80,6 +118,15 @@ tsu main
       | upload =>
         upload
           | gone => finish
+      | events =>
+        events
+        finish
+      | say =>
+        http.takeBody most=10000 seconds=2
+          | over => finish
+        keep
+          | noText => noText
+          | ok => tell key=1
       | large => large
       | small => small
       | echo =>

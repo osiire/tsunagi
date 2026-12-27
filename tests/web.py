@@ -163,6 +163,24 @@ try:
     check("the tag of an answer too", (get(b"/small", Z)[1]["etag"], get(b"/small")[1]["etag"]) == ('W/"1"', '"1"'))
     a = get(b"/small", Z, b'If-None-Match: W/"1"'); check("304 for an answer of the program", a[0] == 304 and "content-encoding" not in a[1], a)
     a = get(b"/long.txt", Z, b"Range: bytes=5-9"); check("a range is not packed", a[0] == 206 and a[2] == text[5:10] and "content-encoding" not in a[1], a)
+    # Events
+    class Listener:
+        def __init__(self, *headers):
+            self.s = connect(5); self.s.sendall(b"GET /events HTTP/1.1\r\n" + b"".join(h + b"\r\n" for h in headers) + H + b"\r\n"); self.r = Reader(self.s); self.status = self.r.line(); self.h = {}
+            while l := self.r.line(): k, v = l.split(b": ", 1); self.h[k.lower()] = v
+        def next(self):
+            while True:
+                d = self.r.take(int(self.r.line(), 16)); assert self.r.take(2) == b"\r\n"
+                if d != b":\n\n": return d
+    def say(text): return Reader(s_).answer() if (s_ := connect()).sendall(b"POST /say HTTP/1.1\r\n" + H + b"Content-Length: %d\r\n\r\n" % len(text) + text) is None else None
+    l = [Listener() for _ in range(5)]; check("a browser listens", all(x.status.startswith(b"HTTP/1.1 200") and x.h[b"content-type"] == b"text/event-stream" for x in l), l[0].h)
+    time.sleep(.1); t = time.time(); say("一つ".encode()); got = [x.next() for x in l]; t = time.time() - t; check("all hear it at once", got == ["id: 1\ndata: 一つ\n\n".encode()] * 5 and t < .3, (got, t))
+    say(b"a\nid: 9\r\nb\rc"); a = l[0].next(); check("a line is no field", a == b"id: 2\ndata: a\ndata: id: 9\ndata: b\ndata: c\n\n", a); l[1].next()
+    for i in range(20): say(b"%d" % i)
+    a = [l[0].next() for _ in range(20)]; check("in their order", a == [b"id: %d\ndata: %d\n\n" % (i + 3, i) for i in range(20)], a)
+    x = Listener(b"Last-Event-ID: 20"); a = [x.next(), x.next()]; check("who comes again hears what it has missed", a == [b"id: 21\ndata: 18\n\n", b"id: 22\ndata: 19\n\n"], a); x.s.close()
+    time.sleep(3); say(b"late"); a = l[0].next(); check("after a pause", a == b"id: 23\ndata: late\n\n", a)
+    n = fds(p); [x.s.close() for x in l]; time.sleep(6); check("those who have gone are noticed", fds(p) <= n - 5, (n, fds(p)))
     # Time
     def silent(data, low, high, want):
         with connect() as s: s.sendall(data); t = time.time(); a = rest(s); t = time.time() - t; return low < t < high and a.count(b"HTTP/1.1 ") == want.count(b"HTTP/1.1 ") and a.startswith(want[:12]), (t, a)

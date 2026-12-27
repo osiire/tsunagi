@@ -1,6 +1,6 @@
 module
 public import Tsunagi.Syntax
-/-! gzip (RFC 1951 and 1952), in plain Lean, so no other library is needed and nothing open is touched. Only the way in: nothing is unpacked here. `import Tsunagi` does not bring this.
+/-! gzip (RFC 1951 and 1952), in plain Lean, so no other library is needed and nothing open is touched. `import Tsunagi` does not bring this.
 
 A body is packed piece by piece. Each piece is there as a whole for the other side as soon as it is sent, and does not look back into the one before. That what comes out can be unpacked again is not proved but tested, with the zlib of Python. -/
 
@@ -105,9 +105,9 @@ def lengths (most : Nat) : (fuel : Nat) → (counts : Array Nat) → Array Nat
     let l := huffman counts
     if l.all (· ≤ most) then l else lengths most fuel (counts.map fun c => if c == 0 then 0 else c / 2 + 1)
 
-def reversed (x : Nat) : (bits : Nat) → Nat
-  | 0 => 0
-  | n + 1 => (x % 2) * 2 ^ n + reversed (x / 2) n
+def reversed (x : Nat) (bits : Nat) (out : Nat := 0) : Nat := match bits with
+  | 0 => out
+  | n + 1 => reversed (x / 2) n (2 * out + x % 2)
 /-- The code of each symbol, its first bit lowest. -/
 def codes (l : Array Nat) : Array Nat := Id.run do
   let mut next := Array.replicate 17 0
@@ -211,6 +211,8 @@ def blocks (b : ByteArray) : (fuel : Nat) → (i : Nat) → (out : ByteArray) �
 def crcTable : Array UInt32 := (Array.range 256).map fun (n : Nat) =>
   Nat.fold 8 (fun _ _ (c : UInt32) => if c &&& 1 == 1 then (0xEDB88320 : UInt32) ^^^ (c >>> 1) else c >>> 1) n.toUInt32
 
+def crc (data : ByteArray) (sum : UInt32) : UInt32 := data.foldl (fun c x => crcTable[((c ^^^ x.toUInt32) &&& 255).toNat]! ^^^ (c >>> 8)) sum
+
 /-- What the end has to say about all that was packed. -/
 structure Packing where
   sum : UInt32 := 0xFFFFFFFF
@@ -220,8 +222,7 @@ structure Packing where
 def start : ByteArray := ⟨#[31, 139, 8, 0, 0, 0, 0, 0, 0, 3]⟩
 /-- A piece, packed. -/
 def Packing.add (p : Packing) (data : ByteArray) : Packing × ByteArray :=
-  let sum := data.foldl (fun c x => crcTable[((c ^^^ x.toUInt32) &&& 255).toNat]! ^^^ (c >>> 8)) p.sum
-  (⟨sum, p.size + data.size.toUInt32⟩, blocks data (data.size + 1) 0 .empty)
+  (⟨crc data p.sum, p.size + data.size.toUInt32⟩, blocks data (data.size + 1) 0 .empty)
 /-- What comes last. -/
 def Packing.stop (p : Packing) : ByteArray :=
   let four (x : UInt32) : List UInt8 := [x.toUInt8, (x >>> 8).toUInt8, (x >>> 16).toUInt8, (x >>> 24).toUInt8]
@@ -231,9 +232,200 @@ def pack (data : ByteArray) : ByteArray :=
   let (p, out) := ({} : Packing).add data
   start ++ out ++ p.stop
 
+/-! ## Unpacking
+
+What comes in here may be written by anybody. So it says no to all that is not right, and it never makes more than it was told to: a few bytes can stand for a thousand times as many. A place is counted in bits from the begin. -/
+
+def byteAt (b : ByteArray) (i : Nat) : UInt32 := if h : i < b.size then b[i].toUInt32 else 0
+/-- The next 16 bits, the first one lowest. Behind the end there are zeros, so whoever goes on has to look where the end is. -/
+def peek (b : ByteArray) (p : Nat) : UInt32 :=
+  let i := p / 8
+  (byteAt b i ||| (byteAt b (i + 1) <<< 8) ||| (byteAt b (i + 2) <<< 16)) >>> (p % 8).toUInt32 &&& 0xFFFF
+def bitsAt (b : ByteArray) (p n : Nat) : Nat := (peek b p &&& ((1 <<< n.toUInt32) - 1)).toNat
+
+structure Decoder where
+  /-- For the next 8 bits, `symbol * 16 + length`, or 0 if the code is longer. -/
+  short : Array Nat
+  /-- How many codes there are of each length. -/
+  counts : Array Nat
+  /-- The symbols in the order of their codes. -/
+  symbols : Array Nat
+
+/-- For each length its first code, and where its symbols begin. `none`: more codes than there can be. -/
+def firstCodes (counts : Array Nat) : (fuel : Nat) → (n left code used : Nat) → (next at_ : Array Nat) → Option (Nat × Nat × Array Nat × Array Nat)
+  | 0, _, left, _, used, next, at_ => some (left, used, next, at_)
+  | fuel + 1, n, left, code, used, next, at_ =>
+    let c := counts[n]!
+    if left * 2 < c then none else firstCodes counts fuel (n + 1) (left * 2 - c) ((code + c) * 2) (used + c) (next.push code) (at_.push used)
+def fill (x step : Nat) : (fuel : Nat) → (i : Nat) → Array Nat → Array Nat
+  | 0, _, a => a
+  | fuel + 1, i, a => if i < 256 then fill x step fuel (i + step) (a.set! i x) else a
+def place (l : Array Nat) : (fuel : Nat) → (s : Nat) → (next at_ short symbols : Array Nat) → Array Nat × Array Nat
+  | 0, _, _, _, short, symbols => (short, symbols)
+  | fuel + 1, s, next, at_, short, symbols =>
+    let n := l[s]!
+    if n == 0 then place l fuel (s + 1) next at_ short symbols else
+    let c := next[n]!; let i := at_[n]!
+    let short := if n ≤ 8 then fill (s * 16 + n) (reversed 1 (n + 1)) 256 (reversed c n) short else short
+    place l fuel (s + 1) (next.set! n (c + 1)) (at_.set! n (i + 1)) short (symbols.set! i s)
+def countLengths (l : Array Nat) : (fuel : Nat) → (s : Nat) → Array Nat → Array Nat
+  | 0, _, c => c
+  | fuel + 1, s, c => let n := l[s]!; countLengths l fuel (s + 1) (if n == 0 then c else c.set! n (c[n]! + 1))
+
+/-- `none`: no such code can be. Only if `one`, a single symbol with one bit is fine, though the other bit means nothing then, and so is no symbol at all. All this is done anew for each block, and a block can be as short as twelve bytes: so it has to be quick. -/
+def decoder (l : Array Nat) (one : Bool) : Option Decoder :=
+  let counts := countLengths l l.size 0 (Array.replicate 16 0)
+  match firstCodes counts 15 1 1 0 0 #[0] #[0] with
+  | none => none
+  | some (left, used, next, at_) =>
+    if left > 0 && !(one && (used == 0 || (used == 1 && counts[1]! == 1))) then none else
+    let (short, symbols) := place l l.size 0 next at_ (Array.replicate 256 0) (Array.replicate used 0)
+    some ⟨short, counts, symbols⟩
+
+/-- Bit by bit, for the long ones. `first`: the first code of this length, `index`: where its symbol is. -/
+def Decoder.slow (d : Decoder) (x : UInt32) : (fuel : Nat) → (n code first index : Nat) → Nat
+  | 0, _, _, _, _ => 0
+  | fuel + 1, n, code, first, index =>
+    let code := code * 2 + (x >>> n.toUInt32 &&& 1).toNat; let n := n + 1; let first := first * 2
+    let count := d.counts[n]!
+    if code < first + count then d.symbols[index + (code - first)]! * 16 + n
+    else d.slow x fuel n code (first + count) (index + count)
+/-- `symbol * 16 + length`, or 0 if this is no code. -/
+def Decoder.next (d : Decoder) (x : UInt32) : Nat :=
+  let s := d.short[(x &&& 255).toNat]!
+  if s != 0 then s else d.slow x 15 0 0 0 0
+
+inductive Trouble | bad | tooLong
+
+def lengthBase : Array (Nat × Nat) := (Array.range 29).map fun s => if s == 28 then (258, 0) else if s < 8 then (s + 3, 0) else ((4 + s % 4) * 2 ^ (s / 4 - 1) + 3, s / 4 - 1)
+def distanceBase : Array (Nat × Nat) := (Array.range 30).map fun s => if s < 4 then (s + 1, 0) else ((2 + s % 2) * 2 ^ (s / 2 - 1) + 1, s / 2 - 1)
+
+def copy (d : Nat) : (fuel : Nat) → ByteArray → ByteArray
+  | 0, out => out
+  | fuel + 1, out => copy d fuel (out.push out[out.size - d]!)
+
+/-- What is in a block. `start`: where this gzip file began in `out`, since a copy cannot come from before it. Each turn takes a bit or more. -/
+def inside (b : ByteArray) (lit dist : Decoder) (start most : Nat) : (fuel : Nat) → (p : Nat) → (out : ByteArray) → Except Trouble (Nat × ByteArray)
+  | 0, _, _ => .error .bad
+  | fuel + 1, p, out =>
+    if p ≥ 8 * b.size then .error .bad else
+    let s := lit.next (peek b p)
+    let p := p + s % 16; let s' := s / 16
+    if s == 0 then .error .bad
+    else if s' < 256 then
+      if out.size ≥ most then .error .tooLong else inside b lit dist start most fuel p (out.push s'.toUInt8)
+    else if s' == 256 then .ok (p, out)
+    else if s' > 285 then .error .bad
+    else
+      let (n, more) := lengthBase[s' - 257]!
+      let n := n + bitsAt b p more; let p := p + more
+      let d := dist.next (peek b p)
+      let p := p + d % 16
+      if d == 0 || d / 16 > 29 then .error .bad else
+      let (d, more) := distanceBase[d / 16]!
+      let d := d + bitsAt b p more
+      if d > out.size - start then .error .bad
+      else if out.size + n > most then .error .tooLong
+      else inside b lit dist start most fuel (p + more) (copy d n out)
+
+/-- The lengths of the codes for `n` symbols, which are packed as well. -/
+def readLengths (b : ByteArray) (d : Decoder) (n : Nat) : (fuel : Nat) → (p : Nat) → Array Nat → Option (Nat × Array Nat)
+  | 0, _, _ => none
+  | fuel + 1, p, out =>
+    if out.size == n then some (p, out) else if out.size > n then none else
+    let s := d.next (peek b p)
+    let p := p + s % 16
+    let more (x least bits : Nat) := (p + bits, out ++ Array.replicate (least + bitsAt b p bits) x)
+    let on (r : Nat × Array Nat) := readLengths b d n fuel r.1 r.2
+    if s == 0 then none else match s / 16 with
+    | 16 => if out.isEmpty then none else on (more out.back! 3 2)
+    | 17 => on (more 0 3 3)
+    | 18 => on (more 0 11 7)
+    | x => readLengths b d n fuel p (out.push x)
+
+def fixedLit : Option Decoder := decoder ((Array.range 288).map fun s => if s < 144 then 8 else if s < 256 then 9 else if s < 280 then 7 else 8) false
+def fixedDist : Option Decoder := decoder (Array.replicate 32 5) false
+
+/-- The codes that stand before a block. -/
+def readCodes (b : ByteArray) (p : Nat) : Option (Nat × Decoder × Decoder) := do
+  let ln := bitsAt b p 5 + 257; let dn := bitsAt b (p + 5) 5 + 1; let cn := bitsAt b (p + 10) 4 + 4
+  if ln > 286 || dn > 30 then none
+  let c := ((order.take cn).zipIdx).foldl (fun a (s, i) => a.set! s (bitsAt b (p + 14 + 3 * i) 3)) (Array.replicate 19 0)
+  let (p, l) ← readLengths b (← decoder c false) (ln + dn) (ln + dn + 1) (p + 14 + 3 * cn) (.emptyWithCapacity 330)
+  if l[256]! == 0 then none
+  return (p, ← decoder (l.extract 0 ln) true, ← decoder (l.extract ln (ln + dn)) true)
+
+def readBlocks (b : ByteArray) (start most : Nat) : (fuel : Nat) → (p : Nat) → (out : ByteArray) → Except Trouble (Nat × ByteArray)
+  | 0, _, _ => .error .bad
+  | fuel + 1, p, out => do
+    if p + 3 > 8 * b.size then throw .bad
+    let (q, out) ← match bitsAt b (p + 1) 2 with
+      | 0 =>
+        let i := (p + 3 + 7) / 8
+        let n := (byteAt b i ||| (byteAt b (i + 1) <<< 8)).toNat; let m := (byteAt b (i + 2) ||| (byteAt b (i + 3) <<< 8)).toNat
+        if n + m != 65535 || i + 4 + n > b.size then throw .bad
+        else if out.size + n > most then throw .tooLong
+        else pure (8 * (i + 4 + n), b.copySlice (i + 4) out out.size n false)
+      | 1 => match fixedLit, fixedDist with
+        | some lit, some dist => inside b lit dist start most (8 * b.size) (p + 3) out
+        | _, _ => throw .bad
+      | 2 => match readCodes b (p + 3) with
+        | some (p, lit, dist) => inside b lit dist start most (8 * b.size) p out
+        | none => throw .bad
+      | _ => throw .bad
+    if q > 8 * b.size then throw .bad
+    if bitsAt b p 1 == 1 then return (q, out) else readBlocks b start most fuel q out
+
+/-- Behind the next zero byte. -/
+def behindZero (b : ByteArray) : (fuel : Nat) → (i : Nat) → Option Nat
+  | 0, _ => none
+  | fuel + 1, i => if h : i < b.size then (if b[i] == 0 then some (i + 1) else behindZero b fuel (i + 1)) else none
+/-- Behind the head of a gzip file at `i`. A name and the like are passed over. -/
+def behindHead (b : ByteArray) (i : Nat) : Option Nat := do
+  if i + 10 > b.size || b[i]! != 31 || b[i + 1]! != 139 || b[i + 2]! != 8 then none
+  let flags := b[i + 3]!
+  if flags &&& 0xE0 != 0 then none
+  let mut j := i + 10
+  if flags &&& 4 != 0 then j := j + 2 + (byteAt b j ||| (byteAt b (j + 1) <<< 8)).toNat
+  if flags &&& 8 != 0 then j ← behindZero b b.size j
+  if flags &&& 16 != 0 then j ← behindZero b b.size j
+  if flags &&& 2 != 0 then
+    let has := (byteAt b j ||| (byteAt b (j + 1) <<< 8))
+    if (crc (b.extract i j) 0xFFFFFFFF ^^^ 0xFFFFFFFF) &&& 0xFFFF != has then none
+    j := j + 2
+  return j
+
+/-- One gzip file after the other, as they may stand. -/
+def files (b : ByteArray) (most : Nat) : (fuel : Nat) → (i : Nat) → (out : ByteArray) → Except Trouble ByteArray
+  | 0, _, _ => .error .bad
+  | fuel + 1, i, out => do
+    let some j := behindHead b i | throw .bad
+    let start := out.size
+    let (p, out) ← readBlocks b start most (8 * b.size) (8 * j) out
+    let i := (p + 7) / 8
+    if i + 8 > b.size then throw .bad
+    let four (i : Nat) := byteAt b i ||| (byteAt b (i + 1) <<< 8) ||| (byteAt b (i + 2) <<< 16) ||| (byteAt b (i + 3) <<< 24)
+    if four i != crc (if start == 0 then out else out.extract start out.size) 0xFFFFFFFF ^^^ 0xFFFFFFFF || four (i + 4) != (out.size - start).toUInt32 then throw .bad
+    if i + 8 == b.size then return out else files b most fuel (i + 8) out
+
+/-- All of it, or why not. -/
+def unpacked (data : ByteArray) (most : Nat) : Except Trouble ByteArray :=
+  match files data most (data.size + 1) 0 .empty with
+  | .ok out => if out.size ≤ most then .ok out else .error .tooLong
+  | .error e => .error e
+
+/-- **It never gives more than it was told to.** -/
+theorem unpacked_most {data : ByteArray} {most : Nat} {out : ByteArray} (h : unpacked data most = .ok out) : out.size ≤ most := by
+  unfold unpacked at h
+  split at h
+  · split at h
+    · next ok => cases h; exact ok
+    · cases h
+  · cases h
+
 /-! ## For parts
 
-All of it takes time, about 4 ms for 64 KB, and the other tasks wait meanwhile. So for more than that take `begin`, `piece` for each 64 KB or so, and `finish`, and let the others go on between them. -/
+To pack takes time, about 4 ms for 64 KB, and the other tasks wait meanwhile. So for more than that take `begin`, `piece` for each 64 KB or so, and `finish`, and let the others go on between them. -/
 
 /-- all of `data`, as a gzip file -/
 tsu function pack (data : bytes) -> ok (data : bytes) := ok (pack data)
@@ -241,6 +433,9 @@ tsu function pack (data : bytes) -> ok (data : bytes) := ok (pack data)
 tsu function begin -> ok (packing : Packing, data : bytes) := ok {} start
 /-- the next piece, packed. Whoever has it can already unpack all up to here -/
 tsu function piece (packing : Packing, data : bytes) -> ok (packing : Packing, data : bytes) := let (p, out) := packing.add data; ok p out
+/-- what is in a gzip file, or in some that stand one behind the other. `tooLong`: it would be more than `most` bytes, and it stops there. `bad`: it is broken, not whole, or something else -/
+tsu function unpack (data : bytes, most : nat) -> ok (data : bytes) | tooLong | bad :=
+  match unpacked data most with | .ok out => ok out | .error .tooLong => tooLong | .error .bad => bad
 /-- what belongs behind the last piece -/
 tsu function finish (packing : Packing) -> ok (data : bytes) := ok packing.stop
 

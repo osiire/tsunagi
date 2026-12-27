@@ -295,6 +295,14 @@ tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn 
     | over => return over
   return ok
 
+/-- One event for `EventSource` in a browser, for `more`. The answer has the type `text/event-stream`. `id`: what the browser says as `Last-Event-ID` when it comes again. A line that ends in `data` begins no field of its own. -/
+def event (data : String) (name id : String := "") : ByteArray :=
+  let field (n v : String) := if v.isEmpty then "" else s!"{n}: {plainHeader v}\n"
+  let lines := ((data.replace "\r\n" "\n").replace "\r" "\n").splitOn "\n"
+  (field "event" name ++ field "id" id ++ String.join (lines.map fun l => s!"data: {l}\n") ++ "\n").toUTF8
+/-- Says nothing. Now and then something has to be sent, or nobody sees that a browser has gone. -/
+def quietEvent : ByteArray := ":\n\n".toUTF8
+
 /-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
 tsu part breakOff (conn : sending) -> done
   sending.open it=conn

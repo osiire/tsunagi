@@ -81,6 +81,25 @@ What it does without being asked:
 
 `../programs/Web.lean` shows all of it, and `../programs/MemoApp.lean` is a larger one, also over TLS.
 
+## Browsers that listen
+
+`EventSource` in a browser asks once, and then hears whatever is new (server-sent events). That is an answer in pieces with the type `text/event-stream`, and `http.event text` in Lean makes one event of a text:
+
+    http.replyStream seconds=5
+      | over => return over
+    repeat
+      news
+        | none =>
+          after seconds=15
+          waitTold key=1
+            | told => continue
+            | timeout => quiet
+      http.more seconds=5
+        | tooMuch => http.breakOff; return over
+        | failed => return over
+
+`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `quiet` gives `http.quietEvent`: it means nothing, but without it nobody would see that a browser has gone. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
+
 ## One request for each connection
 
 This is less to write. The connection is closed after the answer, and the request comes as `bytes`. Little is checked, so take the other one for all that is not small.
