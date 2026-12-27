@@ -3,6 +3,17 @@ public import Tsunagi.Tls
 /-! The certificate of a server, from the files `.certificate.pem` and `.key.pem` in the directory where it runs, also when they change. `load` once at the beginning, and `renew` in a task of its own. -/
 
 @[expose] public section
+
+/-! Where `renew` says what has become of a new certificate. For another place, such as a log, take `tsu use tlsFiles as NAME with tlsNews as YOURS`: see `programs/Calendar/Log.lean`. -/
+namespace Tsunagi.tlsNews
+tsu part good (text : text) -> ok
+  print
+  return ok
+tsu part bad (text : text) -> ok
+  print
+  return ok
+end Tsunagi.tlsNews
+
 namespace Tsunagi.tlsFiles
 
 tsu function wrongPair -> ok (text : text) := ok "cannot start: .certificate.pem and .key.pem do not belong together.\n"
@@ -32,10 +43,10 @@ tsu part renew -> never
     another
       | no => continue
     identityIn
-      | bad => notRenewed; print; continue
+      | bad => notRenewed; tlsNews.bad; continue
     tlsServer.setIdentity
     renewed
-    print
+    tlsNews.good
 
 /-- takes the files for `tlsServer`, if there are any. `none`: there is no certificate, so it is for the program to go on without TLS or not. `bad`: they are there, but cannot be used, and `text` is a line that says why -/
 tsu part load -> tls (version : text) | none | bad (text : text)

@@ -1,7 +1,6 @@
 module
 public import Calendar.Desk
 public import Calendar.Page
-public import Tsunagi.TlsFiles
 public import TsunagiHttp.Https
 /-! What the calendar programs have in common: the clients, and how it begins. Calendars are kept by `desk`, if nothing else is said. -/
 
@@ -86,16 +85,22 @@ tsu part listen (conn : http.owing, key : text, seen : nat) -> over
       | failed => return over
 
 /-- the same, and the others see that somebody is here -/
-tsu part events (conn : http.owing, key : text, name : text, seen : nat) -> over
+tsu part events (conn : http.owing, key : text, name : text, seen : nat, client : address, calendar : Secret) -> over
+  afterMilliseconds milliseconds=0 deadline=began
+  access.listens
   room.enter
   tell key=3
   listen
   room.leave
   tell key=3
+  afterMilliseconds milliseconds=0 deadline=ended
+  access.between
+  access.left
   return over
 
-/-- the answer to a request -/
-tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http.owing, answer : http.Answer) | over
+/-- the answer to a request. `over` is in the log already -/
+tsu part answer (conn : http.owing, request : http.Request, client : address) -> done (conn : http.owing, answer : http.Answer) | over
+  access.asked
   route
     | page => page; return done
     | script => script; return done
@@ -105,9 +110,9 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
     | bad => noSense; return done
     | make =>
       http.takeBody most=2000 seconds=10
-        | over => return over
+        | over => access.unread; return over
       random size=16
-        | err => noKey; return done
+        | err => calendar.noKey; noKey; return done
       newOne
         | bad => noSense; return done
       desk.settle
@@ -116,7 +121,7 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
     | change =>
       -- A note of 4000 letters, each written as nine or twelve bytes.
       http.takeBody most=60000 seconds=20
-        | over => return over
+        | over => access.unread; return over
       wishIn
         | bad => noSense; return done
       desk.settle
@@ -136,16 +141,22 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
       events
       return over
 
-/-- one client, from its first word to the end -/
-tsu part client (conn : connection) -> done
+/-- one client, from its first word to the end. What `http` refuses itself, since it is no request, is not in the log -/
+tsu part client (conn : connection, client : address) -> done
   http.welcome
   repeat
     http.nextRequest idle=60 seconds=10
       | over => return done
+    afterMilliseconds milliseconds=0 deadline=began
     answer
       | over => return done
+    access.tally
     http.reply seconds=20
-      | over => return done
+      -- Most often since the client did not want to stay.
+      | over => afterMilliseconds milliseconds=0 deadline=ended; access.between; access.answered; return done
+    afterMilliseconds milliseconds=0 deadline=ended
+    access.between
+    access.answered
 
 end app
 
@@ -157,24 +168,47 @@ tsu function where_ (arguments : texts) -> ok (address : address) | bad :=
   | [s] => match Address.read s with | some a => ok a | none => bad
   | _ => bad
 tsu function usage_ -> ok (text : text) := ok "usage: calendar [ADDRESS:PORT], such as 127.0.0.1:18090 (only this computer) or 0.0.0.0:18090 (others too)\n"
-tsu function cannotStart (why : reason) -> ok (text : text) := ok s!"calendar cannot start: {why.text}\n"
 def isHere (a : Address) : Bool := a.text.startsWith "127." || a.text.startsWith "[::1]"
-tsu function plain (address : address) -> ok (text : text) :=
-  ok (s!"calendar: http://{address.text}/\n" ++ if isHere address then "" else "Others can connect, but there is no certificate: who sits on the way can read everything, also the addresses of the calendars.\n")
-tsu function overTls (address : address) -> ok (text : text) := ok s!"calendar: https://{address.text}/\n"
+tsu function placeOf_ (address : address) -> here (at_ : text) | everywhere (at_ : text) := if isHere address then here address.text else everywhere address.text
+tsu function overHttp (at_ : text) -> ok (at_ : text) := ok s!"http://{at_}/"
+tsu function overTls (address : address) -> ok (at_ : text) := ok s!"https://{address.text}/"
+tsu function plainly (text : text) -> ok (why : text) := ok text.trimAscii.toString
+
+/-- says in the log where the calendars are. `library`: whose secrets it has -/
+tsu part sayPlain (address : address) -> ok
+  placeOf_
+    | everywhere => calendar.open_
+  overHttp
+  calendar.started
+  return ok
+tsu part sayTls (address : address, version : text) -> ok
+  calendar.secured library=version
+  overTls
+  calendar.started
+  return ok
+
+/-- ends the program, once the log says why -/
+tsu part giveUp (why : text) -> never
+  calendar.cannotStart
+  log.exit status=1 seconds=5
+  return never
+tsu part breakDown (why : reason) -> never
+  reasonText text=why
+  calendar.broken
+  log.exit status=1 seconds=5
+  return never
 
 /-- takes the port, and gives away the rights that are not needed from now on -/
-tsu part startOn (address : address, text : text) -> ok (socket : listener) | failed (text : text)
+tsu part startOn (address : address) -> ok (socket : listener) | failed (why : text)
   net.listenAt
-    | failed => cannotStart; return failed
-  print
+    | failed => reasonText text=why; return failed
   harden
-    | err => close it=socket; cannotStart; return failed
+    | err => close it=socket; reasonText text=why; return failed
   -- No file outside of this directory, and no other program.
   confine
-    | err => close it=socket; cannotStart; return failed
+    | err => close it=socket; reasonText text=why; return failed
   limitOpen most=1300
-    | err => close it=socket; cannotStart; return failed
+    | err => close it=socket; reasonText text=why; return failed
   -- Most of the places are for browsers that listen.
   http.limitIdle most=200
   https.limitIdle most=200
@@ -183,14 +217,14 @@ tsu part startOn (address : address, text : text) -> ok (socket : listener) | fa
 /-- ends the program at Ctrl-C and SIGTERM -/
 tsu part untilStopped -> never
   openSignals
-    | err => cannotStart; print; exit status=1
+    | err => breakDown; return never
   repeat
     after seconds=3600
     waitRead conn=signals
       | timeout => continue
-      | err => close it=signals; exit status=1
+      | err => close it=signals; breakDown; return never
     nextSignal
       | again | reload => continue
-      | err => close it=signals; exit status=1
-      -- What somebody was told is on the disk. So there is nothing to do.
-      | stop => close it=signals; exit status=0
+      | err => close it=signals; breakDown; return never
+      -- What somebody was told is on the disk. So there is nothing to do but to write the log.
+      | stop => close it=signals; calendar.stops; log.exit status=0 seconds=5; return never

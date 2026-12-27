@@ -2,11 +2,11 @@
 usage: MADE=DIRECTORY python3 -B tests/calendars.py PORT talk|keep [tls] [postgres] (see all.sh)
 `talk` is about what is said, `keep` about what is kept, and about many at once. They can run at the same time, with ports of their own; `keep` takes PORT + 1 too.
 With `postgres` it is programs/Calendar/Postgres.lean: `tests/postgres/calendars.py` makes the server for it."""
-import http.client, json, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
+import collections, hashlib, http.client, json, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import quote, urlencode
 PORT = int(sys.argv[1]); KEEP = sys.argv[2] == "keep"; TLS = "tls" in sys.argv[2:]; TABLE = "postgres" in sys.argv[2:]; HOST = f"127.0.0.1:{PORT}"
 ELF = os.environ["MADE"] + ("/calendarpostgres" if TABLE else "/calendar")
-d = tempfile.mkdtemp(); bad = 0; server = None
+d = tempfile.mkdtemp(); bad = 0; server = None; LOG = d + "/log"; keys = set(); answers = collections.Counter(); listened = 0; lock_ = threading.Lock()
 def check(name, good, got=""):
     global bad
     bad += not good; print("ok" if good else "FAIL", name, "" if good else repr(got)[:600], flush=True)
@@ -20,11 +20,10 @@ def folder():
 work = folder()
 def start(where=None):
     global server
-    server = subprocess.Popen([ELF, HOST], cwd=where or work, stderr=subprocess.PIPE)
-    out = b""
-    while b"://" not in out:
-        l = server.stderr.readline(); out += l
-        if not l: raise RuntimeError(out)
+    with open(LOG, "ab") as o: before = o.tell(); server = subprocess.Popen([ELF, HOST], cwd=where or work, stdout=o)
+    while b"://" not in (out := open(LOG, "rb").read()[before:]):
+        if server.poll() is not None: raise RuntimeError(out)
+        time.sleep(.01)
     for _ in range(100):
         if socket.socket().connect_ex(("127.0.0.1", PORT)) == 0: return out.decode()
         time.sleep(.02)
@@ -34,14 +33,19 @@ def ask(method, path, fields=None, c=None, **headers):
     own = c is None; c = c or client()
     c.request(method, path, urlencode(fields).encode() if isinstance(fields, dict) else fields, {k.replace("_", "-"): v for k, v in headers.items()}); a = c.getresponse(); b = a.read()
     if own: c.close()
+    with lock_: answers[a.status] += 1
     return a.status, (json.loads(b) if a.headers["Content-Type"] == "application/json" else b.decode()), a.headers
-def new(name="家族"): return ask("POST", "/new", {"name": name})[1]["key"]
+def new(name="家族"): k = ask("POST", "/new", {"name": name})[1]["key"]; keys.add(k); return k
+def sign(key): return hashlib.sha256(key.encode()).hexdigest()[:8]
+def logged(): return open(LOG, encoding="utf-8").read()
 def event(id, rev=0, **more): return {"id": id, "rev": rev, "title": "歯医者", "start": "2026-12-28T10:00", "stop": "2026-12-28T11:00", "repeats": "", "till": "", "color": 1, "note": "", "author": "あき", **more}
 def put(key, e, c=None): return ask("POST", f"/c/{key}/put", e, c)[:2]
 def remove(key, id, rev): return ask("POST", f"/c/{key}/remove", {"id": id, "rev": rev, "author": "Ken"})[:2]
 class Listener:
     """A browser that listens: what an EventSource would hand over."""
     def __init__(self, key, name="", seen=None):
+        global listened
+        with lock_: listened += 1
         self.c = client(); self.c.request("GET", f"/c/{key}/events?name={quote(name)}", headers={"Last-Event-ID": str(seen)} if seen is not None else {}); self.a = self.c.getresponse(); self.status = self.a.status; self.id = seen
     def next(self, *kinds):
         """The next event, of these kinds if there are any."""
@@ -58,6 +62,7 @@ def held():
     """The connections that the program still has. `harden` keeps us from looking into /proc."""
     return len([l for l in subprocess.run(["ss", "-Htn", f"sport = :{PORT}"], capture_output=True, text=True).stdout.splitlines() if l.startswith(("ESTAB", "CLOSE-WAIT"))])
 try:
+    if not KEEP: open(work + "/.log.conf", "w").write("format = json\nlevel = debug\n")
     said = start(); check("says where it is", f"{'https' if TLS else 'http'}://{HOST}/" in said, said)
     if not KEEP:
         # pages
@@ -106,6 +111,15 @@ try:
         s, b, h = ask("GET", f"/c/{k}/calendar.ics"); long = b.replace("\r\n ", "")
         check("iCalendar", s == 200 and h["Content-Type"].startswith("text/calendar") and all(len(l.encode()) <= 75 for l in b.split("\r\n")) and "\n" not in b.replace("\r\n", "") and "SUMMARY:旅行\\, 遠い\\;所\\\\" + "長" * 60 + "\r\n" in long and "DTEND;VALUE=DATE:20270101\r\n" in long and "DESCRIPTION:x\\ny\r\n" in long and "DTSTART:20261228T100000\r\n" in long and "RRULE:FREQ=WEEKLY;UNTIL=20270131T235959\r\n" in long, b)
         check("wrong words", subprocess.run([ELF, "here"], cwd=work, capture_output=True, timeout=10).returncode == 2)
+        # the log
+        time.sleep(.3); check("Ctrl-C ends it", stop(signal.SIGINT) == 0); text = logged(); l = [json.loads(x) for x in text.splitlines()]
+        of = lambda name, **more: [x for x in l if x["name"] == name and all(x[k] == v for k, v in more.items())]
+        said = collections.Counter(x["status"] for x in of("access.answered")) + collections.Counter({413: len(of("access.unread"))})
+        check("each request is in the log once, with what the client got", said == answers, (said, answers))
+        check("each who listened too, and who went", len(of("access.listens")) == len([x for x in of("access.left") if x["seconds"] < 60]) == listened, (len(of("access.listens")), len(of("access.left")), listened))
+        check("by its sign, one finds what belongs to a calendar", of("access.answered", what="put", calendar=sign(key), status=409, method="POST") and of("access.answered", what="calendar.ics", calendar=sign(k), status=200) and not of("access.answered", what="new", calendar=sign(key)), l[5:8])
+        check("where it is and that it was stopped", of("calendar.started", at_=("https" if TLS else "http") + f"://{HOST}/") and of("calendar.stops") and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("access.answered")) and all(0 <= x["milliseconds"] < 20000 for x in of("access.answered")))
+        check("nothing went wrong", not [x for x in l if x["level"] == "error"], [x for x in l if x["level"] == "error"][:3])
     else:
         key = new()
         for id in ("eventtwo2", "eventthree3", "eventfive5"): put(key, event(id))
@@ -168,7 +182,7 @@ try:
         while held() and time.time() < end: time.sleep(.2)
         check("all that was open is closed", held() == 0, held())
         if not TABLE:
-            r = subprocess.run([ELF, f"127.0.0.1:{PORT + 1}"], cwd=work, capture_output=True, timeout=10); check("a second one in the same directory", r.returncode == 1 and b"another one runs" in r.stderr, r.stderr)
+            r = subprocess.run([ELF, f"127.0.0.1:{PORT + 1}"], cwd=work, capture_output=True, timeout=10); check("a second one in the same directory", r.returncode == 1 and b"another one runs" in r.stdout, r.stdout)
             # the file is written anew while all goes on
             k = new("large"); n = "漢" * 4000; c = client(); rev = 0; sizes = []; slow = 0
             for i in range(400):
@@ -180,13 +194,15 @@ try:
             check("the file is written anew", any(b < a for a, b in zip(sizes, sizes[1:])), (max(sizes), sizes[-1])); print(f"the longest wait was {slow * 1000:.0f} ms")
             before = whole(k), whole(key); stop(); start(); check("and nothing is lost by that", (whole(k), whole(key)) == before and len(before[0]) == 403 and before[0]["eventlarge0"]["title"] == "798", (len(before[0]), len(whole(k))))
             # it cannot save
-            os.chmod(work + "/.calendars", 0o400); s, x = put(key, event("eventseven")); os.chmod(work + "/.calendars", 0o600); check("if it cannot save, it says so", s == 503 and "could not be saved" in x and "eventseven" not in whole(key), (s, x)); check("and goes on", put(key, event("eventseven"))[0] == 200)
+            os.chmod(work + "/.calendars", 0o400); s, x = put(key, event("eventseven")); os.chmod(work + "/.calendars", 0o600); check("if it cannot save, it says so", s == 503 and "could not be saved" in x and "eventseven" not in whole(key), (s, x)); check("and the log says why", " error desk.notSaved " in logged() and "why=" in logged().split("desk.notSaved")[1].split("\n")[0], logged()[-500:]); check("and goes on", put(key, event("eventseven"))[0] == 200)
             stop(); good = open(work + "/.calendars", "rb").read()
             for name, data in (("half a record", good + good[27:60]), ("noise", good + os.urandom(50))):
                 w = folder(); open(w + "/.calendars", "wb").write(data); start(w); have = whole(key); put(key, event("eventafter")); stop(); start(w)
-                check(f"{name} at the end", len(have) == 5 and "eventafter" in whole(key) and open(w + "/.calendars.cut", "rb").read() == data[len(good):], have); stop()
+                check(f"{name} at the end", len(have) == 5 and "eventafter" in whole(key) and open(w + "/.calendars.cut", "rb").read() == data[len(good):], have); check("and the log says so", f" warn  desk.cutOff " in logged() and f"bytes={len(data) - len(good)}\n" in logged()); stop()
             for name, data in (("empty", b""), ("another file", b"hello\n")):
-                w = folder(); open(w + "/.calendars", "wb").write(data); r = subprocess.run([ELF, HOST], cwd=w, capture_output=True, timeout=10); check(f"does not write over a file that is {name}", r.returncode == 1 and open(w + "/.calendars", "rb").read() == data, r.stderr)
+                w = folder(); open(w + "/.calendars", "wb").write(data); r = subprocess.run([ELF, HOST], cwd=w, capture_output=True, timeout=10); check(f"does not write over a file that is {name}", r.returncode == 1 and open(w + "/.calendars", "rb").read() == data and b" error calendar.cannotStart " in r.stdout, r.stdout)
+    # Whoever has an address can change the calendar. So this is about all lines of all that was done above.
+    text = logged(); check(f"no address, no name and nothing that somebody wrote is in the log, in {text.count(chr(10))} lines", len(keys) > 3 and not [x for x in [*keys, "家族", "歯医者", "あき", "Ken", "evil.example", "race0", "eventone", "/c/"] if x in text], [x for x in keys if x in text][:3])
 finally:
     if server and server.poll() is None: stop()
     shutil.rmtree(d)

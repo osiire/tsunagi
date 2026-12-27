@@ -1,5 +1,6 @@
 module
 public import Calendar.Data
+public import Calendar.Log
 /-! `room` is what browsers look at, whoever keeps it. `desk` keeps the calendars in the file `.calendars`. Browsers only wish for changes. One task takes all wishes that are there, sees what becomes of them, has another thread write that to the disk, and only then is it true. So nobody hears of a change that a power cut could take back, two people cannot change the same at the same moment, and while the disk works on some wishes, the next ones gather. -/
 
 @[expose] public section
@@ -49,7 +50,15 @@ tsu cell wishes : Wishes := []
 tsu cell tickets : nat := 0
 /-- What became of wishes, until somebody takes it. -/
 tsu cell answers : Answers := {}
-tsu cell opened : nat := 0
+tsu cell isRead : nat := 0
+
+/-! ## What it logs -/
+
+tsu log opened info "the calendars were read" (calendars : nat, bytes : nat)
+tsu log cutOff warn "the end of .calendars could not be read, perhaps after a power cut. It is now in .calendars.cut" (bytes : nat)
+tsu log notSaved error "changes could not be saved, and those who wanted them were told" (why : reason)
+tsu log rewritten info "the file .calendars was written anew" (bytes : nat)
+tsu log notRewritten warn "the file .calendars could not be written anew. The old one stays, and is right" (why : reason)
 
 /-! ## Who keeps them. Key 1: there are wishes. Key 2: there are outcomes. Key 3: there is something new to see. -/
 
@@ -61,7 +70,7 @@ tsu function nothing -> ok (since : bytes) := ok .empty
 tsu function together (since : bytes, bytes : bytes) -> ok (since : bytes) := ok (since ++ bytes)
 tsu function whole (file : bytes, since : bytes) -> ok (file : bytes) := ok (file ++ since)
 tsu function empty -> ok (data : bytes) := ok calendar.firstRecord
-tsu function isOpen -> ok writes opened := ok 1
+tsu function isOpen -> ok writes isRead := ok 1
 tsu function anyCut (cut : bytes) -> yes | no := if cut.isEmpty then no else yes
 /-- `quiet`: nothing changes -/
 tsu function gathered (size : nat) -> some (new : room.All, bytes : bytes, outcomes : Outcomes, longer : nat) | quiet (outcomes : Outcomes) | none reads room.all writes wishes :=
@@ -98,10 +107,10 @@ tsu part anew (data : bytes) -> ok | failed (why : reason) apart
     | err => return failed
   return ok
 
-tsu function cannotRead (why : reason) -> ok (text : text) := ok s!"calendar cannot start: {why.text}\n"
-tsu function unreadable -> ok (text : text) := ok "calendar cannot start: .calendars is not a file of this program. It stops, so as not to write over it.\n"
-tsu function twice -> ok (text : text) := ok "calendar cannot start: another one runs in this directory.\n"
-tsu function wasCut (cut : bytes) -> ok (text : text) := ok s!"The last {cut.size} bytes of .calendars could not be read, perhaps after a power cut. They are now in .calendars.cut\n"
+tsu function cannotRead (why : reason) -> ok (why : text) := ok why.text
+tsu function unreadable -> ok (why : text) := ok ".calendars is not a file of this program. It stops, so as not to write over it"
+tsu function twice -> ok (why : text) := ok "another one runs in this directory"
+tsu function howMany -> ok (calendars : nat) reads room.all := ok all.size
 
 /-- does the next wishes. `idle`: there were none until `deadline` -/
 tsu part step (size : nat, deadline : time) -> ok (size : nat, bytes : bytes) | idle
@@ -113,7 +122,7 @@ tsu part step (size : nat, deadline : time) -> ok (size : nat, bytes : bytes) | 
           | timeout => return idle
       | quiet => same; tell key=2; continue
     append place=size
-      | failed => refuse; tell key=2; continue
+      | failed => notSaved; refuse; tell key=2; continue
     accept
     grown
     tell key=2
@@ -121,7 +130,7 @@ tsu part step (size : nat, deadline : time) -> ok (size : nat, bytes : bytes) | 
     return ok
 
 /-- the only task that writes. It ends only if it cannot begin -/
-tsu part keep -> failed (text : text)
+tsu part keep -> failed (why : text)
   openData name=".calendars.lock"
     | err => cannotRead; return failed
   -- It stays open and locked as long as the program runs.
@@ -140,8 +149,10 @@ tsu part keep -> failed (text : text)
     | yes =>
       saveToDisk name=".calendars.cut" data=cut
         | err => close it=data; cannotRead; return failed
-      wasCut
-      print
+      Tsunagi.size data=cut size=bytes
+      cutOff
+  howMany
+  opened bytes=size
   justOpened
   isOpen
   tell key=2
@@ -167,11 +178,12 @@ tsu part keep -> failed (text : text)
     whole
     -- If this fails, the old file is still there and right.
     anew data=file
-      | failed => later; continue
+      | failed => notRewritten; later; continue
     sizeOf data=file
+    rewritten bytes=size
 
 /-- waits until all is read -/
-tsu function ready -> yes | no reads opened := if opened == 1 then yes else no
+tsu function ready -> yes | no reads isRead := if isRead == 1 then yes else no
 tsu part waitOpen -> ok
   repeat
     ready

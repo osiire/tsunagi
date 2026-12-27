@@ -20,7 +20,7 @@ path = "../grpc"
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
 name = "shared"
-roots = ["Shared.Counts", "Shared.Texts", "Front.Lines", "Memo.Pages", "Memo.File", "Memo.App", "Calendar.Data", "Calendar.Page", "Calendar.Desk", "Calendar.App", "Talk.Talk", "Talk.Answers"]
+roots = ["Shared.Counts", "Shared.Texts", "Front.Lines", "Memo.Pages", "Memo.File", "Memo.App", "Calendar.Data", "Calendar.Log", "Calendar.Page", "Calendar.Desk", "Calendar.App", "Talk.Talk", "Talk.Answers"]
 
 [[lean_exe]]
 name = "memo"

@@ -22,6 +22,12 @@ def hear(key, into, port=PORT + 7):
             if l.startswith("event: "): kind = l[7:-1]
             elif l.startswith("data: ") and kind in ("all", "put"): x = json.loads(l[6:]); into.append([e["id"] for e in x["events"]] if kind == "all" else [x["id"]])
     except (OSError, ValueError): pass
+def says(file, words, seconds=10):
+    end = time.time() + seconds
+    while words not in open(file).read():
+        if time.time() > end: return False
+        time.sleep(.02)
+    return True
 slow = [0]
 def between():
     """A way to the database on which the end of a transaction can be made to take longer. Gives its port."""
@@ -51,10 +57,10 @@ with tempfile.TemporaryDirectory() as d:
         check("the server", wait())
         for n in ("a", "b", "c", "own", "alien"): sql("create database " + n)
         same = [subprocess.Popen([sys.executable, "-B", ROOT + "/tests/calendars.py", str(PORT + 1 + 2 * i), *more, "postgres"], env=env(n), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for i, (n, more) in enumerate([("a", ["talk"]), ("b", ["keep"]), ("c", ["talk", "tls"])])]
-        sql("create table calendar (x int)", "alien"); r = subprocess.run([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("alien"), capture_output=True, timeout=20); check("does not take the table of another", r.returncode == 1 and b"42703" in r.stderr, r.stderr)
-        program = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("own"), stderr=subprocess.PIPE); check("it starts", b"calendar: http" in program.stderr.readline())
+        sql("create table calendar (x int)", "alien"); r = subprocess.run([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("alien"), capture_output=True, timeout=20); check("does not take the table of another", r.returncode == 1 and b"42703" in r.stdout, r.stdout)
+        program = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 7}"], cwd=d, env=env("own"), stdout=open(d + "/log1", "wb")); check("it starts", says(d + "/log1", "http://"))
         # Another one with the same tables: what goes through the one must be seen in the other.
-        os.mkdir(d + "/second"); second = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 8}"], cwd=d + "/second", env={**env("own"), "DATABASE": f"127.0.0.1:{between()}"}, stderr=subprocess.PIPE); check("a second one starts", b"calendar: http" in second.stderr.readline()); time.sleep(.5)
+        os.mkdir(d + "/second"); second = subprocess.Popen([MADE + "/calendarpostgres", f"127.0.0.1:{PORT + 8}"], cwd=d + "/second", env={**env("own"), "DATABASE": f"127.0.0.1:{between()}"}, stdout=open(d + "/log2", "wb")); check("a second one starts", says(d + "/log2", "http://")); time.sleep(.5)
         def there(l, id, seconds=5):
             end = time.time() + seconds
             while time.time() < end:
@@ -103,6 +109,9 @@ with tempfile.TemporaryDirectory() as d:
         for p, n in zip(same, ("talk", "keep", "talk over https")): out = p.communicate()[0]; print("---", n); print("\n".join(l for l in out.splitlines() if not l.startswith("ok "))); check("the same as with the file: " + n, p.returncode == 0)
         docker("stop", "-t", "3", NAME); s, p = ask(f"/c/{keys[0]}/put", event("whileaway")); check("it is away", s == 503, (s, p)); docker("start", NAME); wait(); check("it is there again", ask(f"/c/{keys[0]}/put", event("whileaway"))[0] == 200)
         check("the other one hears again", there(far, "whileaway", 15)); check("they go on to the end", program.poll() is None and second.poll() is None)
+        logs = open(d + "/log1").read() + open(d + "/log2").read()
+        check("the log says what went wrong, and when it was over", all(f" {x} " in logs for x in ("deskTable.notSaved", "deskTable.unknown", "deskTable.deaf")) and logs.rindex(" deskTable.hears ") > logs.rindex(" deskTable.deaf "), logs[-600:])
+        check("and has no address in it", not [k for k in [key, *keys] if k in logs] and "/c/" not in logs and "whileaway" not in logs)
     finally:
         for p in (program, second):
             if p: p.kill(); p.wait()

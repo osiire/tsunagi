@@ -113,12 +113,20 @@ tsu function told (result : Done) -> ok | nothing | gap (key : text) writes room
     if old.seq ≥ result.seq then ok all
     else if old.seq + 1 == result.seq then ok (all.insert result.key (old.on result.seq c))
     else gap result.key all
+/-! What is logged. What people wrote is not in it, nor a key: `Problem.text` can have a whole row in it, so only the number and the message of a problem are. -/
+tsu log notSaved error "a change was not saved, and the one who wanted it was told" (why : text)
+tsu log unknown error "nobody knows whether a change was saved" (why : text)
+tsu log notRead error "a calendar could not be read" (why : text)
+tsu log hears info "hears of what other programs change"
+tsu log deaf warn "does not hear of what other programs change until it can listen again" (why : text)
+tsu function causeOf (problem : postgres.Problem) -> ok (cause : text) := ok s!"{problem.code}: {problem.message}"
+
 tsu function outcomeOf (result : Done) -> ok (outcome : desk.Outcome) := ok result.outcome
 
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.text
 tsu function noAnswer (why : text) -> ok (answer : http.Answer) := ok (calendar.Outcome.failed why).answer
 tsu function noMore -> ok (why : text) := ok "there is no room in the database now"
-tsu function notSaved (why : text) -> ok (outcome : desk.Outcome) := ok (.failed why)
+tsu function failure (why : text) -> ok (outcome : desk.Outcome) := ok (.failed why)
 tsu function unsure (why : text) -> ok (outcome : desk.Outcome) := ok (.failed ("nobody knows whether it was. " ++ why))
 tsu function keyOf (wish : desk.Wish) -> ok (key : text) := ok wish.key
 
@@ -126,9 +134,9 @@ tsu function keyOf (wish : desk.Wish) -> ok (key : text) := ok wish.key
 tsu part fetch_ (key : text) -> yes (kept : room.Calendar) | no | failed (why : text)
   planOf
   wholes.poolRun seconds=10
-    | none => noMore; return failed
-    | lost | unknown | failed => return failed
-    | refused => whyOf; return failed
+    | none => noMore; notRead; return failed
+    | lost | unknown | failed => notRead; return failed
+    | refused => causeOf; notRead why=cause; whyOf; return failed
   store
     | no => return no
   tell key=3
@@ -154,10 +162,11 @@ tsu part known (key : text) -> yes (kept : room.Calendar) | no | failed (answer 
 tsu part settle (wish : desk.Wish) -> ok (outcome : desk.Outcome)
   planTo
   changes.poolRun seconds=10
-    | none => noMore; notSaved; return ok
-    | failed => notSaved; return ok
-    | refused => whyOf; notSaved; return ok
+    | none => noMore; notSaved; failure; return ok
+    | failed => notSaved; failure; return ok
+    | refused => causeOf; notSaved why=cause; whyOf; failure; return ok
     | lost | unknown =>
+      deskTable.unknown
       unsure
       -- If it was saved after all, those who look must hear of it.
       keyOf
@@ -212,6 +221,7 @@ tsu part listenOnce -> over (why : text) | silent (why : text)
   older
   loadAll
     | failed => postgres.closeListening; return over
+  hears
   repeat
     postgres.waitNotices seconds=30
       | lost => return over
@@ -227,30 +237,29 @@ tsu part listenOnce -> over (why : text) | silent (why : text)
       | failed => postgres.closeListening; return over
 
 tsu function never_ -> ok (tries : nat) := ok 0
+tsu function once_ -> ok (tries : nat) := ok 1
 /-- so that a database that is away for long does not fill the log -/
 tsu function firstTry (tries : nat) -> yes (tries : nat) | no (tries : nat) := if tries == 0 then yes 1 else no (tries + 1)
-tsu function deaf (why : text) -> ok (text : text) := ok s!"calendar does not hear of the changes of other programs until it can listen again: {why.trimAscii}\n"
 /-- hears of what other programs change, as long as this one runs -/
 tsu part follow -> never
   never_
   repeat
     listenOnce
-      | over => never_
+      | over => deaf; once_
       | silent => firstTry
-          | yes => deaf; print
+          | yes => deaf
     after seconds=1
     sleepUntil
 
-tsu function cannotAsk (why : text) -> ok (text : text) := ok s!"calendar cannot start: {why}\n"
 /-- finds the database, and makes the tables if there are none -/
-tsu part open_ (outside : outside) -> ok | failed (text : text)
+tsu part open_ (outside : outside) -> ok | failed (why : text)
   postgresSettings.setUp most=10 answer=60000000
-    | failed => cannotAsk; return failed
+    | failed => return failed
   planFor
   tables.poolRun seconds=10
-    | none => noMore; cannotAsk; return failed
-    | lost | unknown | failed => cannotAsk; return failed
-    | refused => whyOf; cannotAsk; return failed
+    | none => noMore; return failed
+    | lost | unknown | failed => return failed
+    | refused => whyOf; return failed
   return ok
 
 end deskTable
@@ -260,8 +269,14 @@ tsu use app as safeTableApp with desk as deskTable, http as https, connection as
 
 tsu main (outside : outside)
   nameProcess name="calendar"
+  log.load
+    | bad => print; exit status=2
+  split
+    | new => log.keep; finish
+  split
+    | new => log.renew; finish
   arguments
-    | err => cannotStart; print; exit status=1
+    | err => reasonText text=why; giveUp; finish
   where_
     | bad => usage_; print; exit status=2
   split
@@ -269,40 +284,44 @@ tsu main (outside : outside)
       untilStopped
       finish
   deskTable.open_
-    | failed => print; exit status=1
+    | failed => giveUp; finish
   split
     | new =>
       deskTable.follow
-  tlsFiles.load
-    | bad => print; exit status=1
+  certificates.load
+    | bad => plainly; giveUp; finish
     | none =>
-      plain
       startOn
-        | failed => print; exit status=1
+        | failed => giveUp; finish
+      sayPlain
       serve most=1000
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; breakDown; finish
       noDelay
+        | err => close it=conn; finish
+      -- Without an address the client has gone already.
+      peerAddress address=client
         | err => close it=conn; finish
       tableApp.client
       finish
     | tls =>
       split
         | new =>
-          tlsFiles.renew
+          certificates.renew
           finish
-      tlsFiles.securedBy
-      print
-      overTls
       startOn
-        | failed => print; exit status=1
+        | failed => giveUp; finish
+      sayTls
       serve most=1000
-        | err => cannotStart; print; close it=socket; exit status=1
+        | err => close it=socket; breakDown; finish
       noDelay
+        | err => close it=conn; finish
+      -- Without an address the client has gone already.
+      peerAddress address=client
         | err => close it=conn; finish
       tlsServer.currentIdentity
         | missing => close it=conn; finish
       -- Another thread signs, so that who listens already does not wait.
       tlsServer.agreeApart seconds=10
-        | failed => finish
+        | failed => access.noTls; finish
       safeTableApp.client
       finish
