@@ -6,14 +6,14 @@ structure Told where
 tsu plans told of Told
 
 def cents (name : String) : postgres.Db Nat := do
-  match ← postgres.Db.one? "select cents from purse where name = $1" [.text name] (·.get 0) with
+  match ← postgres.Db.one? sql!"select cents from purse where name = {name}" (·.get 0) with
   | some n => return n
   | none => .failed s!"there is no {name}"
 /-- The first name that is free. -/
 def add (name : String) (cents : Nat) : postgres.Db String := do
   for i in List.range 4 do
     let name := if i == 0 then name else s!"{name}{i + 1}"
-    match ← postgres.Db.tryQuery "insert into purse values ($1, $2)" [.text name, .nat cents] with
+    match ← postgres.Db.tryQuery sql!"insert into purse values ({name}, {cents})" with
     | .ok _ => return name
     | .error p => if p.code != "23505" then .failed p.text
   .failed "all names are taken"
@@ -22,21 +22,21 @@ def planOf (s : String) : told.Plan := match s.splitOn " " with
   | ["add", name, n] => return ⟨[← add name n.toNat!], 0⟩
   | ["move", a, b, n] => do
     let n := n.toNat!
-    let changed ← postgres.Db.change "update purse set cents = cents + $2::bigint where name = $1" [.text b, .int n]
+    let changed ← postgres.Db.change sql!"update purse set cents = cents + {n}::bigint where name = {b}"
     if (← cents a) < n then .failed s!"{a} has not so much"
-    let more ← postgres.Db.change "update purse set cents = cents - $2::bigint where name = $1" [.text a, .int n]
+    let more ← postgres.Db.change sql!"update purse set cents = cents - {n}::bigint where name = {a}"
     return ⟨[a, b], changed + more⟩
   | ["all"] => do
-    let l ← postgres.Db.all "select name, cents from purse order by name" [] fun r => return (← r.get 0, ← r.get 1)
+    let l ← postgres.Db.all sql!"select name, cents from purse order by name" fun r => return (← r.get 0, ← r.get 1)
     return ⟨l.map (·.1), (l.map fun (p : String × Nat) => p.2).sum⟩
   | ["setting", name] => do
-    let some s ← postgres.Db.one? "select current_setting($1)" [.text name] (·.get 0) | .failed "no setting"
+    let some s ← postgres.Db.one? sql!"select current_setting({name})" (·.get 0) | .failed "no setting"
     return ⟨[s], 0⟩
   | ["many"] => do
-    let _ ← postgres.Db.one? "select generate_series(1, 2)" [] (·.get 0 : postgres.Row → Option Nat)
+    let _ ← postgres.Db.one? sql!"select generate_series(1, 2)" (·.get 0 : postgres.Row → Option Nat)
     return ⟨[], 0⟩
   | ["peek", name] => do
-    let n ← postgres.Db.change "delete from purse where name = $1" [.text name]
+    let n ← postgres.Db.change sql!"delete from purse where name = {name}"
     .undone ⟨[], n⟩
   -- One word for each question: `in...` works with the server of the tests, and `bad` does not. `?` tries it, `!` gives up, and with `~` nothing is kept.
   | "ask" :: l => do
@@ -45,11 +45,11 @@ def planOf (s : String) : told.Plan := match s.splitOn " " with
     for w in l do
       if w == "!" then .failed "given up"
       else if w == "~" then .undone ()
-      else if w == "zero" then let _ ← postgres.Db.query "in\x00"
-      else if w.startsWith "?" then match ← postgres.Db.tryQuery (w.drop 1).toString with
+      else if w == "zero" then let _ ← postgres.Db.query (.unchecked "in\x00")
+      else if w.startsWith "?" then match ← postgres.Db.tryQuery (.unchecked (w.drop 1).toString) with
         | .ok _ => n := n + 1
         | .error p => words := words ++ [p.code]
-      else let _ ← postgres.Db.query w; n := n + 1
+      else let _ ← postgres.Db.query (.unchecked w); n := n + 1
     return ⟨words, n⟩
   | _ => .failed "what?"
 

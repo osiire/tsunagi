@@ -109,7 +109,7 @@ tsu part poolListen (channels : texts, seconds : nat) -> ok (conn : listening) |
   return ok
 
 /-- asks one thing outside of a transaction, see `postgres.query`. `seconds` is also for waiting until a connection is free, and for connecting -/
-tsu part poolQuery (sql : text, values : Values, seconds : nat) -> rows (rows : Rows) | refused (problem : Problem) | none (why : text) | lost (why : text)
+tsu part poolQuery (sql : Sql, seconds : nat) -> rows (rows : Rows) | refused (problem : Problem) | none (why : text) | lost (why : text)
   poolTake wait=seconds
     | none => return none
   postgres.query
@@ -140,7 +140,7 @@ tsu part poolBegin (seconds : nat) -> ok (conn : pooled) | none (why : text)
           | no => continue
 
 /-- begins a transaction with its first question, see `postgres.beginWith`. `none`: there was no connection, or it broke before that -/
-tsu part poolBeginWith (sql : text, values : Values, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | none (why : text) | lost (why : text)
+tsu part poolBeginWith (sql : Sql, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | none (why : text) | lost (why : text)
   after
   repeat
     poolTake wait=seconds
@@ -158,7 +158,7 @@ tsu part poolBeginWith (sql : text, values : Values, seconds : nat) -> rows (con
           | no => continue
 
 /-- asks one thing in a transaction, see `postgres.queryIn` -/
-tsu part poolQueryIn (conn : pooled, sql : text, values : Values, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | lost (why : text)
+tsu part poolQueryIn (conn : pooled, sql : Sql, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | lost (why : text)
   pooled.open it=conn
   begun.make it=conn
   postgres.queryIn

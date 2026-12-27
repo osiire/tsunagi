@@ -1,7 +1,7 @@
 module
 public import Tsunagi.Net
 public import TsunagiPostgres.Login
-public import TsunagiPostgres.Values
+public import TsunagiPostgres.Sql
 /-! Questions, answers and transactions. A connection is `ready`, or `begun` while a transaction is open, or `spoilt` if something in it went
 wrong. What cannot be done in a state does not build, and a transaction that was begun cannot be forgotten.
 
@@ -81,8 +81,8 @@ tsu part agree (conn : connection, user : text, database : text, password : text
     | failed => return failed
   return ok
 
-tsu function questionOf (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
-  match question sql values with | .ok b => ok b | .error p => bad p
+tsu function questionOf (sql : Sql) -> ok (data : bytes) | bad (problem : Problem) :=
+  match question sql.text sql.values with | .ok b => ok b | .error p => bad p
 tsu function word (sql : text) -> ok (data : bytes) := match question sql [] with | .ok b => ok b | .error _ => ok .empty
 tsu function noAnswer (session : Session) -> ok (answer : Answer, data : bytes) := ok { most := session.most, heard := session.heard } session.rest
 /-- `idle` and `inside`: whether there is a transaction now -/
@@ -141,8 +141,8 @@ tsu part exchange (conn : connection, session : Session, data : bytes, seconds :
 tsu function outOfStep -> ok (why : text) := ok "a transaction was begun or ended with a question; there is `begin`, `commit` and `rollback` for that"
 tsu function whyOf (problem : Problem) -> ok (why : text) := ok problem.text
 
-/-- asks one thing outside of a transaction: `$1` and so on in `sql` stand for `values`. What it changes is saved at once -/
-tsu part query (conn : ready, sql : text, values : Values, seconds : nat) -> rows (conn : ready, rows : Rows) | refused (conn : ready, problem : Problem) | lost (why : text)
+/-- asks one thing outside of a transaction. A function of yours makes `sql`, with `sql!".."`. What it changes is saved at once -/
+tsu part query (conn : ready, sql : Sql, seconds : nat) -> rows (conn : ready, rows : Rows) | refused (conn : ready, problem : Problem) | lost (why : text)
   questionOf
     | bad => return refused
   ready.open it=conn
@@ -164,7 +164,7 @@ tsu part begin (conn : ready, seconds : nat) -> ok (conn : begun) | lost (why : 
 
 tsu function same (problem : Problem) -> ok (problem : Problem) := ok problem
 /-- asks one thing in a transaction. After `refused` nothing of the transaction can be kept -/
-tsu part queryIn (conn : begun, sql : text, values : Values, seconds : nat) -> rows (conn : begun, rows : Rows) | refused (conn : spoilt, problem : Problem) | lost (why : text)
+tsu part queryIn (conn : begun, sql : Sql, seconds : nat) -> rows (conn : begun, rows : Rows) | refused (conn : spoilt, problem : Problem) | lost (why : text)
   begun.open it=conn
   questionOf
     | bad => spoilt.make it=conn; return refused
@@ -243,11 +243,11 @@ tsu part undoToMark (conn : spoilt, seconds : nat) -> ok (conn : begun) | lost (
     | lost => return lost
   return ok
 
-tsu function beginning (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
-  match question "BEGIN" [], question sql values with | .ok a, .ok b => ok (a ++ b) | .error p, _ | _, .error p => bad p
+tsu function beginning (sql : Sql) -> ok (data : bytes) | bad (problem : Problem) :=
+  match question "BEGIN" [], question sql.text sql.values with | .ok a, .ok b => ok (a ++ b) | .error p, _ | _, .error p => bad p
 /-- `begin` and then `queryIn`, but both are sent at once, so it takes no longer than one of them.
 `none`: it broke before it had begun. Nothing is kept after `lost` either -/
-tsu part beginWith (conn : ready, sql : text, values : Values, seconds : nat)
+tsu part beginWith (conn : ready, sql : Sql, seconds : nat)
     -> rows (conn : begun, rows : Rows) | refused (conn : spoilt, problem : Problem) | none (why : text) | lost (why : text)
   ready.open it=conn
   beginning

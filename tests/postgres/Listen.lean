@@ -22,13 +22,13 @@ tsu part all (conn : postgres.listening, seconds : nat, n : nat) -> done
       | ok => print text="there\n"
       | lost => lostText; print; return done
 /-- after a refusal the connection is as before -/
-tsu part begin_ (conn : postgres.ready, channels : texts, seconds : nat, values : postgres.Values) -> ok (conn : postgres.listening) | not
+tsu part begin_ (conn : postgres.ready, channels : texts, seconds : nat, sql : postgres.Sql) -> ok (conn : postgres.listening) | not
   postgres.listen
     | lost => lostText; print; return not
     | refused =>
       no
       print
-      postgres.query sql="select 5"
+      postgres.query
         | lost => lostText; print; return not
         | refused => postgres.close; return not
         | rows => print text="still there\n"; postgres.close; return not
@@ -36,12 +36,12 @@ tsu part begin_ (conn : postgres.ready, channels : texts, seconds : nat, values 
   return ok
 end hearer
 tsu use hearer as safeHearer with postgres as postgresTls
-tsu function noValues -> ok (values : postgres.Values) := ok []
+tsu function five -> ok (sql : postgres.Sql) := ok sql!"select 5"
 
 tsu main
   arguments
     | err => exit status=9
-  noValues
+  five
   environment name="SECONDS" text=text
     | missing => exit status=9
   number
@@ -64,7 +64,7 @@ tsu main
       print text="listening\n"
       hearer.all
       exit status=0
-    | missing => noValues
+    | missing => five
   environment name="TRUST" text=text
     | missing =>
       postgres.connect user="postgres" database="postgres"

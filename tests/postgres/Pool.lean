@@ -6,15 +6,15 @@ tsu function safely (text : text, trust : trust) -> ok (server_ : postgres.Serve
 tsu function bytesOf_ (pem : text) -> ok (data : bytes) := ok pem.toUTF8
 tsu function letter (data : bytes) -> ask | transaction | refused | givenUp :=
   if data[0]! == 0x71 then ask else if data[0]! == 0x74 then transaction else if data[0]! == 0x62 then refused else givenUp
-tsu function noValues -> ok (values : postgres.Values) := ok []
+tsu function asked -> ok (sql : postgres.Sql, in_ : postgres.Sql, bad : postgres.Sql) := ok sql!"select" sql!"in" sql!"bad"
 tsu function say (word : text, why : text) -> ok (data : bytes) := ok s!"{word} {why}".toUTF8
 tsu function rowsText (rows : postgres.Rows) -> ok (why : text) := ok rows.tag
 tsu function codeOf (problem : postgres.Problem) -> ok (why : text) := ok problem.code
 namespace asker
 tsu part work (data : bytes) -> done (data : bytes)
-  noValues
+  asked
   letter
-    | ask => postgres.poolQuery sql="select" seconds=2
+    | ask => postgres.poolQuery seconds=2
         | rows => rowsText; say word="rows"; return done
         | refused => codeOf; say word="refused"; return done
         | none => say word="none"; return done
@@ -22,7 +22,7 @@ tsu part work (data : bytes) -> done (data : bytes)
     | transaction =>
       postgres.poolBegin seconds=2
         | none => say word="none"; return done
-      postgres.poolQueryIn sql="in" seconds=2
+      postgres.poolQueryIn sql=in_ seconds=2
         | lost => say word="lost"; return done
         | refused => postgres.poolUndo seconds=2; codeOf; say word="refused"; return done
       postgres.poolCommit seconds=2
@@ -32,7 +32,7 @@ tsu part work (data : bytes) -> done (data : bytes)
     | refused =>
       postgres.poolBegin seconds=2
         | none => say word="none"; return done
-      postgres.poolQueryIn sql="bad" seconds=2
+      postgres.poolQueryIn sql=bad seconds=2
         | lost => say word="lost"; return done
         | refused => postgres.poolUndo seconds=2; codeOf; say word="refused"; return done
         | rows => postgres.poolRollback seconds=2; say word="wrong" why=""; return done

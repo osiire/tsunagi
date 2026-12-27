@@ -18,17 +18,17 @@ def channel : String := "tsunagi_calendar"
 def sign (key : String) : Nat := (calendar.checksum key.toUTF8).toNat
 def saying (key : String) (seq : Nat) : postgres.Db Unit := postgres.Db.notify channel s!"{sign key} {seq}"
 
-def columns : String := "id, rev, title, start, stop, repeats, till, color, note, author"
+def columns : postgres.Sql := sql!"id, rev, title, start, stop, repeats, till, color, note, author"
 def eventIn (row : postgres.Row) : Option calendar.Event :=
   return { id := ← row.get 0, rev := ← row.get 1, title := ← row.get 2, start := ← row.get 3, stop := ← row.get 4, repeats := ← row.get 5, till := ← row.get 6, color := ← row.get 7, note := ← row.get 8, author := ← row.get 9 }
 /-- Name and number of the last change. `lock`: how long others must wait. -/
-def head (key lock : String) : postgres.Db (Option (String × Nat)) :=
-  postgres.Db.one? s!"select name, seq from calendar where key = $1 for {lock}" [.text key] fun row => return (← row.get 0, ← row.get 1)
+def head (key : String) (lock : postgres.Sql) : postgres.Db (Option (String × Nat)) :=
+  postgres.Db.one? sql!"select name, seq from calendar where key = {key} for {lock}" fun row => return (← row.get 0, ← row.get 1)
 
 /-- All of a calendar, as it was at one moment: until all is read, nobody changes it. -/
 def whole (key : String) : postgres.Db (Option calendar.Calendar) := do
-  let some (name, seq) ← head key "share" | return none
-  let events ← postgres.Db.all s!"select {columns} from calendar_event where calendar = $1" [.text key] eventIn
+  let some (name, seq) ← head key sql!"share" | return none
+  let events ← postgres.Db.all sql!"select {columns} from calendar_event where calendar = {key}" eventIn
   return some { name, seq, events := .ofList (events.map fun e => (e.id, e)) }
 
 /-- What became of a wish, and what has changed, if anything. -/
@@ -42,42 +42,41 @@ structure Done where
 def doing (wish : calendar.Wish) : postgres.Db Done := do
   let key := wish.key
   if let .new _ name := wish then
-    let count ← postgres.Db.one? "select count(*) from calendar" [] (·.get 0)
+    let count ← postgres.Db.one? sql!"select count(*) from calendar" (·.get 0)
     if count.getD 0 ≥ calendar.mostCalendars then return ← .undone { outcome := .full }
-    let _ ← postgres.Db.query "insert into calendar (key, name, seq) values ($1, $2, 1)" [.text key, .text name]
+    let _ ← postgres.Db.query sql!"insert into calendar (key, name, seq) values ({key}, {name}, 1)"
     return { outcome := .done none, key, seq := 1, change := some (.new name) }
-  let some (name, seq) ← head key "update" | .undone { outcome := .missing }
+  let some (name, seq) ← head key sql!"update" | .undone { outcome := .missing }
   let id := match wish with | .put _ e => e.id | .remove _ id _ _ => id | _ => ""
-  let old ← if id.isEmpty then pure none else postgres.Db.one? s!"select {columns} from calendar_event where calendar = $1 and id = $2" [.text key, .text id] eventIn
+  let old ← if id.isEmpty then pure none else postgres.Db.one? sql!"select {columns} from calendar_event where calendar = {key} and id = {id}" eventIn
   match { name, seq, events := .ofList (old.toList.map fun e => (e.id, e)) : calendar.Calendar }.decide wish with
   | .inl outcome => .undone { outcome }
   | .inr change =>
     let seq := seq + 1
-    let _ ← postgres.Db.query "update calendar set seq = $2 where key = $1" [.text key, .nat seq]
+    let _ ← postgres.Db.query sql!"update calendar set seq = {seq} where key = {key}"
     saying key seq
     match change with
     | .new _ => return { outcome := .missing }
     | .rename name _ =>
-      let _ ← postgres.Db.query "update calendar set name = $2 where key = $1" [.text key, .text name]
+      let _ ← postgres.Db.query sql!"update calendar set name = {name} where key = {key}"
       return { outcome := .done none, key, seq, change := some change }
     | .remove id _ =>
-      let _ ← postgres.Db.query "delete from calendar_event where calendar = $1 and id = $2" [.text key, .text id]
+      let _ ← postgres.Db.query sql!"delete from calendar_event where calendar = {key} and id = {id}"
       return { outcome := .done none, key, seq, change := some change }
     | .put e =>
       if old.isNone then
-        let count ← postgres.Db.one? "select count(*) from calendar_event where calendar = $1" [.text key] (·.get 0)
+        let count ← postgres.Db.one? sql!"select count(*) from calendar_event where calendar = {key}" (·.get 0)
         if count.getD 0 ≥ calendar.mostEvents then return ← .undone { outcome := .full }
       let e := { e with rev := seq }
-      let _ ← postgres.Db.query s!"insert into calendar_event (calendar, {columns}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (calendar, id) do update set rev = excluded.rev, title = excluded.title, start = excluded.start, stop = excluded.stop, repeats = excluded.repeats, till = excluded.till, color = excluded.color, note = excluded.note, author = excluded.author"
-        [.text key, .text e.id, .nat seq, .text e.title, .text e.start, .text e.stop, .text e.repeats, .text e.till, .nat e.color, .text e.note, .text e.author]
+      let _ ← postgres.Db.query sql!"insert into calendar_event (calendar, {columns}) values ({key}, {e.id}, {seq}, {e.title}, {e.start}, {e.stop}, {e.repeats}, {e.till}, {e.color}, {e.note}, {e.author}) on conflict (calendar, id) do update set rev = excluded.rev, title = excluded.title, start = excluded.start, stop = excluded.stop, repeats = excluded.repeats, till = excluded.till, color = excluded.color, note = excluded.note, author = excluded.author"
       return { outcome := .done (some e), key, seq, change := some change }
 
 /-- Makes the tables if there are none, and sees whether they are ours. -/
 def tables_ : postgres.Db Nat := do
-  let _ ← postgres.Db.query "create table if not exists calendar (key text primary key, name text not null, seq bigint not null)"
-  let _ ← postgres.Db.change "select key, name, seq from calendar limit 0"
-  let _ ← postgres.Db.query "create table if not exists calendar_event (calendar text not null references calendar on delete cascade, id text not null, rev bigint not null, title text not null, start text not null, stop text not null, repeats text not null, till text not null, color integer not null, note text not null, author text not null, primary key (calendar, id))"
-  postgres.Db.change s!"select calendar, {columns} from calendar_event limit 0"
+  let _ ← postgres.Db.query sql!"create table if not exists calendar (key text primary key, name text not null, seq bigint not null)"
+  let _ ← postgres.Db.change sql!"select key, name, seq from calendar limit 0"
+  let _ ← postgres.Db.query sql!"create table if not exists calendar_event (calendar text not null references calendar on delete cascade, id text not null, rev bigint not null, title text not null, start text not null, stop text not null, repeats text not null, till text not null, color integer not null, note text not null, author text not null, primary key (calendar, id))"
+  postgres.Db.change sql!"select calendar, {columns} from calendar_event limit 0"
 
 /-! And who carries it out. -/
 
@@ -178,7 +177,7 @@ tsu part settle (wish : desk.Wish) -> ok (outcome : desk.Outcome)
 What is in memory must be as new as the database. So this listens first, then sees what has changed before that, and then hears of the rest. If anything goes wrong, it begins again. -/
 
 tsu function channels -> ok (channels : texts) := ok [channel]
-tsu function planAll -> ok (plan : seqs.Plan) := ok (postgres.Db.all "select key, seq from calendar" [] fun row => return (← row.get 0, ← row.get 1))
+tsu function planAll -> ok (plan : seqs.Plan) := ok (postgres.Db.all sql!"select key, seq from calendar" fun row => return (← row.get 0, ← row.get 1))
 /-- what is in memory and older than in the database -/
 tsu function older (result : Seqs) -> ok (keys : texts) reads room.all, reading :=
   ok ((result.filter fun (key, seq) => reading.contains key || (all[key]?).any (·.seq < seq)).map (·.1))

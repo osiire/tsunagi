@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as d:
         import hashlib; want = "".join(f"rows {hashlib.md5(t.encode()).hexdigest()} [SELECT 1]\n" for t in texts) + "rows NULL|NULL [SELECT 1]\n".replace("NULL|", "t|")
         out, _ = ask(*steps); check("texts", out == want, out)
         datas = [b"", b"\0", bytes(range(256)), rnd.randbytes(5000)]
-        out, _ = ask(*[q("select md5($1::bytea), length($1)", "x" + b.hex()) for b in datas]); check("bytes", out == "".join(f"rows {hashlib.md5(b).hexdigest()}|{len(b)} [SELECT 1]\n" for b in datas), out)
+        out, _ = ask(*[q("select md5($1::bytea), length($1::bytea)", "x" + b.hex()) for b in datas]); check("bytes", out == "".join(f"rows {hashlib.md5(b).hexdigest()}|{len(b)} [SELECT 1]\n" for b in datas), out)
         out, _ = ask(q("select $1::bigint, $2::bigint, $3::numeric, $4::bool, $5::bool, $6::timestamptz = '2026-12-26 00:00+00'", "n9223372036854775807", "i-9223372036854775808", "n" + "9" * 40, "bt", "bf", "s2026-12-26T09:00:00+09"))
         check("numbers", out == f"rows 9223372036854775807|-9223372036854775808|{'9' * 40}|t|f|t [SELECT 1]\n", out)
         # Dates and times. The database and the user want other settings, and the server says as numbers what it has understood.
@@ -134,6 +134,9 @@ with tempfile.TemporaryDirectory() as d:
             l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
         out = plan("setting statement_timeout", "setting application_name", "setting TimeZone", POOL="1"); check("the settings of the pool", out == "done [50s] 0\ndone [plans] 0\ndone [UTC] 0\n", out)
         out = plan("setting statement_timeout"); check("and none without it", out == "done [0] 0\n", out)
+        # What people write is a value, whatever it is.
+        evil = "'); drop table purse; --"; out = plan("add " + evil.replace(" ", "\u00a0") + " 1", "all"); check("nobody can write SQL", evil.replace(" ", "\u00a0") in out and "refused" not in out and sql("select count(*) from purse") == "6", out)
+        sql("delete from purse where name like '%drop%'")
         # Two that change the same rows in another order wait for each other, until the server looks for that, by default after a second.
         sql("alter system set deadlock_timeout = '20ms'"); sql("select pg_reload_conf()"); time.sleep(.3)
         sql("update purse set cents = 1000000"); FROM = ["ann", "bob"]

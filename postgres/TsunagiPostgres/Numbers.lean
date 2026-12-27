@@ -1,5 +1,5 @@
 module
-public import TsunagiPostgres.Values
+public import TsunagiPostgres.Sql
 public import Tsunagi.Data.Decimal
 /-! Numbers with a point. `numeric` is exact, so it is read as the `Decimal` of `Tsunagi.Data`, which is exact too. `double precision` and `real` are a `Float`. -/
 
@@ -17,6 +17,7 @@ def pointIn (s : String) : Option (Nat × Nat) := match s.splitOn "." with
   | _ => none
 /-- For a `numeric`. -/
 def Value.decimal (d : Decimal) : Value := .text d.text
+instance : Param Decimal := ⟨.decimal⟩
 /-- `NaN` and `Infinity` are none. -/
 instance : Column Decimal where read b := (textIn b).bind Decimal.read
 
@@ -91,6 +92,7 @@ def floatText (f : Float) : String :=
 
 /-- For a `double precision` or a `real`. For a `numeric` there is `.decimal`. -/
 def Value.float (f : Float) : Value := .text (floatText f)
+instance : Param Float := ⟨.float⟩
 instance : Column Float where read b := (textIn b).bind floatIn
 
 end Tsunagi.postgres

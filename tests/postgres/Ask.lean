@@ -45,11 +45,17 @@ def valueIn (s : String) : postgres.Value :=
   if s.startsWith "f" then .float (.ofBits (.ofNat rest.toNat!)) else if s.startsWith "d" then .decimal ((Decimal.read rest).getD 0) else
   if s.startsWith "s" then .text rest else if s.startsWith "n" then .nat rest.toNat! else if s.startsWith "i" then .int rest.toInt!
   else if s.startsWith "b" then .bool (rest == "t") else if s.startsWith "x" then .bytes ((postgres.bytesIn ("\\x" ++ rest).toUTF8).getD .empty) else .null
-tsu function next -> limit (most : nat) | ask (sql : text, values : postgres.Values) | begin | commit | rollback | undo | done writes steps :=
+/-- `$1` and so on in a text from outside, as the values that belong there. -/
+def sqlOf (text : String) (values : postgres.Values) : postgres.Sql := match text.splitOn "$" with
+  | [] => .unchecked ""
+  | first :: rest => rest.foldl (init := .unchecked first) fun out piece =>
+    let n := (piece.takeWhile Char.isDigit).toString
+    if n.isEmpty then out ++ .unchecked ("$" ++ piece) else sql!"{out}{values[n.toNat! - 1]?.getD .null}{postgres.Sql.unchecked (piece.drop n.length).toString}"
+tsu function next -> limit (most : nat) | ask (sql : postgres.Sql) | begin | commit | rollback | undo | done writes steps :=
   match steps with
   | [] => done []
   | s :: rest => match s.splitOn "\t" with
-    | "q" :: sql :: values => ask sql (values.map valueIn) rest
+    | "q" :: sql :: values => ask (sqlOf sql (values.map valueIn)) rest
     | ["limit", n] => limit n.toNat! rest
     | ["begin"] => begin rest | ["commit"] => commit rest | ["rollback"] => rollback rest | _ => undo rest
 def shown (r : postgres.Rows) : String :=

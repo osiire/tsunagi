@@ -163,13 +163,15 @@ open postgres in
 open postgres in
 #eval let p := problemIn "C42601\\x00Mno\\x00Px\\x00\\x00".toUTF8; IO.println s!"= {p.text}|{p.position}"
 open postgres in
-#eval IO.println s!"= {["Guest", "a\\"b", "x\\"; drop table t --", "日本", "", "a\\x00b", String.ofList (List.replicate 63 'a'), String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 32 'é')].map fun s => ((quoted s).map fun q => if q.length > 60 then s!"{q.length}" else q).getD "-"}"
+#eval IO.println s!"= {["Guest", "a\\"b", "x\\"; drop table t --", "日本", "", "a\\x00b", String.ofList (List.replicate 63 'a'), String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 32 'é')].map fun s => ((quoted s).map Sql.text |>.map fun q => if q.length > 60 then s!"{q.length}" else q).getD "-"}"
 open postgres in
 #eval IO.println s!"= {[[], [("statement_timeout", "5"), ("search_path", "")], [("", "x")], [("a\\x00b", "x")], [("a", "x\\x00user\\x00y")], [("TimeZone", "x")], [("DATESTYLE", "x")], [("client_encoding", "x")], [("bytea_output", "x")], [("options", "x")], [("replication", "x")], [("user", "x")], [("database", "x")], [("_pq_.a", "x")], [("a", String.ofList (List.replicate 9000 'a'))]].map fun l => match hello "u" "d" l with | .ok b => s!"{b.size}" | .error e => e}"
 """ + "".join(f"#eval IO.println s!\"= {{repr ((postgres.Column.read (some {lean(b)}) : Option ({t})))}}\"\n" for t, b, _ in LISTS) + """
 open postgres in
 #eval IO.println s!"= {(Value.list [.nat 1, .null, .text "NULL", .text "", .bool true, .bytes ⟨#[1]⟩, .list [], .list [.int (-1), .text "{}"], .json (.object [("a", .list [1.5, .null])])]).written.map fun b => hex.encode b |> String.fromUTF8!}"
 #print axioms Tsunagi.postgres.take_message
+#print axioms Tsunagi.postgres.Sql.text_with
+#print axioms Tsunagi.postgres.Sql.count_values
 """, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
         got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
         want = [f"{hashlib.sha256(b).hexdigest()} {sha(b, b[::-1]).hex()} {base64.b64encode(b).decode()} (some {b.hex()})" for b in datas]
@@ -183,10 +185,10 @@ open postgres in
                  "[" + ", ".join([str(plain), str(plain + 18 + 2 + 12 + 1), "a setting needs a name"] + ["there is a zero in a name or a setting"] * 2 + cannot + ["the names and the settings are too long"]) + "]"]
         want += [w for *_, w in LISTS] + ["(some " + br'{"1",NULL,"NULL","","t","\\x01",{},{"-1","{}"},"{\"a\":[15e-1,null]}"}'.hex() + ")"]
         check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
-        l = [l for l in out.splitlines() if "depends on axioms" in l]; check("the proof uses only the three axioms", len(l) == 1 and all(set(x.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for x in l), out[-900:])
+        l = [l for l in out.splitlines() if "depends on axioms" in l]; check("the proofs use only the three axioms", len(l) + out.count("does not depend on any axioms") == 3 and all(set(x.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for x in l), out[-900:])
 
         # What must not build.
-        PART = """tsu part save (conn : postgres.ready, sql : text, values : postgres.Values) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
+        PART = """tsu part save (conn : postgres.ready, sql : postgres.Sql) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
   postgres.begin seconds=5
     | lost => return lost
   postgres.queryIn seconds=5
@@ -202,7 +204,7 @@ open postgres in
 """
         ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
 
-        EARS = """tsu part hear_ (conn : postgres.ready, channels : texts, values : postgres.Values) -> done
+        EARS = """tsu part hear_ (conn : postgres.ready, channels : texts, sql : postgres.Sql) -> done
   postgres.listen seconds=5
     | refused => postgres.close; return done
     | lost => return done
@@ -213,26 +215,44 @@ open postgres in
   return done
 """
         ok, out = build.check(d, "right", EARS, HEAD); check("to listen builds", ok, out)
-        for n, a, b, words in [("a question while it listens", "  postgres.waitNotices", "  postgres.query sql=\"select 1\" seconds=5\n    | lost | refused => return done\n  postgres.waitNotices", "postgres.listening"), ("nobody asks whether it is lost", "seconds=5\n    | lost => return done\n    | none", "seconds=5\n    | none", "lost"), ("the ears stay open", "  postgres.closeListening\n  return done\n", "  return done\n", "postgres.listening")]:
+        for n, a, b, words in [("a question while it listens", "  postgres.waitNotices", "  postgres.query seconds=5\n    | lost | refused => return done\n  postgres.waitNotices", "postgres.listening"), ("nobody asks whether it is lost", "seconds=5\n    | lost => return done\n    | none", "seconds=5\n    | none", "lost"), ("the ears stay open", "  postgres.closeListening\n  return done\n", "  return done\n", "postgres.listening")]:
             assert a in EARS; ok, out = build.check(d, "wrong", EARS.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
 
         # Plans in Lean, with a function in place of the server.
+        # `sql!`: what the server gets, and what is wrong at its line. On the left is how it is written in Lean.
+        SQL = [(r"select {name} {1}", "select $1 $2"), (r"a{1}b{2}{3}4", "a $1 b $2 $3 4"), (r"{1}::int", "$1::int"), (r"({1},{2})", "($1,$2)"), (r"'it''s' {1}", "'it''s' $1"), (r"'\{1}' {1}", "'{1}' $1"), (r"e'a\\'b' {1}", r"e'a\'b' $1"), (r"'a\\' {1}", r"'a\' $1"), (r"me'a\\' {1}", r"me'a\' $1"),
+            (r'\"a\"\"b\" {1}', '"a""b" $1'), (r"$$ ' $$ {1}", "$$ ' $$ $1"), (r"$a$ $$ ' $b$ $a$ {1}", "$a$ $$ ' $b$ $a$ $1"), (r"a$b {1}", "a$b $1"), (r"/* ' /* */ ' */ {1}", "/* ' /* */ ' */ $1"), (r"-- '\n{1}", "-- '\n$1"), (r"1 - {1}", "1 - $1"), (r"{part} and {part}", "a = $1 and a = $2"), (r'x {postgres.Sql.join sql!" or " [part, part, part]}', "x a = $1 or a = $2 or a = $3"), (r"{column}", '"C""x"'), (r"é{1}é", "é $1 é"), ("", "")]
+        WRONG = [(t, "between quotation marks") for t in [r"'{1}'", r"'a {1} b'", r'\"{1}\"', r"$$ {1} $$", r"$a$ $$ {1} $a$", r"'''{1}'", r"'\\' '{1}'", r"E'\\'{1}'"]] + [(r"-- {1}", "in a comment"), (r"/* /* */ {1} */", "in a comment"), (r"a = $1", "there are no `$1` here"),
+            (r"'a", "is not closed"), (r"'a''", "is not closed"), (r"$x$ a $$", "is not closed"), (r"a -- b", "ends in a comment"), (r"{fun x : Nat => x}", "failed to synthesize")]
+        ok, out = build.check(d, "sql", "def part : postgres.Sql := sql!\"a = {5}\"\ndef column := (postgres.quoted \"C\\\"x\").get!\ndef name := \"'; drop table t --\"\n" + "".join(f"#eval IO.println s!\"= {{hex.text (sql!\"{t}\" : postgres.Sql).text.toUTF8}} {{(sql!\"{t}\" : postgres.Sql).values.length}}\"\n" for t, _ in SQL)
+            + """/-- Whatever people write, the server gets the same text. -/
+example (n m : String) (a b : Nat) : (sql!"select {n} where {a} = any({[a]})" : postgres.Sql).text = (sql!"select {m} where {b} = any({[b, b]})" : postgres.Sql).text := rfl
+""", HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
+        import re; got = [(bytes.fromhex(l.split(" ")[1]).decode() if l.split(" ")[1] else "", int(l.split(" ")[2])) for l in out.splitlines() if l.startswith("= ")]; want = [(w, len(re.findall(r"\$\d", w))) for _, w in SQL]
+        check(f"{len(want)} texts of sql!", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out)
+        ok, out = build.check(d, "wrongsql", "".join(f"#check (sql!\"{t}\" : postgres.Sql)\n" for t, _ in WRONG), HEAD); said = {}
+        for m in re.finditer(r"wrongsql\.lean:(\d+):\d+: error[^\n]*", out): said.setdefault(int(m[1]) - HEAD.count("\n") - 1, m[0])
+        check(f"{len(WRONG)} that are wrong", all(w in said.get(i, "") for i, (_, w) in enumerate(WRONG)), [(t, said.get(i)) for i, (t, w) in enumerate(WRONG) if w not in said.get(i, "")])
+        for n, t in [("a text that was put together", 's!"select {1}"'), ("a text", '"select 1"'), ("a text in brackets", '⟨"select 1"⟩'), ("two texts", '("a" ++ "b")')]:
+            ok, out = build.check(d, "wrong", f"def f : postgres.Db postgres.Rows := postgres.Db.query {t}\n", HEAD); check("refused: " + n, not ok and "postgres.Sql" in out, out)
+        ok, out = build.check(d, "wrong", "tsu function f (name : text) -> ok (sql : text) := ok (\"select \" ++ name)\ntsu part p (conn : postgres.ready, name : text) -> done (conn : postgres.ready) | gone\n  f\n  postgres.query seconds=5\n    | lost => return gone\n    | refused | rows => return done\n", HEAD); check("refused: a text in a part", not ok and "needs sql: postgres.Sql, but 'sql' is text" in out, out)
+
         PLAN = """def take (n : Nat) : postgres.Db Nat := do
-  let some have_ ← postgres.Db.one? "select" [] (·.get 0) | .failed "nothing there"
+  let some have_ ← postgres.Db.one? sql!"select" (·.get 0) | .failed "nothing there"
   if have_ < n then .failed s!"only {have_}"
-  match ← postgres.Db.tryQuery "update" [.nat (have_ - n)] with
+  match ← postgres.Db.tryQuery sql!"update {have_ - n}" with
   | .ok _ => return have_ - n
   | .error p => return p.code.length
-def one (s : Nat) (sql : String) (values : postgres.Values) : Except postgres.Problem postgres.Rows × Nat :=
-  if sql == "select" then (.ok (.of (if s == 0 then [] else if s == 1 then [[.nat 1], [.nat 1]] else [[.nat s]])), s)
-  else if s == 50 then (.error { code := "23505" }, s) else (.ok (.of [] "UPDATE 1"), match values with | [.nat n] => n | _ => 0)
+def one (s : Nat) (sql : postgres.Sql) : Except postgres.Problem postgres.Rows × Nat :=
+  if sql.text == "select" then (.ok (.of (if s == 0 then [] else if s == 1 then [[.nat 1], [.nat 1]] else [[.nat s]])), s)
+  else if s == 50 then (.error { code := "23505" }, s) else (.ok (.of [] "UPDATE 1"), match sql.values with | [.nat n] => n | _ => 0)
 #eval IO.println s!"= {[(30, 100), (30, 20), (30, 0), (0, 1), (20, 50)].map fun (n, s) => match (take n).pretend one s with | (.ok a, s) => s!"{a}/{s}" | (.error e, s) => s!"{e}/{s}"}"
 def spend (n : Nat) : postgres.Db Nat := do
-  let left ← postgres.Db.change "a" [.nat n]
+  let left ← postgres.Db.change sql!"a {n}"
   if left < n then .failed "too much"
   return left - n
-theorem spend_ok {σ : Type} (answer : σ → String → postgres.Values → Except postgres.Problem postgres.Rows × σ) (s : σ) (n m : Nat)
-    (h : ((spend n).pretend answer s).1 = .ok m) : ∃ rows t, answer s "a" [.nat n] = (.ok rows, t) ∧ rows.count = m + n := by
+theorem spend_ok {σ : Type} (answer : σ → postgres.Sql → Except postgres.Problem postgres.Rows × σ) (s : σ) (n m : Nat)
+    (h : ((spend n).pretend answer s).1 = .ok m) : ∃ rows t, answer s sql!"a {n}" = (.ok rows, t) ∧ rows.count = m + n := by
   simp only [spend, postgres.Db.change, postgres.Db.query, bind, pure, postgres.Db.bind, postgres.Db.pretend] at h
   split at h
   · rename_i rows t e
@@ -248,7 +268,7 @@ example (f : Nat → postgres.Db Nat) : (do let a ← postgres.Db.undone 5; let 
         ok, out = build.check(d, "plans", PLAN, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
         check("plans without a server, and a proof about one", ok and "= [70/70, only 20/20, nothing there/0, the database has more than one row where there should be one/1, 5/50]" in out and "= 5/7" in out, out)
         SAVE = """tsu plans sums of Nat
-def two : sums.Plan := do return (← postgres.Db.change "a") + (← postgres.Db.change "b")
+def two : sums.Plan := do return (← postgres.Db.change sql!"a") + (← postgres.Db.change sql!"b")
 tsu function make -> ok (plan : sums.Plan) := ok two
 tsu part both -> done | not
   make
@@ -281,7 +301,7 @@ tsu part both -> done | not
     seen = set()
     for _ in range(5): _, s = once(d, login=Server.scram); seen.add(s.got.split(b"r=")[1][:24])
     check("another number each time", len(seen) == 5, seen)
-    (out, code, _), s = once(d, q("select", "s$1'; drop", "0", "n5", "i-5", "bf", "x00ff"))
+    (out, code, _), s = once(d, q("select $1 $2 $3 $4 $5 $6", "s$1'; drop", "0", "n5", "i-5", "bf", "x00ff"))
     check("values", s.asked[0][1] == b"\0\0\0\0\0\6" + b"".join(struct.pack("!i", -1) if v is None else struct.pack("!I", len(v)) + v for v in [b"$1'; drop", None, b"5", b"-5", b"f", b"\\x00ff"]) + b"\0\0", s.asked)
     (out, code, _), s = once(d, login=Server.scram, password="other"); check("a wrong password", code == 3 and "28P01" in out, out)
     for p, n in [("", "no password"), ("ü", "a password that is not ASCII")]:

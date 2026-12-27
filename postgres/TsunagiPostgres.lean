@@ -1,4 +1,5 @@
 module
+public import TsunagiPostgres.Sql
 public import TsunagiPostgres.Connect
 public import TsunagiPostgres.Pool
 public import TsunagiPostgres.Settings

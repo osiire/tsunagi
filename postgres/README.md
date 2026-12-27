@@ -19,8 +19,8 @@ public import TsunagiPostgres
 public section
 open Tsunagi
 
-tsu function adding (name : text) -> ok (sql : text, values : postgres.Values) :=
-  ok "insert into guest (name) values ($1) returning id, name" [.text name]
+tsu function adding (name : text) -> ok (sql : postgres.Sql) :=
+  ok sql!"insert into guest (name) values ({name}) returning id, name"
 /-- Every column says what it should be. -/
 tsu function reading (rows : postgres.Rows) -> ok (text : text) | bad :=
   match rows.one fun row => do let id : Nat ← row.get 0; let name : String ← row.get 1; return s!"{id}: {name}\n" with
@@ -71,7 +71,7 @@ tsu main
 - `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. If the server says them, there are also `hint`, `position` (where in the SQL text, counted in signs from 1), `table`, `column`, and `context`, which can have many lines. `problem.text` is for people, with the first three, the position and the hint.
 - `lost`: the connection is closed. After a `query` that changes something **nobody knows whether it was done**. A transaction that was not yet at `commit` is not kept.
 - `unknown` is the same for `commit`: it may be kept, or not. To do it again could do it twice. Give what you save a key of its own, and look whether it is there.
-- `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too: for one connection with `query sql="set statement_timeout = 5000"`, for the pool with `settings`, see below.
+- `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too: for one connection with `query` and `sql!"set statement_timeout = 5000"`, for the pool with `settings`, see below.
 - What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
 - An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
 - Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger/Main.lean` shows how to.
@@ -81,14 +81,14 @@ tsu main
 What to ask next often depends on the last answer. That can be written in plain Lean, with `do`. A `postgres.Db α` only says what to ask, and what to make of the answers. It is a value, and nothing happens in it:
 
     def cents (name : String) : postgres.Db Nat := do
-      match ← postgres.Db.one? "select cents from purse where name = $1" [.text name] (·.get 0) with
+      match ← postgres.Db.one? sql!"select cents from purse where name = {name}" (·.get 0) with
       | some n => return n
       | none => .failed s!"there is no {name}"
 
     def move (a b : String) (n : Nat) : postgres.Db Nat := do
       if (← cents a) < n then .failed s!"{a} has not so much"
       for (name, change) in [(a, -(n : Int)), (b, (n : Int))] do
-        let _ ← postgres.Db.change "update purse set cents = cents + $2::bigint where name = $1" [.text name, .int change]
+        let _ ← postgres.Db.change sql!"update purse set cents = cents + {change}::bigint where name = {name}"
       cents a
 
     tsu plans moves of nat
@@ -170,17 +170,32 @@ and nobody hears it before the transaction is kept, or at all if it is not. Who 
 
 `../programs/Calendar/Postgres.lean` does all of this.
 
-## Values
+## Questions and their values
 
-They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. Numbers with a point, arrays, JSON, dates and times are below. All else, such as a `uuid`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::numeric`. One must not put the SQL text together from what others have sent; nothing here prevents that.
+A question is a `postgres.Sql`, and is written with `sql!`:
 
-The name of a table or a column cannot be a value. If it is known only when the program runs, for example the column to sort by, `postgres.quoted name` makes a part of the SQL text of it, with `"` around it, or `none` if it cannot be a name. Nothing in it is read as SQL, and it is taken as it stands: `Guest` is not `guest`. Whether somebody may see that column is another question, so better choose from a list of your own.
+    sql!"select name from guest where age > {age} and town = {town}"
+
+**What stands in `{}` never becomes a part of the SQL text.** The server gets `... age > $1 and town = $2`, and the values beside it. So whatever people write, nobody can write SQL with it, and it is proved that the text is the same for all values (`Sql.text_with`). A `String` is no `Sql`: what was put together with `s!"..."` or `++` is an error where it is asked.
+
+- In `{}` can be a `String`, `Nat`, `Int`, `Bool`, `ByteArray`, what is below, a `List` or an `Array` of these, and an `Option`, where `none` is NULL. A `postgres.Value` can stand there too: `.text name`, `.nat 3`, `.null` and so on.
+- A value needs no quotation marks. In `'{name}'` it would be only text, so that is an error, as are a `'` that is not closed, and `$1`. For a `{` in the text write `\{`.
+- **Another `sql!` in `{}` becomes a part of the question**, with its own values. So a search with as many conditions as there are words is
+
+      let conditions := words.map fun word => sql!"strpos(key, {word}) > 0"
+      sql!"select {columns} from memo where {postgres.Sql.join sql!" and " conditions}"
+
+  with `def columns : postgres.Sql := sql!"id, text"`. `join` of an empty list is an empty text, so there must be one condition at least, such as `true`.
+- The name of a table or a column cannot be a value. If it is known only when the program runs, for example the column to sort by, `postgres.quoted name` makes a `Sql` of it, with `"` around it, or `none` if it cannot be a name. It is taken as it stands: `Guest` is not `guest`. Whether somebody may see that column is another question, so better choose from a list of your own.
+- PostgreSQL finds out from the place where a value stands what it is. Sometimes it needs help: `{n}::numeric`. The same value in two places is two values for it, so both may need that.
+- `postgres.Sql.unchecked text` takes a text as it is. It is for SQL that comes from a file of your own, and the only way around all this: so look for that word when you read a program. With a text from outside, whoever sent it can do all that the program may do.
+- `sql.text` and `sql.values` are what the server gets.
 
 `rows.all` reads all rows, `rows.one` the only one, and both give `none` if something is not as expected. In a row, `row.get 0` gives the first column as what is wanted there: `String`, `Nat`, `Int`, `Bool`, `ByteArray`, and an `Option` of these if it can be NULL. A `String` is whatever PostgreSQL writes. `rows.count` says how many rows were changed or found, and `rows.names` has the names of the columns.
 
 ### Numbers with a point
 
-| In PostgreSQL | read as | written with |
+| In PostgreSQL | read as | as a `Value`, if one is needed |
 |---|---|---|
 | `numeric` | `Decimal`, which is exact. See `../Tsunagi/README.md` | `.decimal d` |
 | `double precision`, `real` | `Float` | `.float f` |
@@ -193,24 +208,24 @@ The name of a table or a column cannot be a value. If it is known only when the 
 
 ### Arrays and JSON
 
-| In PostgreSQL | read as | written with |
+| In PostgreSQL | read as | as a `Value` |
 |---|---|---|
 | `int[]`, `text[]` and all others | `List Nat`, `List String` and so on, or `Array` | `.list [.nat 1, .nat 2]` |
 | an array with NULL in it | `List (Option Nat)` | `.list [.nat 1, .null]` |
 | `int[][]` | `List (List Nat)` | `.list [.list [.nat 1], .list [.nat 2]]` |
 | `json`, `jsonb` | `json.Value` | `.json j` |
 
-- Many values at once need only one `$1`: `select name from guest where id = any($1)` with `.list (ids.map .nat)`. An empty list is right too, and then finds nothing. If the server cannot see what the elements are, say it: `$1::int[]`.
+- Many values at once are one list: `sql!"select name from guest where id = any({ids})"`. An empty list is right too, and then finds nothing. If the server cannot see what the elements are, say it: `{ids}::int[]`.
 - An array with NULL in it, or with more dimensions than the type in Lean, is `none`, and not read as something else. An array that does not begin to count at 1 loses that.
 - `json.Value` is that of `Tsunagi.Data`, see `../http/README.md` for how to take it apart: `do let j : json.Value ← row.get 0; (← j.field "name").asText`. Its limits hold here too, and what goes beyond them is `none`.
-- `.json .null` is the `null` of JSON, and `.null` is NULL. To tell them apart when reading, take `Option json.Value`: it is `some .null` for the first, and `none` for the second.
+- `json.Value.null` in `{}` is the `null` of JSON, and an `Option` that is `none` is NULL. To tell them apart when reading, take `Option json.Value`: it is `some .null` for the first, and `none` for the second.
 - `jsonb` does not take a text with a zero in it (`\u0000`), and says so (`22P05`).
 
 ### Dates and times
 
 They are those of `Std.Time`, which comes with Lean:
 
-| In PostgreSQL | read as | written with |
+| In PostgreSQL | read as | as a `Value` |
 |---|---|---|
 | `date` | `Std.Time.PlainDate` | `.date d` |
 | `time` | `Std.Time.PlainTime` | `.time t` |

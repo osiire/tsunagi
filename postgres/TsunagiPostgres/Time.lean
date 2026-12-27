@@ -1,5 +1,5 @@
 module
-public import TsunagiPostgres.Values
+public import TsunagiPostgres.Sql
 public import Tsunagi.Data.Date
 /-! Dates and times, as the types of `Std.Time`, which comes with Lean. Only its values and its calculations are used here. What it has to ask the
 computer for the time or for its time zone goes past Tsunagi.
@@ -64,6 +64,11 @@ def momentIn (s : String) : Option Timestamp := do
     | _, _ => none
   return (DateTime.ofPlainDateTimeWithZone ⟨← dateIn d, ← timeIn t⟩ .UTC).toTimestamp.subSeconds (.ofInt offset)
 
+instance : Param PlainDate := ⟨.date⟩
+instance : Param PlainTime := ⟨.time⟩
+instance : Param PlainDateTime := ⟨.plain⟩
+instance : Param Timestamp := ⟨.moment⟩
+instance : Param DateTime := ⟨.zoned⟩
 instance : Column PlainDate where read b := (textIn b).bind dateIn
 instance : Column PlainTime where read b := (textIn b).bind timeIn
 instance : Column PlainDateTime where read b := (textIn b).bind plainIn

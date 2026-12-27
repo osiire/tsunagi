@@ -1,5 +1,5 @@
 module
-public import TsunagiPostgres.Values
+public import TsunagiPostgres.Sql
 public import Tsunagi.Data.ReadJson
 /-! Arrays of PostgreSQL as lists, and `json` and `jsonb` as `json.Value`. How a list is written is in `Values.lean`. -/
 
@@ -8,6 +8,7 @@ namespace Tsunagi.postgres
 
 /-- For a `json` or a `jsonb`. `.json .null` is the `null` of JSON, and `.null` is NULL. -/
 def Value.json (j : Tsunagi.json.Value) : Value := .text j.line
+instance : Param Tsunagi.json.Value := ⟨.json⟩
 instance : Column Tsunagi.json.Value where read b := (textIn b).bind Tsunagi.json.read
 
 /-- Where the element that begins at `i` ends: the next `,` or `}` that is neither in marks nor in an array within this one. -/

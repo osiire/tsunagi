@@ -18,16 +18,15 @@ tsu function wanted (arguments : texts) -> open_ (name : text, amount : nat) | m
   | ["list"] => list
   | _ => wrong usage_
 
-tsu function table -> ok (sql : text, values : postgres.Values) :=
-  ok "create table if not exists account (name text primary key, amount bigint not null constraint enough check (amount >= 0))" []
-tsu function opening (name : text, amount : nat) -> ok (sql : text, values : postgres.Values) := ok "insert into account values ($1, $2)" [.text name, .nat amount]
-def changeBy (name : String) (amount : Int) : postgres.Values := [.text name, .int amount]
+tsu function table -> ok (sql : postgres.Sql) :=
+  ok sql!"create table if not exists account (name text primary key, amount bigint not null constraint enough check (amount >= 0))"
+tsu function opening (name : text, amount : nat) -> ok (sql : postgres.Sql) := ok sql!"insert into account values ({name}, {amount})"
+def changeBy (name : String) (amount : Int) : postgres.Sql := sql!"update account set amount = amount + {amount} where name = {name}"
 /-- Both changes, that of the name which comes first before the other: else a move from A to B and one from B to A could wait for each other. -/
-tsu function changes (name : text, to : text, amount : nat) -> ok (sql : text, first : postgres.Values, second : postgres.Values) :=
+tsu function changes (name : text, to : text, amount : nat) -> ok (first : postgres.Sql, second : postgres.Sql) :=
   let less := changeBy name (-amount); let more := changeBy to amount
-  let sql := "update account set amount = amount + $2 where name = $1"
-  if name ≤ to then ok sql less more else ok sql more less
-tsu function listing -> ok (sql : text, values : postgres.Values) := ok "select name, amount from account order by name" []
+  if name ≤ to then ok less more else ok more less
+tsu function listing -> ok (sql : postgres.Sql) := ok sql!"select name, amount from account order by name"
 
 tsu function oneRow (rows : postgres.Rows) -> yes | no := if rows.count == 1 then yes else no
 tsu function show_ (rows : postgres.Rows) -> ok (text : text) | bad :=
@@ -46,7 +45,7 @@ tsu function notOurs -> ok (text : text) := ok "the table is not ours\n"
 namespace bank
 
 /-- One of the two changes; `no`: there is no such account, or not so much in it, and nothing was kept. -/
-tsu part changeOne (conn : postgres.begun, sql : text, values : postgres.Values) -> done (conn : postgres.begun) | no (conn : postgres.ready, text : text) | lost (why : text)
+tsu part changeOne (conn : postgres.begun, sql : postgres.Sql) -> done (conn : postgres.begun) | no (conn : postgres.ready, text : text) | lost (why : text)
   postgres.queryIn seconds=10
     | lost => return lost
     | refused =>
@@ -67,10 +66,10 @@ tsu part transfer (conn : postgres.ready, name : text, to : text, amount : nat) 
   postgres.begin seconds=10
     | lost => return lost
   changes
-  changeOne values=first
+  changeOne sql=first
     | no => return no
     | lost => return lost
-  changeOne values=second
+  changeOne sql=second
     | no => return no
     | lost => return lost
   postgres.commit seconds=10

@@ -13,9 +13,9 @@ inductive Db (α : Type) where
   | undone (a : α)
   /-- Ends here without an `α`, and nothing is kept. -/
   | failed (why : String)
-  | ask (sql : String) (values : Values) (next : Rows → Db α)
+  | ask (sql : Sql) (next : Rows → Db α)
   /-- Goes on if it is refused. -/
-  | attempt (sql : String) (values : Values) (next : Except Problem Rows → Db α)
+  | attempt (sql : Sql) (next : Except Problem Rows → Db α)
 
 namespace Db
 variable {α β : Type}
@@ -24,14 +24,14 @@ variable {α β : Type}
 def dropped : Db α → Db α
   | .done a | .undone a => .undone a
   | .failed why => .failed why
-  | .ask sql values next => .ask sql values fun r => (next r).dropped
-  | .attempt sql values next => .attempt sql values fun r => (next r).dropped
+  | .ask sql next => .ask sql fun r => (next r).dropped
+  | .attempt sql next => .attempt sql fun r => (next r).dropped
 def bind : Db α → (α → Db β) → Db β
   | .done a, f => f a
   | .undone a, f => (f a).dropped
   | .failed why, _ => .failed why
-  | .ask sql values next, f => .ask sql values fun r => (next r).bind f
-  | .attempt sql values next, f => .attempt sql values fun r => (next r).bind f
+  | .ask sql next, f => .ask sql fun r => (next r).bind f
+  | .attempt sql next, f => .attempt sql fun r => (next r).bind f
 instance : Monad Db where
   pure := .done
   bind := .bind
@@ -39,47 +39,47 @@ instance : Monad Db where
 theorem bind_done (x : Db α) : x.bind .done = x := by
   induction x with
   | done | undone | failed => rfl
-  | ask _ _ _ h | attempt _ _ _ h => simp only [bind, h]
+  | ask _ _ h | attempt _ _ h => simp only [bind, h]
 theorem dropped_dropped (x : Db α) : x.dropped.dropped = x.dropped := by
   induction x with
   | done | undone | failed => rfl
-  | ask _ _ _ h | attempt _ _ _ h => simp only [dropped, h]
+  | ask _ _ h | attempt _ _ h => simp only [dropped, h]
 theorem dropped_bind (x : Db α) (f : α → Db β) : x.dropped.bind f = (x.bind f).dropped := by
   induction x with
   | done | failed => rfl
   | undone => simp only [dropped, bind, dropped_dropped]
-  | ask _ _ _ h | attempt _ _ _ h => simp only [dropped, bind, h]
+  | ask _ _ h | attempt _ _ h => simp only [dropped, bind, h]
 theorem bind_bind {γ : Type} (x : Db α) (f : α → Db β) (g : β → Db γ) : (x.bind f).bind g = x.bind fun a => (f a).bind g := by
   induction x with
   | done | failed => rfl
   | undone => simp only [bind, dropped_bind]
-  | ask _ _ _ h | attempt _ _ _ h => simp only [bind, h]
+  | ask _ _ h | attempt _ _ h => simp only [bind, h]
 instance : LawfulMonad Db := .mk' Db (id_map := bind_done) (pure_bind := fun _ _ => rfl) (bind_assoc := bind_bind)
 
-/-- Asks one thing: `$1` and so on in `sql` stand for `values`. If it is refused, all ends there, and nothing is kept. -/
-def query (sql : String) (values : Values := []) : Db Rows := .ask sql values .done
+/-- Asks one thing, written with `sql!".."`. If it is refused, all ends there, and nothing is kept. -/
+def query (sql : Sql) : Db Rows := .ask sql .done
 /-- The same, but if it is refused, only this one thing is not done, and it goes on. It sets a mark before, and so asks the server two things more. -/
-def tryQuery (sql : String) (values : Values := []) : Db (Except Problem Rows) := .attempt sql values .done
+def tryQuery (sql : Sql) : Db (Except Problem Rows) := .attempt sql .done
 /-- How many rows were changed. -/
-def change (sql : String) (values : Values := []) : Db Nat := return (← query sql values).count
+def change (sql : Sql) : Db Nat := return (← query sql).count
 /-- Says `text` to all who listen to this channel (`postgres.listen`), but only once the plan is done and kept. Two times the same in one plan is said once. It has less than 8000 bytes. Whoever can connect to the database can listen, whatever they may read otherwise. -/
-def notify (channel text : String) : Db Unit := do let _ ← query "select pg_notify($1, $2)" [.text channel, .text text]
+def notify (channel text : String) : Db Unit := do let _ ← query sql!"select pg_notify({channel}, {text})"
 /-- All rows, each read with `read`. It fails if one is not as expected. -/
-def all (sql : String) (values : Values) (read : Row → Option α) : Db (List α) := do
-  match (← query sql values).all read with | some l => return l | none => .failed "the database has a row that is not as expected"
+def all (sql : Sql) (read : Row → Option α) : Db (List α) := do
+  match (← query sql).all read with | some l => return l | none => .failed "the database has a row that is not as expected"
 /-- The only row, or `none` if there is no row. It fails if there are more, or if it is not as expected. -/
-def one? (sql : String) (values : Values) (read : Row → Option α) : Db (Option α) := do
-  match ← all sql values read with | [] => return none | [a] => return some a | _ => .failed "the database has more than one row where there should be one"
+def one? (sql : Sql) (read : Row → Option α) : Db (Option α) := do
+  match ← all sql read with | [] => return none | [a] => return some a | _ => .failed "the database has more than one row where there should be one"
 
 /-- What becomes of it if `answer` answers in place of a server, for tests and proofs. `σ` is what that one remembers. What `answer` has
 done is never taken back: that only PostgreSQL does. -/
-def pretend {σ : Type} (answer : σ → String → Values → Except Problem Rows × σ) : Db α → σ → Except String α × σ
+def pretend {σ : Type} (answer : σ → Sql → Except Problem Rows × σ) : Db α → σ → Except String α × σ
   | .done a, s | .undone a, s => (.ok a, s)
   | .failed why, s => (.error why, s)
-  | .ask sql values next, s => match answer s sql values with
+  | .ask sql next, s => match answer s sql with
     | (.ok rows, s) => (next rows).pretend answer s
     | (.error p, s) => (.error p.text, s)
-  | .attempt sql values next, s => let (r, s) := answer s sql values; (next r).pretend answer s
+  | .attempt sql next, s => let (r, s) := answer s sql; (next r).pretend answer s
 
 end Db
 
@@ -108,17 +108,17 @@ macro_rules
 namespace $name
 $named
 abbrev Plan := Tsunagi.postgres.Db $type
-tsu function step (plan : Plan) -> ask (sql : text, values : Tsunagi.postgres.Values) | attempt (sql : text, values : Tsunagi.postgres.Values) | done (result : $result:ident) | undone (result : $result:ident) | failed (why : text) :=
+tsu function step (plan : Plan) -> ask (sql : Tsunagi.postgres.Sql) | attempt (sql : Tsunagi.postgres.Sql) | done (result : $result:ident) | undone (result : $result:ident) | failed (why : text) :=
   match plan with
-  | .ask sql values _ => ask sql values
-  | .attempt sql values _ => attempt sql values
+  | .ask sql _ => ask sql
+  | .attempt sql _ => attempt sql
   | .done a => done a
   | .undone a => undone a
   | .failed why => failed why
 tsu function went (plan : Plan, rows : Tsunagi.postgres.Rows) -> ok (plan : Plan) :=
-  ok (match plan with | .ask _ _ next => next rows | .attempt _ _ next => next (.ok rows) | plan => plan)
+  ok (match plan with | .ask _ next => next rows | .attempt _ next => next (.ok rows) | plan => plan)
 tsu function wentNot (plan : Plan, problem : Tsunagi.postgres.Problem) -> ok (plan : Plan) :=
-  ok (match plan with | .attempt _ _ next => next (.error problem) | plan => plan)
+  ok (match plan with | .attempt _ next => next (.error problem) | plan => plan)
 
 /-- all of the plan in one transaction, which begins together with the first question. `failed`: the plan said so. `refused`: the server did. After both, and after `lost`, nothing is kept. `unknown`: it
 broke at the end, and nobody knows. `seconds` is for each question -/

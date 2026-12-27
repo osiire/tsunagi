@@ -14,22 +14,20 @@ namespace memoTable
 
 /-- Numbers of PostgreSQL end there. No memo has a larger one. -/
 def largest : Nat := 9223372036854775807
-def columns : String := "id, made, changed, rev, trash, text"
+def columns : postgres.Sql := sql!"id, made, changed, rev, trash, text"
 def memoIn (row : postgres.Row) : Option Memo := return ⟨← row.get 0, ← row.get 1, ← row.get 2, ← row.get 3, ← row.get 4, ← row.get 5⟩
 
 /-! What is asked, in plain Lean. Each of these is one transaction. -/
 
 /-- One memo. -/
-def get (id : Nat) (more : String := "") : postgres.Db (Option Memo) :=
-  postgres.Db.one? s!"select {columns} from memo where id = $1{more}" [.nat (min id largest)] memoIn
-/-- How many have all words of the search, and `perPage` of them. The words are values: in the SQL text is only how many there are. -/
+def get (id : Nat) (more : postgres.Sql := sql!"") : postgres.Db (Option Memo) :=
+  postgres.Db.one? sql!"select {columns} from memo where id = {min id largest}{more}" memoIn
+/-- How many have all words of the search, and `perPage` of them. In the SQL text is only how many words there are. -/
 def search (q : String) (trash : Bool) (skip : Nat) : postgres.Db Found := do
   let words := wordsOf q
-  let those := "from memo where trash = $1" ++ String.join ((List.range words.length).map fun i => s!" and strpos(key, ${i + 2}) > 0")
-  let values := .bool trash :: words.map .text
-  let total ← postgres.Db.one? s!"select count(*) {those}" values (·.get 0)
-  let memos ← postgres.Db.all s!"select {columns} {those} order by changed desc, id desc offset ${words.length + 2} limit ${words.length + 3}"
-    (values ++ [.nat (min skip largest), .nat perPage]) memoIn
+  let those := sql!"from memo where {postgres.Sql.join sql!" and " (sql!"trash = {trash}" :: words.map fun word => sql!"strpos(key, {word}) > 0")}"
+  let total ← postgres.Db.one? sql!"select count(*) {those}" (·.get 0)
+  let memos ← postgres.Db.all sql!"select {columns} {those} order by changed desc, id desc offset {min skip largest} limit {perPage}" memoIn
   return ⟨total.getD 0, memos⟩
 
 abbrev MaybePage := Option http.Answer
@@ -47,17 +45,16 @@ inductive Done
   | conflict (page : http.Answer)
 /-- Until the end of the transaction nobody else changes this memo: neither another task nor another program. -/
 def doing (act : Action) (now : Nat) : postgres.Db Done := do
-  let x ← match act.id with | some id => get id " for update" | none => pure none
+  let x ← match act.id with | some id => get id sql!" for update" | none => pure none
   match act.on x now with
   | .add text =>
-    let _ ← postgres.Db.query "insert into memo (made, changed, rev, trash, text, key) values ($1, $1, 1, false, $2, $3)" [.nat now, .text text, .text (keyOf text)]
+    let _ ← postgres.Db.query sql!"insert into memo (made, changed, rev, trash, text, key) values ({now}, {now}, 1, false, {text}, {keyOf text})"
     return .goTo "/"
   | .put x to =>
-    let _ ← postgres.Db.query "update memo set changed = $2, rev = $3, trash = $4, text = $5, key = $6 where id = $1"
-      [.nat x.id, .nat x.changed, .nat x.rev, .bool x.trash, .text x.text, .text (keyOf x.text)]
+    let _ ← postgres.Db.query sql!"update memo set changed = {x.changed}, rev = {x.rev}, trash = {x.trash}, text = {x.text}, key = {keyOf x.text} where id = {x.id}"
     return .goTo to
   | .purge id =>
-    let _ ← postgres.Db.query "delete from memo where id = $1" [.nat id]
+    let _ ← postgres.Db.query sql!"delete from memo where id = {id}"
     return .goTo "/trash"
   | .nothing to => .undone (.goTo to)
   | .missing => .undone .missing
@@ -65,8 +62,8 @@ def doing (act : Action) (now : Nat) : postgres.Db Done := do
 
 /-- Makes the table if there is none, and sees whether it is ours. -/
 def table : postgres.Db Nat := do
-  let _ ← postgres.Db.query "create table if not exists memo (id bigint generated always as identity primary key, made bigint not null, changed bigint not null, rev bigint not null, trash boolean not null, text text not null, key text not null)"
-  postgres.Db.change s!"select {columns}, key from memo limit 0"
+  let _ ← postgres.Db.query sql!"create table if not exists memo (id bigint generated always as identity primary key, made bigint not null, changed bigint not null, rev bigint not null, trash boolean not null, text text not null, key text not null)"
+  postgres.Db.change sql!"select {columns}, key from memo limit 0"
 
 /-! And who carries it out. -/
 
