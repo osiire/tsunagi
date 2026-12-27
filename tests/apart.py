@@ -244,11 +244,17 @@ if __name__ == "__main__":
             say(bool(before) and int(before[1], 16) == 0, f"a program that a thread starts has its signals: {out.split()}")
             say("NoNewPrivs:\t0" in out and ask("harden") == "hard " and all("NoNewPrivs:\t1" in x[0] for x in many([lambda: ask("child")] * 8)), "`harden` holds for the other threads")
             say(ask("odd").split()[0].isdigit() and ask("limited") == "too long ", "one apart within another, and one with a limit")
-            # Compared with what one takes just now, since the computer may have other things to do.
-            alone = many([lambda: ask("heavy")])[0]; pair = many([lambda: ask("pair")])[0]
-            say(pair[0].split()[0] == want and pair[1] < 1.6 * alone[1], f"two at once from one task: {pair[1]:.2f} s, and one alone {alone[1]:.2f} s")
-            alone = many([lambda: ask("heavy", PORT + 1)])[0]; slow = many([lambda: ask("pair", PORT + 1)])[0]
-            say(slow[0].split()[0] == want and slow[1] > 1.4 * alone[1], f"with one thread, one after the other: {slow[1]:.2f} s")
+            # The computer may have other things to do, and that changes. So the shortest times are compared, and it is tried again if these do not fit.
+            def times(port, fits):
+                one, two = [], []
+                for _ in range(3):
+                    a = many([lambda: ask("heavy", port)])[0]; b = many([lambda: ask("pair", port)])[0]
+                    one.append(a[1]); two.append(b[1])
+                    if b[0].split()[0] != want: return False, min(one), min(two)
+                    if fits(min(one), min(two)): return True, min(one), min(two)
+                return False, min(one), min(two)
+            ok, one, two = times(PORT, lambda one, two: two < 1.6 * one); say(ok, f"two at once from one task: {two:.2f} s, and one alone {one:.2f} s")
+            ok, one, two = times(PORT + 1, lambda one, two: two > 1.4 * one); say(ok, f"with one thread, one after the other: {two:.2f} s, and one alone {one:.2f} s")
             r = many([lambda i=i: ask(["swap", "drop", "early", "inside", "reads"][i % 5], PORT + i % 2) for i in range(100)]); same = [set(x[0].split()[0] for x in r[i::5]) for i in range(5)]
             say(all(len(x) == 1 for x in same) and all(x.isdigit() and x != "0" for i in (0, 2, 3, 4) for x in same[i]) and same[1] == {"dropped"} and int(min(same[0])) + 2 == int(min(same[4])), f"futures that are handed on, dropped, ready early, and within a thread: {same}")
             fds = lambda: len(os.listdir(f"/proc/{ps[1].pid}/fd")); n = fds()

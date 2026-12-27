@@ -294,8 +294,9 @@ def threads (broken : Nat) : Test Unit := do
 /-- Every job has just one answer, and the bell has rung for each. All that went is here again. -/
 def endThreads (broken : Nat) : Test Unit := do
   let some (crew, bell) := (← get).crew | return
-  for _ in [0:100] do
-    if (← get).got.1 < (← get).jobs then
+  let begun ← IO.monoMsNow
+  -- Something else in epoll may be ready all the time. So this counts the time and not how often it has looked.
+  while (← get).got.1 < (← get).jobs && (← IO.monoMsNow) < begun + 10000 do
       let .ok _ ← (Call.epollCtl (← get).epoll (if (← get).k.is bell (·.watched) then .change else .add) bell 1 77).run | fail "epoll does not take the bell"
       modify fun w => { w with k := w.k.change bell ({ · with watched := true }) }
       let .ok ids ← (Call.epollWait (← get).epoll 1000).run | fail "epoll does not wait"
