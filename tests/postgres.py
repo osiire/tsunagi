@@ -98,6 +98,9 @@ q = lambda sql, *v: "\t".join(["q", sql, *v])
 
 with tempfile.TemporaryDirectory() as d:
     if TLS: certificate(d, "ca"); certificate(d, "leaf", "ca"); trust.update(context=shows(d, "leaf"), pem=open(d + "/ca.pem").read())
+    # First, as this also builds the library anew. What only asks Lean takes it as it lies there.
+    ok, out = build.build(d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Ask.lean").read(), HEAD); check("the program", ok, out)
+    if not ok: sys.exit(1)
     if not TLS:
         # The calculations, compared with Python.
         rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
@@ -114,6 +117,16 @@ open postgres in
 #eval IO.println s!"= {(Column.read (α := Option Nat) none, Column.read (α := Option Nat) (Value.nat 1).written, Column.read (α := Option Nat) (Value.text "x").written, Column.read (α := String) none)}"
 open postgres in
 #eval IO.println s!"= {[Column.read (α := ByteArray) (some "\\\\x0".toUTF8), Column.read (some "\\\\xAB".toUTF8), Column.read (some "00".toUTF8), Column.read (some "\\\\x".toUTF8)].map (·.map (·.size))} {Column.read (α := String) (some ⟨#[0xff]⟩)}"
+open postgres in
+#eval IO.println s!"= {["2026-12-27", "2024-02-29", "0001-01-01", "2026-02-29", "2026-13-01", "2026-00-01", "2026-01-00", "0000-01-01", "infinity", "-infinity", "12026-01-01", "0044-03-15 BC", "2026-1-1", "27.12.2026", "2026-12-27 ", "", "２０２６-01-01"].map fun s => ((Column.read (some s.toUTF8) : Option Std.Time.PlainDate).map dateText).getD "-"}"
+open postgres in
+#eval IO.println s!"= {["01:02:03", "01:02:03.12", "23:59:59.999999", "24:00:00", "23:59:60", "01:60:00", "01:02", "01:02:03.", "01:02:03.1234567", "01:02:03+00", "1:02:03", "-1:02:03", ""].map fun s => ((Column.read (some s.toUTF8) : Option Std.Time.PlainTime).map timeText).getD "-"}"
+open postgres in
+#eval IO.println s!"= {["2026-12-27 01:02:03.5", "2026-12-27 01:02:03+00", "2026-12-27", "infinity", "0044-03-15 01:02:03 BC", "2026-12-27T01:02:03"].map fun s => (Column.read (some s.toUTF8) : Option Std.Time.PlainDateTime).isSome}"
+open postgres in
+#eval IO.println s!"= {["1970-01-01 00:00:00+00", "1970-01-01 09:00:00+09", "1970-01-01 05:30:00.25+05:30", "1969-12-31 20:29:08-03:30:52", "1970-01-01 00:00:00", "infinity", "1970-01-01 00:00:00+", "1970-01-01 00:00:00+9", "1970-01-01 00:00:00+00+00", "1970-01-01 00:00:00+00 BC", "1970-01-01 00:00:00+01:60"].map fun s => (Column.read (some s.toUTF8) : Option Std.Time.Timestamp).map (·.toNanosecondsSinceUnixEpoch.val)}"
+open postgres in
+#eval IO.println s!"= {(Column.read (α := Option Std.Time.Timestamp) none).isSome} {(Column.read (α := Std.Time.Timestamp) none).isSome}"
 #print axioms Tsunagi.postgres.take_message
 """, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
         got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
@@ -121,6 +134,8 @@ open postgres in
         want += [hashlib.pbkdf2_hmac("sha256", p, s, n).hex() for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)]]
         want += [str(b).lower() for b in [True, True, False, False, False, False, False, False, True, False, False]]
         want += ["[(some 12), (some 0), none, none, none]", "[(some -12), (some 3), none] [(some true), (some false), none]", "((some none), ((some (some 1)), (none, none)))", "[none, none, none, (some 0)] none"]
+        want += ["[" + ", ".join(["2026-12-27", "2024-02-29", "0001-01-01"] + ["-"] * 14) + "]", "[" + ", ".join(["01:02:03.000000", "01:02:03.120000", "23:59:59.999999"] + ["-"] * 10) + "]", "[true, false, false, false, false, false]",
+                 "[" + ", ".join(["(some 0)", "(some 0)", "(some 250000000)", "(some 0)"] + ["none"] * 7) + "]", "true false"]
         check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
         check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
 
@@ -151,12 +166,11 @@ open postgres in
             ("two transactions at once", "  postgres.queryIn", "  postgres.begin seconds=5\n    | lost => return lost\n  postgres.queryIn", "postgres.begun")]:
             assert a in PART; ok, out = build.check(d, "wrong", PART.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
 
-    ok, out = build.build(d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Ask.lean").read(), HEAD); check("the program", ok, out)
-    if not ok: sys.exit(1)
     ALL = [q("select"), "begin", q("in", "sx"), "commit", "begin", q("bad"), "begin", "rollback"]
     WANT = "rows 1|NULL;ü| [SELECT 2]\nbegun\nrows  [INSERT 0 1]\nkept\nbegun\nrefused 23505 twice [t_pkey]\nundone\nbegun\nrolled back\n"
     (out, code, _), s = once(d, *ALL, login=Server.scram); check("all of it", (out, code) == (WANT, 0) and s.knows and not s.t.is_alive(), out)
     check("the password is not sent", PASSWORD.encode() not in s.got and b"database\0postgres\0" in s.hello)
+    check("how times are written is settled", b"\0DateStyle\0ISO\0TimeZone\0UTC\0" in s.hello, s.hello)
     (out, code, _), s = once(d, *ALL, login=Server.scram, slices=True); check("byte by byte", (out, code) == (WANT, 0), out)
     seen = set()
     for _ in range(5): _, s = once(d, login=Server.scram); seen.add(s.got.split(b"r=")[1][:24])

@@ -2,7 +2,20 @@
 abbrev Steps := List String
 tsu cell steps : Steps := []
 tsu function start (arguments : texts) -> ok writes steps := ok arguments
+/-- From nanoseconds since the begin of 1970, so that what is tried does not come from our own reading. -/
+def plainOf (n : Int) : Std.Time.PlainDateTime := (Std.Time.DateTime.ofTimestampWithZone (.ofNanosecondsSinceUnixEpoch (.ofInt n)) .UTC).toPlainDateTime
+def timeValue (kind : String) (n : Int) : postgres.Value :=
+  if kind == "D" then .date (plainOf n).date else if kind == "T" then .time (plainOf n).time else if kind == "P" then .plain (plainOf n)
+  else if kind == "M" then .moment (.ofNanosecondsSinceUnixEpoch (.ofInt n))
+  else .zoned (.ofPlainDateTimeWithZone (plainOf n) { offset := .ofSeconds (.ofInt 32400), name := "Asia/Tokyo", abbreviation := "JST", isDST := false })
+/-- Four columns with times, and the same as numbers, which the server has worked out. -/
+def agrees (r : postgres.Row) : Option Bool := do
+  let date : Std.Time.PlainDate ← r.get 0; let time : Std.Time.PlainTime ← r.get 1; let plain : Std.Time.PlainDateTime ← r.get 2; let moment : Std.Time.Timestamp ← r.get 3
+  let l ← [4, 5, 6, 7].mapM fun i => (r.get i : Option Int)
+  let nanos (p : Std.Time.PlainDateTime) : Int := (Std.Time.DateTime.ofPlainDateTimeWithZone p .UTC).toTimestamp.toNanosecondsSinceUnixEpoch.val
+  return l.map (· * 1000) == [nanos ⟨date, ⟨0, 0, 0, 0, by decide⟩⟩, nanos ⟨(plainOf 0).date, time⟩, nanos plain, moment.toNanosecondsSinceUnixEpoch.val]
 def valueIn (s : String) : postgres.Value :=
+  if ["D", "T", "P", "M", "Z"].contains (s.take 1).toString then timeValue (s.take 1).toString (s.drop 1).toString.toInt! else
   let rest := (s.drop 1).toString
   if s.startsWith "s" then .text rest else if s.startsWith "n" then .nat rest.toNat! else if s.startsWith "i" then .int rest.toInt!
   else if s.startsWith "b" then .bool (rest == "t") else if s.startsWith "x" then .bytes ((postgres.bytesIn ("\\x" ++ rest).toUTF8).getD .empty) else .null
@@ -16,7 +29,8 @@ tsu function next -> limit (most : nat) | ask (sql : text, values : postgres.Val
 def shown (r : postgres.Rows) : String :=
   let row (r : postgres.Row) := "|".intercalate (r.toList.map fun | none => "NULL" | some b => if b.size > 2000 then s!"{b.size} bytes" else String.fromUTF8Lossy b)
   if r.rows.size > 1000 then s!"{r.rows.size} rows [{r.tag}]" else ";".intercalate (r.rows.toList.map row) ++ s!" [{r.tag}]"
-tsu function rowText (rows : postgres.Rows) -> ok (text : text) := ok ("rows " ++ shown rows ++ "\n")
+tsu function rowText (rows : postgres.Rows) -> ok (text : text) :=
+  if rows.names.back? == some "agrees" then ok s!"{(rows.rows.filter (agrees · == some true)).size} of {rows.rows.size} agree\n" else ok ("rows " ++ shown rows ++ "\n")
 tsu function no (problem : postgres.Problem) -> ok (text : text) := ok s!"refused {problem.code} {problem.message} [{problem.constraint}]\n"
 tsu function end_ (why : text) -> ok (text : text) := ok s!"lost {why}\n"
 tsu function unsure (why : text) -> ok (text : text) := ok s!"unknown {why}\n"

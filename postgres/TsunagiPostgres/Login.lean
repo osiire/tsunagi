@@ -6,10 +6,11 @@ public import TsunagiPostgres.Scram
 @[expose] public section
 namespace Tsunagi.postgres
 
-/-- `UTF8` and `hex` are what `Values.lean` can read, whatever the server is set to. -/
+/-- `UTF8`, `hex` and `ISO` are what `Values.lean` and `Time.lean` can read, whatever the server is set to. With `UTC`, what a time without an offset
+means does not hang on the settings of the server either. -/
 def hello (user database : String) : Option ByteArray := do
   if user.isEmpty || database.isEmpty then none else
-  let l ← ["user", user, "database", database, "client_encoding", "UTF8", "bytea_output", "hex"].mapM ended
+  let l ← ["user", user, "database", database, "client_encoding", "UTF8", "bytea_output", "hex", "DateStyle", "ISO", "TimeZone", "UTC"].mapM ended
   let body := number4 196608 ++ l.foldl (· ++ ·) .empty ++ zero
   if body.size > 9000 then none else some (number4 (body.size + 4) ++ body)
 

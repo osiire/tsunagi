@@ -98,9 +98,27 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
 
 ## Values
 
-They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. All else, such as a date or `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::date`. One must not put the SQL text together from what others have sent; nothing here prevents that.
+They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. Dates and times are below. All else, such as `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::numeric`. One must not put the SQL text together from what others have sent; nothing here prevents that.
 
 `rows.all` reads all rows, `rows.one` the only one, and both give `none` if something is not as expected. In a row, `row.get 0` gives the first column as what is wanted there: `String`, `Nat`, `Int`, `Bool`, `ByteArray`, and an `Option` of these if it can be NULL. A `String` is whatever PostgreSQL writes. `rows.count` says how many rows were changed or found, and `rows.names` has the names of the columns.
+
+### Dates and times
+
+They are those of `Std.Time`, which comes with Lean:
+
+| In PostgreSQL | read as | written with |
+|---|---|---|
+| `date` | `Std.Time.PlainDate` | `.date d` |
+| `time` | `Std.Time.PlainTime` | `.time t` |
+| `timestamp` | `Std.Time.PlainDateTime` | `.plain t` |
+| `timestamptz` | `Std.Time.Timestamp` | `.moment t`, or `.zoned t` for a `Std.Time.DateTime`, which has a zone |
+
+- A `timestamptz` does not keep a zone, in spite of its name: it is a moment. `.zoned` writes the right moment, and the zone is gone. If you need it again, keep its name in a column of its own.
+- **Take care that `.moment` and `.zoned` go to a `timestamptz`, and `.plain` to a `timestamp`.** PostgreSQL takes them the other way round without a word, and drops the offset. When reading, that is noticed: a `timestamp` is not read as a `Timestamp`, nor the other way round.
+- The time zone of each connection is UTC, whatever the server is set to. So `current_date` and `t::date` are days in UTC as well. For others say it in the SQL text: `(t at time zone 'Asia/Tokyo')::date`.
+- PostgreSQL keeps microseconds. What is less is cut off when it is written.
+- Only the years 1 to 9999 are read. `infinity`, years BC, later ones, and the time `24:00:00` are `none`. As text they can be had: `row.get 0` as a `String`.
+- For the time that it is now, ask Tsunagi or `now()`. `Std.Time` has functions of its own for that and for the time zone of the computer, but they go past Tsunagi.
 
 ## Connecting
 

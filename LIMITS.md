@@ -33,7 +33,8 @@
 - No `COPY`, no `LISTEN`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
 - A connection of the pool that breaks just when it is used again makes a `poolQuery` `lost`, though the server may never have got it. Connections that nobody uses stay open. There is one pool for each program, and one more over TLS.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
-- Passwords are for `scram-sha-256` and in ASCII. Dates and numbers with a point are texts.
+- Passwords are for `scram-sha-256` and in ASCII. Numbers with a point are texts.
+- If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
 
 ## TLS

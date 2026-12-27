@@ -5,7 +5,8 @@ public import TsunagiPostgres.Words
 @[expose] public section
 namespace Tsunagi.postgres
 
-/-- What stands for `$1`, `$2` and so on. It never becomes a part of the SQL text. A date or a number with a point goes as `.text`. -/
+/-- What stands for `$1`, `$2` and so on. It never becomes a part of the SQL text. A number with a point goes as `.text`. For dates
+and times see `Time.lean`. -/
 inductive Value
   | null
   | text (s : String)
