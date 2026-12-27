@@ -515,6 +515,9 @@ inductive Op (W : World T) (home : String) : Sig → Type
   | act {s} (act : Act s) : Op W home s
   | fn (f : Fn T) (slots : Slots W.cells f.cells) : Op W home f.sig
   | call (part : Fin W.sigs.size) : Op W home W.sigs[part]
+  /-- The same on another thread, while the other tasks go on. Only values go there and come back. A part without exits would
+  never come back. -/
+  | apart (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)
@@ -571,6 +574,8 @@ structure Prog (T : Types) where
   far : Bool
   /-- Else the main graph needs nothing, and it has no exits. -/
   plain : world.sigs[main] = mainSig far
+  /-- How many threads there are for what is done `apart`. With 0, it is done by the first one. -/
+  threads : Nat := 0
 
 /-- **From node to node, nothing open is lost or doubled**: what an operation took and what was left are
 all that was there, and the next node has exactly the results and what was left. -/

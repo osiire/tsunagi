@@ -76,6 +76,8 @@ structure Named (T : Types) where
   fns : List (String × Fn T)
   cells : Ctx
   index : Std.HashMap String Nat
+  /-- The parts that another thread does. -/
+  apart : List String
   states : List String
   pools : List String
 
@@ -89,7 +91,11 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
   if let some f := named.fns.lookup name then
     found := ⟨_, .fn f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
   if let some i := named.index[name]? then
-    if h : i < W.sigs.size then found := ⟨_, .call ⟨i, h⟩⟩ :: found
+    if h : i < W.sigs.size then
+      if named.apart.contains name then
+        if ok : W.sigs[i].plain = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
+        else throw s!"'{name}' cannot be done by another thread"
+      else found := ⟨_, .call ⟨i, h⟩⟩ :: found
   for h : i in List.range W.states.length do
     have h : i < W.states.length := by simpa using h
     if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
@@ -171,8 +177,37 @@ def RawProg.strangers (p : RawProg) : List String :=
       some s!"{if b.name == "main" then "" else s!"part {b.name}: "}{n.name}: only the library '{home}' can use '{n.op}'. Use one of its parts"
     | none => none
 
-/-- What is wrong with a program, if one knows the types of its functions. -/
-def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
+/-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
+def onlyFirst : List String :=
+  ["exit", "tell", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
+   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
+
+/-- What is wrong with a part that another thread does. Cells and pools belong to all tasks of the first thread, so nothing below
+the part may use one, however deep. `shared` are the functions that have cells. -/
+partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody) : List String := Id.run do
+  let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes))
+  let bad (op : String) : Option String :=
+    if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
+    else if shared.contains op then some s!"'{op}', which uses a cell. Cells belong to the first thread"
+    else match p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" with
+      | some l => some s!"the pool '{l.name}'. Pools belong to the first thread"
+      | none => none
+  let rec below (seen : List String) : List String → Option String × List String
+    | [] => (none, seen)
+    | op :: rest => if seen.contains op then below seen rest else match bad op with
+      | some e => (some e, seen)
+      | none => below (op :: seen) (((bodies[op]?).getD []).map (·.op) ++ rest)
+  let label := s!"part {b.name}: "
+  let mut out := []
+  if (b.needs ++ b.outs.flatMap (·.2)).any (fun (_, t) => t matches .res _) then
+    out := [s!"{label}only values can go to another thread and come back, and nothing that is open"]
+  if b.outs.isEmpty then out := s!"{label}another thread can only do a part that comes back, so it needs an exit" :: out
+  for n in b.nodes do if let (some e, _) := below [] [n.op] then
+    out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
+  return out.reverse
+
+/-- What is wrong with a program, if one knows the types of its functions, and which of them have cells. -/
+def RawProg.problems (p : RawProg) (fns : List (String × Sig)) (shared : List String) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
   let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
@@ -182,24 +217,25 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String ×
     ++ (match p.bodies.find? (·.name == "main") with
       | some m => if m.sig == mainSig false || m.sig == mainSig true then [] else ["the main graph can only need `outside : outside`, and has no exits"]
       | none => ["there is no main graph"])
-    ++ p.strangers ++ found.flatMap (·.2.problems), found)
+    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap (p.wrongApart shared) ++ found.flatMap (·.2.problems), found)
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig))
+  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig)) (fns.filterMap fun (n, f) => if f.cells.isEmpty then none else some n)
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
   let W : World T := { states, pools := p.names.pools.map (·.pool), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
-  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, p.names.states.map (·.name), p.names.pools.map (·.name)⟩
+  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.pools.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
     bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])
   let main := p.bodies.findIdx (·.name == "main")
   if h : main < W.sigs.size then
     for far in [false, true] do
-      if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then return ⟨W, body, ⟨main, h⟩, far, plain⟩
+      if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then
+        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := if p.bodies.any (·.apart) then p.threads else 0 }
   throw ["there is no main graph"]
 
 end Tsunagi.Core

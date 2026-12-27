@@ -7,6 +7,16 @@ TLS = HEAD.replace("import Counts\n", "import Counts public import TsunagiHttp.H
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 BAD = [
+ ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "another thread cannot use cells"),
+ ("a cell far below", 'tsu cell n : nat := 0\ntsu function get -> ok (n : nat) reads n := ok n\ntsu part g -> ok (n : nat)\n  get\n  return ok\ntsu part f -> ok (n : nat) apart\n  g\n  return ok', 11, "uses a cell"),
+ ("something open to another thread", 'tsu part f (conn : connection) -> done apart\n  close it=conn\n  return done', 5, "only values can go to another thread"),
+ ("something open from another thread", 'tsu part f -> ok (socket : socket) | no apart\n  socket\n    | ok => return ok\n    | err => return no', 5, "only values can go to another thread"),
+ ("something that another thread leaves open", 'tsu part f -> ok apart\n  socket\n    | ok => return ok\n    | err => return ok', 6, "open"),
+ ("a thread that ends the program", 'tsu part f -> ok apart\n  exit status=1', 6, "only the first thread"),
+ ("a thread that tells tasks of the first", 'tsu part g -> ok\n  tell key=1\n  return ok\ntsu part f -> ok apart\n  g\n  return ok', 9, "only the first thread"),
+ ("a thread with a pool", 'tsu pool free of connection most 3\ntsu part f -> ok apart\n  free.take key=1\n    | ok => close it=it; return ok\n    | none => return ok', 7, "Pools belong to the first thread"),
+ ("no threads at all", 'tsu threads 0', 5, "1 to 1000"),
+ ("two numbers of threads", 'tsu threads 2\ntsu threads 3', 6, "said already"),
  ("a file is left open", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  fileSize\n    | other | err => return done\n  close it=file\n  return done", 8, "leaves 'file' (file) open"),
  ("answer twice", P + '  http.answer status=200 body="a"\n  http.answer status=200 body="b"\n  return done', 7, "there is no 'conn'"),
  ("close it unanswered", P + "  close it=conn\n  return done", 6, "http.owing"),
@@ -84,6 +94,7 @@ SAYS = [
  ("help", "tsu help http.answerWith", 5, "http.answerWith (conn: http.owing, data: bytes, seconds: nat) -> done | failed"),
 ]
 GOOD = [
+ ("another thread", 'tsu threads 2\ntsu function f (n : nat) -> ok (n : nat) apart := ok (n + 1)\ntsu part g (n : nat) -> ok (n : nat) | no apart\n  f\n  socket\n    | err => return no\n  close it=socket\n  return ok\ntsu main\n  f n=1\n  g\n    | ok | no => finish'),
  ("a program", "tsu function f -> ok (text : text) := ok \"x\"\n/-- begins here -/\ntsu main\n  f\n  print\n  exit status=0"),
  ("partial functions and proofs", "partial def g (n : Nat) : Nat := if n < 5 then n else g (n / 2)\ntheorem t : 2 + 2 = 4 := by decide\ntsu function f (n : nat) -> ok (m : nat) := have := t; ok (g n)"),
  ("a proof about a function", "tsu cell a : nat := 0\ntsu function f (n : nat) -> ok (m : nat) | no writes a := if n = 0 then no a else ok n (a + 1)\ntheorem t (a : Nat) : (f.run 0 a).1 = .inr () := by simp [f.run]"),

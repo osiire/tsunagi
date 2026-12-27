@@ -16,6 +16,7 @@
 #include <string.h>
 #include <netinet/in.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -254,6 +255,8 @@ lean_obj_res tsunagi_linux_pipe(void) {
   return wrap(1, pair(lean_box_uint32(p[0]), lean_box_uint32(p[1])));
 }
 extern char **environ;
+// The signals that a program gets if a thread starts it: a thread has none itself.
+static __thread const sigset_t *mine;
 // Starts a program: clone3, and in the new process dup2 and execve. If that does not work, the new process tells the
 // error through a pipe, which closes by itself if it works.
 lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg arguments, uint32_t input, uint32_t output) {
@@ -281,7 +284,7 @@ lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg argument
     if (in >= 0 && out >= 0 && dup2(in, 0) >= 0 && dup2(out, 1) >= 0) {
       close(in);
       close(out);
-      pthread_sigmask(SIG_SETMASK, &before, NULL);
+      pthread_sigmask(SIG_SETMASK, mine ? mine : &before, NULL);
       execve(argv[0], argv, environ);
     }
     error = errno;
@@ -446,7 +449,12 @@ lean_obj_res tsunagi_linux_process_name(b_lean_obj_arg name) {
   }
   return number(prctl(PR_SET_NAME, text(name), 0, 0, 0));
 }
-lean_obj_res tsunagi_linux_no_new_privileges(void) { return number(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)); }
+// This too belongs to a thread. The others do the same before their next job.
+static int strict;
+lean_obj_res tsunagi_linux_no_new_privileges(void) {
+  __atomic_store_n(&strict, 1, __ATOMIC_RELEASE);
+  return number(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+}
 lean_obj_res tsunagi_linux_not_dumpable(void) { return number(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)); }
 // Only lower: what may be raised again later stays as it is.
 lean_obj_res tsunagi_linux_set_limit(uint32_t what, uint64_t value) {
@@ -502,6 +510,114 @@ lean_obj_res tsunagi_linux_watch_dir(uint32_t fd, uint32_t dir) {
   char name[40];
   snprintf(name, sizeof name, "/proc/self/fd/%u", dir);
   return number(inotify_add_watch(fd, name, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO));
+}
+
+// Threads. Jobs and answers are Lean values that nobody changes. `lean_mark_mt` makes Lean count with atomic instructions who uses
+// them, from before the moment at which another thread can see them.
+void lean_initialize_thread(void);
+void lean_finalize_thread(void);
+struct line { // the first that came goes first
+  lean_object *first, *last; // cons cells of Lean, where nobody else sees them yet
+};
+struct crew {
+  pthread_mutex_t lock;
+  pthread_cond_t more;
+  struct line jobs, answers;
+  int bell;
+};
+static struct crew *crew(b_lean_obj_arg o) { return lean_get_external_data(o); }
+static void add(struct line *l, lean_obj_arg what) {
+  lean_object *cell = lean_alloc_ctor(1, 2, 0);
+  lean_ctor_set(cell, 0, what);
+  lean_ctor_set(cell, 1, lean_box(0));
+  lean_mark_mt(cell); // it is made here, and taken by another thread
+  if (l->first) lean_ctor_set(l->last, 1, cell);
+  else l->first = cell;
+  l->last = cell;
+}
+static void nothing(void *p) { (void)p; } // the threads have it as long as the program runs
+static void none(void *p, b_lean_obj_arg f) { (void)p, (void)f; }
+static lean_external_class *crews;
+static void crews_once(void) { crews = lean_register_external_class(nothing, none); }
+lean_obj_res tsunagi_linux_crew(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, crews_once);
+  int bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (bell < 0) return failed();
+  struct crew *c = calloc(1, sizeof *c);
+  if (!c) lean_internal_panic_out_of_memory();
+  pthread_mutex_init(&c->lock, NULL);
+  pthread_cond_init(&c->more, NULL);
+  c->bell = bell;
+  lean_object *o = lean_alloc_external(crews, c);
+  return wrap(1, pair(o, lean_box_uint32(bell)));
+}
+static sigset_t first_mask;
+static void *work(void *f) {
+  mine = &first_mask;
+  lean_initialize_thread();
+  lean_dec(lean_apply_1(f, lean_box(0)));
+  lean_finalize_thread();
+  return NULL;
+}
+lean_obj_res tsunagi_linux_thread(lean_obj_arg f) {
+  pthread_t t;
+  pthread_attr_t how;
+  sigset_t all, before;
+  lean_mark_mt(f);
+  pthread_attr_init(&how);
+  pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&how, 8 << 20); // as much as the first one has mostly
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &before);
+  if (!mine) first_mask = before;
+  int e = pthread_create(&t, &how, work, f);
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  pthread_attr_destroy(&how);
+  if (e) lean_dec(f);
+  errno = e;
+  return number(e ? -1 : 0);
+}
+lean_obj_res tsunagi_linux_hand(b_lean_obj_arg o, lean_obj_arg what) {
+  struct crew *c = crew(o);
+  pthread_mutex_lock(&c->lock);
+  add(&c->jobs, what);
+  pthread_cond_signal(&c->more);
+  pthread_mutex_unlock(&c->lock);
+  return number(0);
+}
+lean_obj_res tsunagi_linux_next_job(b_lean_obj_arg o) {
+  struct crew *c = crew(o);
+  pthread_mutex_lock(&c->lock);
+  while (!c->jobs.first) pthread_cond_wait(&c->more, &c->lock);
+  lean_object *cell = c->jobs.first, *next = lean_ctor_get(cell, 1), *what = lean_ctor_get(cell, 0);
+  c->jobs.first = lean_is_scalar(next) ? NULL : next;
+  if (!lean_is_scalar(next)) lean_inc(next);
+  lean_inc(what);
+  pthread_mutex_unlock(&c->lock);
+  lean_dec(cell);
+  if (__atomic_load_n(&strict, __ATOMIC_ACQUIRE)) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  return wrap(1, what);
+}
+lean_obj_res tsunagi_linux_report(b_lean_obj_arg o, lean_obj_arg what) {
+  struct crew *c = crew(o);
+  uint64_t one = 1;
+  pthread_mutex_lock(&c->lock);
+  add(&c->answers, what);
+  pthread_mutex_unlock(&c->lock);
+  while (write(c->bell, &one, sizeof one) < 0 && errno == EINTR) {} // EAGAIN: it has rung more often than one can count, so it rings
+  return number(0);
+}
+lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
+  struct crew *c = crew(o);
+  uint64_t times;
+  // First this, then the answers: one that comes between rings again.
+  while (read(bell, &times, sizeof times) < 0 && errno == EINTR) {}
+  pthread_mutex_lock(&c->lock);
+  lean_object *all = c->answers.first ? c->answers.first : lean_box(0);
+  c->answers.first = NULL;
+  pthread_mutex_unlock(&c->lock);
+  return wrap(1, all);
 }
 
 // Most programs have no use for TLS. So here it is only named: `tls.c` is linked if the program has

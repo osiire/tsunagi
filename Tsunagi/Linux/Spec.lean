@@ -54,6 +54,8 @@ inductive Phase
   /-- Tells what changes in a directory: inotify. -/
   | notices
   | epoll
+  /-- Tells that a thread has an answer. The threads ring it, so it stays open as long as the program. -/
+  | bell
   deriving DecidableEq, Repr
 
 def Phase.isSocket : Phase → Bool
@@ -61,9 +63,9 @@ def Phase.isSocket : Phase → Bool
   | _ => false
 /-- What epoll can look at. An input may be a file, which epoll refuses with EPERM. -/
 def Phase.watchable (p : Phase) : Bool := p.isSocket || p == .pipeIn || p == .pipeOut || p == .signals || p == .child
-  || p == .udp || p == .terminal || p == .rawTerminal || p == .notices
+  || p == .udp || p == .terminal || p == .rawTerminal || p == .notices || p == .bell
 /-- Whether nothing is forgotten when it is closed. -/
-def Phase.closable (p : Phase) : Bool := p != .child && p != .rawTerminal
+def Phase.closable (p : Phase) : Bool := p != .child && p != .rawTerminal && p != .bell
 
 /-- What the kernel knows of an open file descriptor. -/
 structure Open where
@@ -183,8 +185,18 @@ instance : Nonempty Identity := IdentityPointed.property
 def isHost (s : String) : Bool :=
   !s.isEmpty && s.utf8ByteSize < 254 && s.toList.all (fun c => c.isAlphanum || c == '.' || c == '-' || c == ':') && !s.startsWith "."
 
+/-- Where jobs lie until a thread has time, and answers until somebody fetches them. All threads have the same one. Only values can
+be in it. -/
+opaque CrewPointed (job answer : Type) : NonemptyType
+def Crew (job answer : Type) : Type := (CrewPointed job answer).type
+instance {job answer : Type} : Nonempty (Crew job answer) := (CrewPointed job answer).property
+/-- What a thread does. The table does not look into it: whoever starts a thread shows that this makes only calls that it may
+make, beginning with nothing open. Then `Threads.lean` says that nobody is in the way of anybody. -/
+structure Duty where
+  run : BaseIO Unit
+
 /-- The system calls. `Sys.lean` makes them, one for one. The type is that of the answer. -/
-inductive Call : Type → Type
+inductive Call : Type → Type 1
   /-- For TCP. One with `six` is for IPv6 addresses. If it listens at `::`, it hears both kinds (IPV6_V6ONLY is off). -/
   | socket (nonblocking six : Bool) : Call UInt32
   | setOption (fd : UInt32) (option : SocketOption) : Call UInt32
@@ -308,6 +320,18 @@ inductive Call : Type → Type
   | notices : Call UInt32
   /-- What is made, changed, moved or removed in this directory comes to `fd` from now on. -/
   | watchDir (fd dir : UInt32) : Call UInt32
+  -- Threads. The first ones are eventfd and what the C library does to start a thread. The others are a line with a lock
+  -- (futex), and `report` and `reports` also write and read the eventfd.
+  /-- With the bell: it is readable when there is an answer. -/
+  | crew (job answer : Type) : Call (Crew job answer × UInt32)
+  /-- One more thread. It has no signals, and it ends when the program ends. -/
+  | thread (duty : Duty) : Call UInt32
+  | hand {job answer : Type} (crew : Crew job answer) (what : job) : Call UInt32
+  /-- **Waits until there is a job, however long it takes.** It is only for threads that have nothing else to do. -/
+  | nextJob {job answer : Type} (crew : Crew job answer) : Call job
+  | report {job answer : Type} (crew : Crew job answer) (what : answer) : Call UInt32
+  /-- All answers that are there. It does not wait. -/
+  | reports {job answer : Type} (crew : Crew job answer) (bell : UInt32) : Call (List answer)
   -- TLS. This is OpenSSL and not Linux: it changes a session, but touches nothing that is open. So what it says about
   -- the other side is believed, not proved.
   /-- From certificates as PEM. -/
@@ -355,6 +379,7 @@ stop the whole program (a read that waits), or touch what belongs to someone els
 whose number is in use again). A third kind would mix up what the other side gets: to begin with new bytes
 while old ones are pending, or to go on with others than those. -/
 def may (k : Kernel) : {α : Type} → Call α → Bool
+  | _, .crew .. | _, .thread _ | _, .hand .. | _, .nextJob _ | _, .report ..
   | _, .socket .. | _, .epollCreate | _, .now | _, .clock | _, .print _ | _, .output .. | _, .arguments | _, .environment _
   | _, .openInput | _, .pipe | _, .signals
   | _, .udp _ | _, .localSocket | _, .openTerminal | _, .setLimit .. | _, .confine | _, .system | _, .usage | _, .notices
@@ -406,6 +431,7 @@ def may (k : Kernel) : {α : Type} → Call α → Bool
   | _, .rawOff fd => k.is fd (·.phase == .rawTerminal)
   | _, .setProcess (.name name) => isName name
   | _, .setProcess _ => true
+  | _, .reports _ bell => k.is bell (·.phase == .bell)
   | _, .space dir => k.is dir (·.phase == .dir)
   | _, .watchDir fd dir => k.is fd (·.phase == .notices) && k.is dir (·.phase == .dir)
 
@@ -431,6 +457,7 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .localSocket, fd => k.give fd { phase := .freshLocal, nonblocking := true }
   | _, .openTerminal, fd => k.give fd { phase := .terminal, nonblocking := true }
   | _, .notices, fd => k.give fd { phase := .notices, nonblocking := true }
+  | _, .crew .., (_, bell) => k.give bell { phase := .bell, nonblocking := true }
   | _, .connectLocal fd _, _ => some (k.change fd ({ · with phase := .connected }))
   | _, .rawOn fd, _ => some (k.change fd ({ · with phase := .rawTerminal }))
   | _, .rawOff fd, _ => some (k.change fd ({ · with phase := .terminal }))
@@ -456,6 +483,7 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .arguments, _ | _, .environment _, _ | _, .runnable _, _ | _, .list _, _ | _, .makeDir .., _ | _, .remove .., _ | _, .info .., _ | _, .move .., _
   | _, .resize .., _ | _, .setMode .., _ | _, .lock _, _ | _, .signal .., _
   | _, .peerAddress _, _ | _, .peerUser _, _ | _, .bindUdp .., _ | _, .windowSize _, _ | _, .setProcess _, _ | _, .setLimit .., _
+  | _, .thread _, _ | _, .hand .., _ | _, .nextJob _, _ | _, .report .., _ | _, .reports .., _
   | _, .confine, _ | _, .system, _ | _, .usage, _ | _, .space _, _ | _, .watchDir .., _
   | _, .tlsTrust _, _ | _, .tlsIdentity .., _ | _, .tlsGreet _, _ | _, .tlsBegin .., _ | _, .tlsShake _, _ | _, .tlsGive .., _ | _, .tlsTake _, _ | _, .tlsRead _, _ | _, .tlsWrite .., _ | _, .tlsEnd _, _ | _, .tlsJoin .., _ | _, .tlsLists _, _ | _, .tlsRevoked .., _ => some k
 
@@ -547,7 +575,9 @@ def errors : {α : Type} → Call α → List UInt32
   | _, .peerAddress _ => [ENOTCONN]
   | _, .peerUser _ => []
   | _, .udp six => (if six then [97] else []) ++ scarce
-  | _, .localSocket | _, .notices => scarce
+  | _, .localSocket | _, .notices | _, .crew .. => scarce
+  | _, .thread _ => [EAGAIN, 12]  -- EAGAIN: too many
+  | _, .hand .. | _, .nextJob _ | _, .report .. | _, .reports .. => []
   | _, .bindUdp .. => [13, 19, 22, 97, 98, 99]  -- EINVAL: it has a port already
   | _, .sendTo .. => [EAGAIN, EINTR, 1, 12, 13, 19, 22, 90, 97, 99, 105] ++ broken  -- EMSGSIZE; EINVAL: port 0; ENODEV: a wrong zone
   | _, .receiveFrom .. => [EAGAIN, EINTR, 12, 111]

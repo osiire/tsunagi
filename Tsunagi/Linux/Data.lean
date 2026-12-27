@@ -20,7 +20,7 @@ def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
       accepted := (s fd).accepted ++ bytes.extract sent (sent + n.toNat) }
   | _, .socket .., fd | _, .accept _, fd | _, .epollCreate, fd | _, .openFile .., fd | _, .create _, fd
   | _, .openDir .., fd | _, .openData .., fd | _, .createIn .., fd | _, .openInput, fd | _, .signals, fd | _, .spawn .., fd
-  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd => s.at fd {}
+  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) => s.at fd {}
   | _, .pipe, (read, write) => (s.at read {}).at write {}
   | _, _, _ => s
 /-- After an error. If it only says "later", we have begun to send, and Linux has taken nothing. -/
@@ -113,7 +113,7 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     · exact h
     · exact h.change _ _ fun _ => rfl
   all_goals simp only [Linux.after.eq_def, Option.some.injEq] at e
-  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices => exact h.give rfl e
+  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices | crew => exact h.give rfl e
   case send way fd bytes sent fresh =>
     split at e <;> cases e
     next few => exact h.sends allowed _ few

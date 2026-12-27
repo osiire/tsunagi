@@ -8,6 +8,8 @@ def change (p : RawProg) : IO RawProg := do
   let body ← IO.rand 0 (p.bodies.length - 1)
   let b := p.bodies[body]?.getD default
   if b.nodes.isEmpty then return p
+  -- Another thread is to do it.
+  if (← IO.rand 0 9) == 0 then return { p with bodies := p.bodies.set body { b with apart := !b.apart } }
   let i ← IO.rand 0 (b.nodes.length - 1)
   let n := b.nodes[i]?.getD default
   -- Now and then from another part, which may belong to a library.
@@ -37,7 +39,7 @@ def fuzz (rounds : Nat) : IO Unit := do
     let mut q := p
     for _ in List.range (← IO.rand 1 2) do q ← change q
     if q != p then changed := changed + 1
-    let (problems, _) := q.problems (fns.map fun (n, f) => (n, f.sig))
+    let (problems, _) := q.problems (fns.map fun (n, f) => (n, f.sig)) (fns.filterMap fun (n, f) => if f.cells.isEmpty then none else some n)
     -- Nodes that nothing reaches do no harm. Without them, more of the broken graphs are of use here.
     let real := problems.filter fun s => (s.splitOn "cannot be reached").length == 1
     if real.isEmpty then
