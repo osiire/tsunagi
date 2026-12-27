@@ -91,6 +91,38 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
 - Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
 - `--` begins a comment. `/-- .. -/` before a part or a function says what it does.
 
+## Other threads
+
+    /-- Takes long. -/
+    tsu function shrink (data : bytes) -> ok (data : bytes) apart := ok (compress data)
+    tsu part store (name : ownFile, data : bytes) -> done | failed apart
+      saveToDisk
+        | err => return failed
+      return done
+
+All tasks run in one thread. What takes long there holds up the others: a calculation, a disk, a program that reads slowly what we `write`. With `apart` after the outcomes, another thread does it. It is called like any other, `shrink` or `store name=".data"`, and the task waits for the outcome while other tasks go on.
+
+- Four threads are started with the program, if anything in it is `apart`, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
+- What is open can go to another thread and come back, `tsu part talk (conn : connection) -> ok (conn : connection) | gone apart`. While it is there, nobody here has it. It goes as it is, also in the middle: what one thread has begun to send as `unsent`, another can send to its end.
+- These can go: connections of all kinds, also with TLS, `file data input output unsentOutput child udp notices`, and the states that libraries make of them. These cannot: `socket bound listener signals terminal screen`, a future, and `handle`, since nobody there would know what it is. So a part that fails closes the connection itself and gives only `why`.
+- A part there can also open files, connections and programs of its own, and wait for them. Its thread does nothing else meanwhile: with four threads, four slow clients hold up all others that need one. So do the waiting here, and give away only what takes long. `tlsServer.agreeApart` in `Tsunagi/Tls.lean` is an example: one step of the agreement at a time goes to another thread.
+- There are no cells and no pools in another thread, since these belong to the tasks of the first one. Give it what it needs, and put what comes back into the cell. In between other tasks may have changed the cell.
+- To go on at once, ask with `shrink.begin`, and take the outcome later:
+
+      shrink.begin it=job
+      store.begin name=".log" data=line it=other
+      ...
+      shrink.await it=job
+      store.await it=other
+        | done | failed => return done
+
+  `begin` needs what `shrink` needs, and gives `it : shrink.future`. `await` takes that and has the outcomes of `shrink`. Who does not need the outcome says `shrink.forget it=job`, but not if something open can come back: that must be taken. A future is like something open: on every way through the program there must be one `await` or one `forget` for it, or it is an error at that line. Other parts can take it and give it back, `(job : shrink.future)`. It cannot lie in a cell or a pool, or go to another thread.
+- `forget` does not stop it. What was forgotten is still done, also if all tasks are over; only `exit` does not wait for it.
+- `exit`, `tell`, signals, the terminal, `confine`, `harden` and the limits are for the first thread alone.
+- What is `apart` inside of something that is `apart` is an ordinary call: it is in another thread already. With `begin` it is one more task of that thread, so it can wait for two connections at once there, but not calculate two things at once.
+- Nothing stops what another thread does, and `await` has no time limit. A `steps` limits a function there too, and a part has its `after`.
+- To hand something over and get the answer takes about a hundredth of a millisecond, so it is not worth it for what is short.
+
 ## What Linux can do here
 
 `tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:
@@ -107,7 +139,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 |---|---|---|
 | TCP | `bindTo` or `socket reuse bind bindAll`, then `listen accept serve connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress`. Better take `net` | `Site.lean`, `Proxy.lean` |
 | TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation` | `Fetch.lean` |
-| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `MemoApp.lean` |
+| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `MemoApp.lean` |
 | gzip | `public import Tsunagi.Gzip`. `gzip.pack data=text` packs all at once, and `gzip.begin piece finish` piece by piece. Written in Lean, about 16 MB a second, and the other tasks wait meanwhile. `gzip.unpack most=1000000` unpacks what is there as a whole, and stops at `most` bytes | `tests/pack.py` |
 | names of computers | `dns.server dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names.lean`, `Fetch.lean` |
 | the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status.lean` |
@@ -135,7 +167,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 - `tsu state owing of connection` makes a state of something open, and `tsu state sending of connection with left : nat` one with a value that belongs to it. `owing.make it=conn` puts a connection into the state, and `sending.make it=conn left=size` takes the value too. `sending.open it=conn` gives both back. Only the parts of the same namespace can use these two.
 - `tsu pool idle of connection most 50` is a place for open things that no task holds, such as connections for the next who needs one. `idle.put it=conn key=0` puts one in, or gives it back at `full`. `idle.take it=conn key=0` takes the last one with this key out, or goes to `none`. The key is a number of your choice, for example one for each address. Only the parts of the same namespace can use a pool. What lies in it may be old: a connection there can be broken already. `programs/Lines.lean` is an example.
 - A `cell` is a value that all tasks share. Only functions that name it can see it.
-- A `function` is a Lean function as an operation. Each outcome is a function in it, which takes what it gives and then the new values of the cells in `writes`. After `->` come the outcomes, then `reads a, b`, `writes c` and `steps 1000`, if wanted: it limits how long the function may run. A cell in `writes` can be read as well, so name it only there. With `steps` it is a `Work`: use `do`, `Work.spend` and `return`, and it has one more outcome, `tooLong`.
+- A `function` is a Lean function as an operation. Each outcome is a function in it, which takes what it gives and then the new values of the cells in `writes`. After `->` come the outcomes, then `apart` if another thread is to do it, `reads a, b`, `writes c` and `steps 1000`, if wanted: it limits how long the function may run. A cell in `writes` can be read as well, so name it only there. With `steps` it is a `Work`: use `do`, `Work.spend` and `return`, and it has one more outcome, `tooLong`.
 - A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
 - What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.

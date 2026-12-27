@@ -22,6 +22,8 @@ structure RawBody where
   outs : List (String × Ctx)
   entry : String
   nodes : List RawNode
+  /-- Whoever calls it gets it done by another thread. -/
+  apart : Bool := false
   deriving BEq, Repr, Inhabited
 
 structure RawState where
@@ -41,11 +43,15 @@ structure Names where
   types : List String := []
   states : List RawState := []
   pools : List RawPool := []
+  /-- The parts that another thread does, each with its place among all parts. -/
+  futures : List (String × Nat) := []
   deriving BEq, Repr, Inhabited
 
 structure RawProg where
   names : Names := {}
   bodies : List RawBody := []
+  /-- How many threads there are for that. -/
+  threads : Nat := 4
   deriving BEq, Repr, Inhabited
 
 def isName (s : String) : Bool := !s.isEmpty && s.front.isAlpha && s.all fun c => c.isAlphanum || c == '_'
@@ -65,12 +71,15 @@ def readTy (names : Names) (s : String) : Except String Ty :=
   | none => match names.types.findIdx? (· == s), names.states.zipIdx.find? (·.1.name == s) with
     | some i, _ => .ok (.val (.own i))
     | none, some (state, i) => .ok (.res (.own i (state.field.map (·.2))))
-    | none, none => .error s!"there is no type '{s}'"
+    | none, none => match names.futures.find? fun (n, _) => s == n ++ ".future" with
+      | some (_, i) => .ok (.later i)
+      | none => .error s!"there is no type '{s}'"
 
 def showTy (names : Names) (t : Ty) : String :=
   match t with
   | .val (.own i) => names.types.getD i "?"
   | .res (.own i _) => (names.states[i]?.map (·.name)).getD "?"
+  | .later i => ((names.futures.find? (·.2 == i)).map (·.1 ++ ".future")).getD "?"
   | t => ((tyNames.find? (·.2 == t)).map (·.1)).getD "?"
 
 def readCtx (names : Names) (s : String) : Except String Ctx := do
@@ -141,7 +150,7 @@ def RawNode.text (n : RawNode) : String :=
 /-- One line for each type, part, exit and node, with tabs between the fields. -/
 def RawProg.text (p : RawProg) : String :=
   "\n".intercalate <| p.names.types.map ("T\t" ++ ·) ++ p.names.states.map (fun s => s!"S\t{s.name}\t{showTy p.names (.res s.base)}\t{showCtx p.names (s.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.pools.map (fun l => s!"L\t{l.name}\t{showTy p.names (.res l.res)}\t{l.most}") ++ p.bodies.flatMap fun b =>
-    s!"P\t{b.name}\t{showCtx p.names b.needs}\t{b.entry}"
+    s!"P\t{b.name}\t{showCtx p.names b.needs}\t{b.entry}{if b.apart then s!"\t{p.threads}" else ""}"
       :: b.outs.map (fun (e, Γ) => s!"E\t{e}\t{showCtx p.names Γ}")
       ++ b.nodes.map fun n =>
         s!"N\t{n.name}\t{n.text}\t{" ".intercalate (n.next.flatMap fun (o, t) => [o, t])}"
@@ -176,19 +185,27 @@ def readProg (text : String) : Except String RawProg := do
   let pools ← (text.splitOn "\n").filterMapM fun line => match line.splitOn "\t" with
     | ["L", name, res, most] => some <$> readPool { types, states } name res (most.toNat?.getD 0)
     | _ => pure none
-  let names : Names := ⟨types, states, pools⟩
+  let futures := ((text.splitOn "\n").filterMap fun line => match line.splitOn "\t" with
+    | "P" :: name :: _ :: _ :: apart => some (name, !apart.isEmpty)
+    | _ => none).zipIdx.filterMap fun ((n, apart), i) => if apart then some (n, i) else none
+  let names : Names := ⟨types, states, pools, futures⟩
   let mut outs := []
+  let mut threads := none
   for line in (text.splitOn "\n").reverse do
     match line.splitOn "\t" with
     | ["N", name, op, next] =>
       let (op, args) ← readOp op
       nodes := ⟨name, op, args, ← readPairs (next.splitOn " ")⟩ :: nodes
     | ["E", e, Γ] => outs := (e, ← readCtx names Γ) :: outs
-    | ["P", name, Γ, entry] =>
-      bodies := ⟨name, ← readCtx names Γ, outs, entry, nodes⟩ :: bodies
+    -- At the end is how many threads there are, if another thread does it.
+    | "P" :: name :: Γ :: entry :: apart =>
+      if let [n] := apart then
+        let some n := n.toNat? | throw s!"'{n}' is no number of threads"
+        threads := some n
+      bodies := ⟨name, ← readCtx names Γ, outs, entry, nodes, !apart.isEmpty⟩ :: bodies
       outs := []; nodes := []
     | ["T", _] | ["S", _, _, _] | ["L", _, _, _] | [""] => pure ()
     | _ => throw s!"a line that makes no sense: {line}"
-  return ⟨names, bodies⟩
+  return { names, bodies, threads := threads.getD 4 }
 
 end Tsunagi.Core

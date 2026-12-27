@@ -29,7 +29,9 @@ inductive Item
   /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
   | cell (name lean type : String)
   | fn (name lean needs : String) (outs : Named') (reads writes : List String) (steps : Option Nat)
-  | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode)
+  /-- `apart`: another thread does it. -/
+  | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode) (apart : Bool)
+  | threads (number : Nat)
   deriving Inhabited
 
 initialize items : SimplePersistentEnvExtension Item (Array Item) ←
@@ -39,21 +41,33 @@ initialize items : SimplePersistentEnvExtension Item (Array Item) ←
 
 def Item.name : Item → String
   | .type n | .state n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
+  | .threads _ => ""
 
 def namesOf (l : List Item) : Except String Names := do
   let types := (l.filterMap fun | .type n => some n | _ => none).eraseDups
   let states ← l.filterMapM fun | .state n b f => some <$> readState types n b f | _ => pure none
   let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states } n r m | _ => pure none
-  return ⟨types, states, pools⟩
+  let futures := ((l.filterMap fun | .part n _ _ _ _ apart => some (n, apart) | _ => none).zipIdx).filterMap fun ((n, apart), i) => if apart then some (n, i) else none
+  return ⟨types, states, pools, futures⟩
+/-- The part of `shrink.future`, `shrink.begin` and so on. -/
+def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
   | .fn n _ needs outs _ _ steps => do
     let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
     return some (n, ⟨← readCtx names needs, if steps.isSome then outs ++ [("tooLong", [])] else outs⟩)
   | _ => pure none
 def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
-  | .part n needs exits entry nodes =>
-    return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes⟩
+  | .part n needs exits entry nodes apart =>
+    return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes, apart⟩
   | _ => pure none
+/-- The program so far, and the functions that have cells. -/
+def progOf (names : Names) (l : List Item) : Except String RawProg := do
+  let bodies ← bodies names l
+  let threads := if bodies.any (·.apart) then l.findSome? fun | .threads n => some n | _ => none else none
+  return { names, bodies, threads := threads.getD 4 }
+def sharedOf (l : List Item) : List String := l.filterMap fun
+  | .fn n _ _ _ r w _ => if r.isEmpty && w.isEmpty then none else some n
+  | _ => none
 def cellsOf (names : Names) (l : List Item) : Except String Ctx := l.filterMapM fun
   | .cell n _ t => return some (n, ← readTy names t)
   | _ => pure none
@@ -96,14 +110,16 @@ syntax tsuSig := ident (ppSpace tsuCtx)? " -> " sepBy1(tsuExit, " | ")
 syntax (name := tsuState) (docComment)? "tsu " &"state " ident &" of " ident (" with " tsuVar)? : command
 syntax (name := tsuPool) (docComment)? "tsu " &"pool " ident &" of " ident &" most " num : command
 syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " ident " := " term : command
-syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
+syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
 /-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
 kinds of things take the place of those that it uses: `tsu use http as https with net as tlsServer, connection as served`. -/
 syntax tsuInstead := ident " as " ident
 syntax (name := tsuUse) (docComment)? "tsu " &"use " ident " as " ident (" with " tsuInstead,+)? : command
 /-- Shows the types of all operations, or of one: `tsu help send`. -/
 syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
-syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig ppLine tsuBlock : command
+syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig (&" apart")? ppLine tsuBlock : command
+/-- How many threads there are for what is done `apart`. It is 4 if nothing is said. -/
+syntax (name := tsuThreads) (docComment)? "tsu " &"threads " num : command
 syntax (name := tsuMain) (docComment)? "tsu " &"main" (ppSpace tsuCtx)? ppLine tsuBlock : command
 
 /-! ## Names and types -/
@@ -161,6 +177,9 @@ def typeName (x : Ident) : CommandElabM String := do
   let l ← known; let env ← getEnv
   let all ← liftCoreM <| try realizeGlobalConst x catch _ => pure []
   let builtIn := (← meanings x.getId).find? fun n => (tyNames.lookup n).isSome
+  for n in ← meanings x.getId do if let some part := ofFuture ["future"] n then
+    if l.any fun | .part p _ _ _ _ apart => apart && p == part | _ => false then return n
+    if l.any fun | .part p .. | .fn p .. => p == part | _ => false then throwErrorAt x "`{written part}` is not `apart`, so it has no future"
   -- A function called `text` does not hide the type `text`.
   let all := if builtIn.isSome then all.filter fun n => ((env.find? n).map (·.type.isSort)).getD false else all
   let lean (n : Name) : CommandElabM String := do
@@ -284,6 +303,7 @@ def valText (names : Names) : Ty → Except String String
     | .time => "_root_.Tsunagi.Time" | .address => "_root_.Tsunagi.Address" | .reason => "_root_.Tsunagi.Linux.Reason"
     | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .own i => "_root_." ++ written (names.types.getD i "?"))
   | .res r => .error s!"a function can only use values, and {showTy names (.res r)} is something open"
+  | .later i => .error s!"only parts can have a {showTy names (.later i)}, not a function or a cell"
 def parsed (kind : Name) (text : String) : CommandElabM Syntax := do
   match Parser.runParserCategory (← getEnv) kind text with
   | .ok s => return s
@@ -303,7 +323,7 @@ def lastPart (s : String) : String := (s.splitOn ".").getLast!
 def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
 
 @[command_elab tsuFn] def elabFn : CommandElab := fun stx => do
-  let `($[$_:docComment]? tsu function $sig:tsuSig $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
+  let `($[$_:docComment]? tsu function $sig:tsuSig $[apart%$apart]? $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
   let (x, needs, outs) ← readSig sig
   let name ← newName x
   let l ← known
@@ -340,7 +360,14 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
     inner ← `(_root_.Option.elim (_root_.Tsunagi.Work.within (show _root_.Tsunagi.Work $(← term result) from $inner) $(Lean.quote n))
       $(← term s!"(_root_.Sum.inr (), {old}, ())") $(← term s!"fun r => ({some' "r.1"}, r.2)"))
   let result := if steps.isSome then product [s!"({product' results} ⊕ _root_.Unit)", product (writeTypes.map (·.2))] else result
-  add (.fn name (written name) needs outs reads writes steps)
+  if let some a := apart then
+    unless reads.isEmpty && writes.isEmpty do throwErrorAt a "another thread cannot use cells: they belong to the first one"
+    -- A part with this function as its only node, so that a thread has something to do.
+    let work := name ++ ".apart"
+    let outs' := if steps.isSome then outs ++ [("tooLong", "")] else outs
+    add (.fn work (written name) needs outs reads writes steps)
+    add (.part name needs outs' "it" [⟨"it", work, [], outs'.map fun (o, _) => (o, s!"exit.{o}")⟩] true)
+  else add (.fn name (written name) needs outs reads writes steps)
   elabCommand (← `(set_option linter.unusedVariables false in
     public def $(mkIdentFrom x (x.getId ++ `run)) $binders* : $(← term result) := $inner))
   checked x ((← getCurrNamespace) ++ x.getId ++ `run)
@@ -354,16 +381,22 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
   elabCommand (← `(public def $(mkIdentFrom x (x.getId ++ `init)) : $(← term lean) := $init))
   checked x ((← getCurrNamespace) ++ x.getId ++ `init)
 
+/-- What a state or a pool can be made of. -/
+def openType (t : Ident) : CommandElabM String := do
+  let n ← typeName t
+  if (ofFuture ["future"] n).isSome then throwErrorAt t "a future is not open in Linux. Only the task that has it can keep it"
+  return n
+
 @[command_elab tsuState] def elabState : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu state $x:ident of $t:ident $[with $f:tsuVar]?) := stx | throwUnsupportedSyntax
   let field ← match f with | some f => pure (showVars [← readVar f]) | none => pure ""
   let name ← newName x
-  let i := Item.state name (← typeName t) field
+  let i := Item.state name (← openType t) field
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
 @[command_elab tsuPool] def elabPool : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu pool $x:ident of $t:ident most $n:num) := stx | throwUnsupportedSyntax
-  let i := Item.pool (← newName x) (← typeName t) n.getNat
+  let i := Item.pool (← newName x) (← openType t) n.getNat
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
 /-! ## Parts: from statements to nodes -/
@@ -489,21 +522,22 @@ def readable (s : String) : String :=
       let more := ((more.drop 1).dropWhile Char.isDigit).toString
       s!"line {n}" ++ if more.startsWith "_" then ((more.drop 1).dropWhile Char.isDigit).toString else more)
 
-def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) : CommandElabM Unit := do
+def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) (apart : Bool := false) : CommandElabM Unit := do
   let b : TSyntax ``tsuBlock := ⟨((numbered b).run 0).1⟩
   let l ← known
   let names ← say x (namesOf l)
-  let sigs := RawProg.sigs ⟨names, ← say x (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say x (fnSigs names l)))
+  let prog ← say x (progOf names l)
+  let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say x (fnSigs names l)))
   let w : Where := ⟨fun n => (sigs.filter (·.1 == n)).map fun (_, s) => s.outs.map (·.1), exits.map (·.1)⟩
   let (entry, made) ← (block w (stmts b) b none none).run {}
-  let item := Item.part name needs exits entry made.nodes
+  let item := Item.part name needs exits entry made.nodes apart
   let some body := (← say x (bodies names [item])).head? | return
   let found := body.infer sigs (showTy names)
   for (s, n) in made.asked do
     logInfoAt s (match found.ctxs[n]? with
       | some Γ => if Γ.isEmpty then "nothing" else unmarked (showCtx names Γ)
       | none => if n.startsWith "exit." then s!"it goes to `return {n.drop 5}`" else "nothing comes here")
-  let problems := found.problems ++ RawProg.strangers ⟨names, [body]⟩
+  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ if apart then prog.wrongApart (sharedOf l) body else []
   for p in problems do
     -- The first node that the message names is where it is.
     let place := (made.places.filterMap fun (n, s) => match p.splitOn n with | a :: _ :: _ => some (a.length, s) | _ => none)
@@ -521,6 +555,8 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     match instead.find? fun (a, _) => s == a || s.startsWith (a ++ ".") with
     | some (a, b) => b ++ (s.drop a.length).toString
     | none => s
+  -- Also `lib.shrink.future`, if `lib.shrink` moves.
+  let move (s : String) := match ofFuture ["future"] s with | some p => if own.contains p then s!"{move p}.future" else move s | none => move s
   let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with
     | [x, t] => s!"{x}: {if lean.contains t && !lean.contains (move t) then t else move t}"
     | _ => v)
@@ -531,10 +567,11 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   | .pool n o m => .pool (move n) (move o) m
   | .cell n l t => .cell (move n) l t
   | .fn n l i o r w s => .fn (move n) l (types i) (outs o) (r.map move) (w.map move) s
-  | .part n i o e nodes => .part (move n) (types i) (outs o) e (nodes.map fun x =>
+  | .threads n => .threads n
+  | .part n i o e nodes apart => .part (move n) (types i) (outs o) e (nodes.map fun x =>
       let state := lastPart x.op
       let base := (x.op.dropEnd (state.length + 1)).toString
-      { x with op := if own.contains base then s!"{move base}.{state}" else move x.op })
+      { x with op := if own.contains base then s!"{move base}.{state}" else move x.op }) apart
 
 @[command_elab tsuUse] def elabUse : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu use $old:ident as $new:ident $[with $ws,*]?) := stx | throwUnsupportedSyntax
@@ -554,24 +591,31 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   for i in mine do
     let i := i.copy (l.filterMap fun | .type n => some n | _ => none) (mine.map (·.name)) lib name instead
     -- With other things in their place, it may not fit any more.
-    if let .part n needs exits entry nodes := i then unless instead.isEmpty do
+    if let .part n needs exits entry nodes apart := i then unless instead.isEmpty do
       let l ← known
       let names ← say new (namesOf l)
-      let sigs := RawProg.sigs ⟨names, ← say new (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
-      let some body := (← say new (bodies names [.part n needs exits entry nodes])).head? | continue
-      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers ⟨names, [body]⟩ do throwErrorAt new "with that, it does not fit: {readable p}"
+      let prog ← say new (progOf names l)
+      let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
+      let some body := (← say new (bodies names [.part n needs exits entry nodes apart])).head? | continue
+      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart (sharedOf l) body else []) do throwErrorAt new "with that, it does not fit: {readable p}"
     add i
 
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
-  let `($[$_:docComment]? tsu part $sig:tsuSig $b:tsuBlock) := stx | throwUnsupportedSyntax
+  let `($[$_:docComment]? tsu part $sig:tsuSig $[apart%$apart]? $b:tsuBlock) := stx | throwUnsupportedSyntax
   let (x, needs, exits) ← readSig sig
-  addPart x (← newName x) needs exits b
+  addPart x (← newName x) needs exits b apart.isSome
+
+@[command_elab tsuThreads] def elabThreads : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu threads $n:num) := stx | throwUnsupportedSyntax
+  unless 1 ≤ n.getNat && n.getNat ≤ 1000 do throwErrorAt n "there can be 1 to 1000 threads"
+  if (← known).any (· matches .threads _) then throwErrorAt stx "the number of threads was said already"
+  add (.threads n.getNat)
 
 @[command_elab tsuHelp] def elabHelp : CommandElab := fun stx => do
   let `(tsu help%$h $[$x]?) := stx | throwUnsupportedSyntax
   let l ← known
   let names ← say h (namesOf l)
-  let sigs := (RawProg.sigs ⟨names, ← say h (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say h (fnSigs names l)))).eraseDups
+  let sigs := ((← say h (progOf names l)).sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say h (fnSigs names l)))).eraseDups
   let sigs ← match x with
     | none => pure sigs
     | some x => do
@@ -607,7 +651,9 @@ def reached (l : List Item) : List Item := Id.run do
     if have_.contains n then continue
     have_ := n :: have_
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
-    | some (.part _ _ _ _ nodes) => todo := nodes.map (·.op) ++ todo
+    | some (.part _ needs exits _ nodes _) =>
+      let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
+      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["begin", "await", "forget"] n.op).toList) ++ types ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true
@@ -641,8 +687,8 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   let l := reached (← known)
   unless l.any (·.name == "main") do return
   let names ← say x (namesOf l); let fns ← say x (fnSigs names l); let cells ← say x (cellsOf names l)
-  let p : RawProg := ⟨names, ← say x (bodies names l)⟩
-  let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns)
+  let p ← say x (progOf names l)
+  let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns) (sharedOf l)
   for e in problems do logErrorAt x (readable e)
   unless problems.isEmpty do return
   unless (readProg p.text).toOption == some p do throwErrorAt x "the graph would not come back from its text"

@@ -124,6 +124,38 @@ tsu part agree (conn : connection, identity : identity, seconds : nat) -> ok (co
           | timeout => close it=conn; net.tooSlow; return failed
           | err => close it=conn; return failed
 
+/-- One step of the agreement, which may have to make a signature. It does not wait. -/
+tsu part step (conn : greeting) -> done (conn : served) | again (conn : greeting) | part (conn : greeting) | failed (why : reason) apart
+  handshake
+    | done => return done
+    | again => return again
+    | part => return part
+    | err => close it=conn; return failed
+
+/-- the same as `agree`, but other threads do the calculations, so nobody else has to wait for these. The first thread still does all the waiting, so slow clients keep no thread busy. It is worth it with an RSA key; with the usual kind of today, ECDSA, a signature takes hardly longer than the way to another thread -/
+tsu part agreeApart (conn : connection, identity : identity, seconds : nat) -> ok (conn : served) | failed (why : reason)
+  noDelay
+    | err => close it=conn; return failed
+  secureAs
+    | err => close it=conn; return failed
+  after
+  repeat
+    isOver
+      | yes => close it=conn; net.tooSlow; return failed
+    step
+      | done => return ok
+      | failed => return failed
+      | again =>
+        waitRead
+          | ready => continue
+          | timeout => close it=conn; net.tooSlow; return failed
+          | err => close it=conn; return failed
+      | part =>
+        waitWrite
+          | ready => continue
+          | timeout => close it=conn; net.tooSlow; return failed
+          | err => close it=conn; return failed
+
 /-- sends all of `data`; fails if the other side takes nothing for `seconds` -/
 tsu part sendAll (conn : served, data : bytes, seconds : nat) -> done (conn : served) | failed (conn : handle, why : reason)
   send

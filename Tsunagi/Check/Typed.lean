@@ -14,6 +14,7 @@ def getIn : (Γ : Ctx) → (x : String) → (t : Ty) → Try (Sigma (Get Γ x t)
     if h : y = x then match s, t with
       | .val v, .val w => if h' : v = w then return ⟨(y, .val v) :: Γ, by subst h h'; exact .val⟩ else throw s!"'{x}' has another type"
       | .res r, .res r' => if le : r.le r' = true then return ⟨Γ, by subst h; exact .res le⟩ else throw s!"'{x}' has another type"
+      | .later i, .later j => if h' : i = j then return ⟨Γ, by subst h h'; exact .later⟩ else throw s!"'{x}' has another type"
       | _, _ => throw s!"'{x}' has another type"
     else do let ⟨_, g⟩ ← getIn Γ x t; return ⟨_, .skip h g⟩
 
@@ -76,6 +77,8 @@ structure Named (T : Types) where
   fns : List (String × Fn T)
   cells : Ctx
   index : Std.HashMap String Nat
+  /-- The parts that another thread does. -/
+  apart : List String
   states : List String
   pools : List String
 
@@ -89,7 +92,25 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
   if let some f := named.fns.lookup name then
     found := ⟨_, .fn f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
   if let some i := named.index[name]? then
-    if h : i < W.sigs.size then found := ⟨_, .call ⟨i, h⟩⟩ :: found
+    if h : i < W.sigs.size then
+      if named.apart.contains name then
+        if ok : W.sigs[i].goes W.bases = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
+        else throw s!"'{name}' cannot be done by another thread"
+      else found := ⟨_, .call ⟨i, h⟩⟩ :: found
+  let ofFuture (word : String) (make : (i : Fin W.sigs.size) → W.sigs[i].goes W.bases = true → W.sigs[i].outs.isEmpty = false → Sigma (Op W home)) : List (Sigma (Op W home)) :=
+    let part := (name.dropEnd word.length).toString
+    if name.endsWith word && named.apart.contains part then match named.index[part]? with
+      | some i => if h : i < W.sigs.size then
+          if ok : W.sigs[(⟨i, h⟩ : Fin _)].goes W.bases = true ∧ W.sigs[(⟨i, h⟩ : Fin _)].outs.isEmpty = false then [make ⟨i, h⟩ ok.1 ok.2] else []
+        else []
+      | none => []
+    else []
+  found := ofFuture ".begin" (fun i p e => ⟨_, .begin i p e⟩) ++ ofFuture ".await" (fun i p e => ⟨_, .await i p e⟩)
+    ++ (match named.index[(name.dropEnd ".forget".length).toString]? with
+      | some i => if h : i < W.sigs.size then
+          if plain : W.sigs[(⟨i, h⟩ : Fin _)].outs.all (·.2.noRes) = true then ofFuture ".forget" (fun _ _ _ => ⟨_, .forget ⟨i, h⟩ plain⟩) else []
+        else []
+      | none => []) ++ found
   for h : i in List.range W.states.length do
     have h : i < W.states.length := by simpa using h
     if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
@@ -158,10 +179,15 @@ def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
   ++ p.names.pools.flatMap fun l =>
     let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
 
+/-- How one asks for an outcome of another thread and goes on. -/
+def RawProg.futureOps (p : RawProg) : List (String × Sig) := p.names.futures.flatMap fun (n, i) => match p.bodies[i]? with
+  | some b => [(n ++ ".begin", b.sig.beginning i), (n ++ ".await", b.sig.awaiting i), (n ++ ".forget", forgetting i)]
+  | none => []
+
 /-- What each name stands for. -/
 def RawProg.sigs (p : RawProg) (fns : List (String × Sig)) : Sigs :=
   acts.map (fun (n, a) => (n, a.1)) ++ fns ++ p.bodies.map (fun b => (b.name, b.sig))
-    ++ p.stateOps.map fun (n, _, s) => (n, s)
+    ++ p.stateOps.map (fun (n, _, s) => (n, s)) ++ p.futureOps
 
 /-- Where a state is made or opened, or a pool is used, outside of its library. -/
 def RawProg.strangers (p : RawProg) : List String :=
@@ -171,10 +197,43 @@ def RawProg.strangers (p : RawProg) : List String :=
       some s!"{if b.name == "main" then "" else s!"part {b.name}: "}{n.name}: only the library '{home}' can use '{n.op}'. Use one of its parts"
     | none => none
 
-/-- What is wrong with a program, if one knows the types of its functions. -/
-def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
+/-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
+def onlyFirst : List String :=
+  ["exit", "tell", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
+   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
+
+/-- What is wrong with a part that another thread does. Cells and pools belong to all tasks of the first thread, so nothing below
+the part may use one, however deep. `shared` are the functions that have cells. -/
+partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody) : List String := Id.run do
+  let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes))
+  let bad (op : String) : Option String :=
+    if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
+    else if shared.contains op then some s!"'{op}', which uses a cell. Cells belong to the first thread"
+    else match p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" with
+      | some l => some s!"the pool '{l.name}'. Pools belong to the first thread"
+      | none => none
+  let rec below (seen : List String) : List String → Option String × List String
+    | [] => (none, seen)
+    | op :: rest => if seen.contains op then below seen rest else match bad op with
+      | some e => (some e, seen)
+      | none => below (op :: seen) (((bodies[op]?).getD []).map (·.op) ++ rest)
+  let label := s!"part {b.name}: "
+  let mut out := []
+  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do unless t.goes (p.names.states.map (·.base)) do
+    let why := match t with
+      | .later _ => "Only the task that has a future can wait for it"
+      | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
+      | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, and states made of them"
+    out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
+  if b.outs.isEmpty then out := s!"{label}another thread can only do a part that comes back, so it needs an exit" :: out
+  for n in b.nodes do if let (some e, _) := below [] [n.op] then
+    out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
+  return out.reverse
+
+/-- What is wrong with a program, if one knows the types of its functions, and which of them have cells. -/
+def RawProg.problems (p : RawProg) (fns : List (String × Sig)) (shared : List String) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
-  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1)
+  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.futureOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
   let found := p.bodies.map fun b => (b.name, b.infer sigs (showTy p.names))
   ((p.bodies.filter (!isLongName ·.name)).map (s!"'{·.name}' is not a name")
@@ -182,24 +241,25 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String ×
     ++ (match p.bodies.find? (·.name == "main") with
       | some m => if m.sig == mainSig false || m.sig == mainSig true then [] else ["the main graph can only need `outside : outside`, and has no exits"]
       | none => ["there is no main graph"])
-    ++ p.strangers ++ found.flatMap (·.2.problems), found)
+    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap (p.wrongApart shared) ++ found.flatMap (·.2.problems), found)
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig))
+  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig)) (fns.filterMap fun (n, f) => if f.cells.isEmpty then none else some n)
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
   let W : World T := { states, pools := p.names.pools.map (·.pool), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
-  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, p.names.states.map (·.name), p.names.pools.map (·.name)⟩
+  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.pools.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
     bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])
   let main := p.bodies.findIdx (·.name == "main")
   if h : main < W.sigs.size then
     for far in [false, true] do
-      if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then return ⟨W, body, ⟨main, h⟩, far, plain⟩
+      if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then
+        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := if p.bodies.any (·.apart) then p.threads else 0 }
   throw ["there is no main graph"]
 
 end Tsunagi.Core

@@ -86,6 +86,13 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_space"] opaque space (dir : UInt32) : Out (Nat × Nat)
 @[extern "tsunagi_linux_notices"] opaque notices : Out UInt32
 @[extern "tsunagi_linux_watch_dir"] opaque watchDir (fd dir : UInt32) : Out UInt32
+/-- C does not look into jobs and answers. Their types are those of the line. -/
+@[extern "tsunagi_linux_crew"] opaque crew {job answer : Type} : Out (Crew job answer × UInt32)
+@[extern "tsunagi_linux_thread"] opaque thread (work : BaseIO Unit) : Out UInt32
+@[extern "tsunagi_linux_hand"] opaque hand {job answer : Type} (crew : @& Crew job answer) (what : job) : Out UInt32
+@[extern "tsunagi_linux_next_job"] opaque nextJob {job answer : Type} (crew : @& Crew job answer) : Out job
+@[extern "tsunagi_linux_report"] opaque report {job answer : Type} (crew : @& Crew job answer) (what : answer) : Out UInt32
+@[extern "tsunagi_linux_reports"] opaque reports {job answer : Type} (crew : @& Crew job answer) (bell : UInt32) : Out (List answer)
 @[extern "tsunagi_linux_tls_trust"] opaque tlsTrust (pem : @& ByteArray) : Out Trust
 @[extern "tsunagi_linux_tls_begin"] opaque tlsBegin (trust : @& Trust) (host : @& String) : Out Session
 @[extern "tsunagi_linux_tls_identity"] opaque tlsIdentity (certificates key : @& ByteArray) : Out Identity
@@ -128,7 +135,7 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .close fd => Sys.close fd
   | _, .epollCreate => Sys.epollCreate
   | _, .epollCtl epoll what fd events id =>
-    Sys.epollCtl epoll (match what with | .add => 1 | .change => 3) fd events id
+    Sys.epollCtl epoll (match what with | .add => 1 | .change => 3 | .remove => 2) fd events id
   | _, .epollWait epoll milliseconds => Sys.epollWait epoll milliseconds
   | _, .openFile name reach => Sys.openFile name (reach == .anywhere)
   | _, .create name => Sys.create name
@@ -186,6 +193,12 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .space dir => Sys.space dir
   | _, .notices => Sys.notices
   | _, .watchDir fd dir => Sys.watchDir fd dir
+  | _, .crew _ _ => Sys.crew
+  | _, .thread duty => Sys.thread duty.run
+  | _, @Call.hand _ _ _ line what => Sys.hand line what
+  | _, @Call.nextJob _ _ _ line => Sys.nextJob line
+  | _, @Call.report _ _ _ line what => Sys.report line what
+  | _, @Call.reports _ _ _ line bell => Sys.reports line bell
   | _, .tlsTrust pem => Sys.tlsTrust pem
   | _, .tlsBegin trust host => Sys.tlsBegin trust host
   | _, .tlsIdentity certificates key => Sys.tlsIdentity certificates key

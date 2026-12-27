@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <lean/lean.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -185,12 +186,14 @@ static int no_password(char *to, int size, int writing, void *p) {
   return -1;
 }
 
+static void classes(void) {
+  trusts = lean_register_external_class(end_trust, nothing);
+  owns = lean_register_external_class(end_own, nothing);
+  sessions = lean_register_external_class(end_session, nothing);
+}
 static SSL_CTX *begin(const SSL_METHOD *method) {
-  if (!trusts) {
-    trusts = lean_register_external_class(end_trust, nothing);
-    owns = lean_register_external_class(end_own, nothing);
-    sessions = lean_register_external_class(end_session, nothing);
-  }
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, classes); // two threads can come at the same time
   lib.ERR_clear_error();
   SSL_CTX *c = lib.SSL_CTX_new(method);
   if (c && !lib.SSL_CTX_ctrl(c, 123 /* the lowest version: */, 0x0303 /* TLS 1.2 */, NULL)) {

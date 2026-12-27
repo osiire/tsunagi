@@ -58,10 +58,10 @@ def syncFile (file : UInt32) (disk : Bool) : Except UInt32 Unit → Talk (Except
   | .ok _ => if disk then do return (← (Call.sync file).ask).map fun _ => () else .done (.ok ())
   | .error e => .done (.error e)
 
-/-- Writes a new file and then gives it the name of the old one. With `disk` it is safe from power cuts:
+/-- Writes the file `new` and then gives it the name of the old one. With `disk` it is safe from power cuts:
 the content is on the disk before the name, and the name before this ends. -/
-def replaceFile (name : String) (bytes : ByteArray) (disk : Bool) : Talk (Except UInt32 Unit) := do
-  let new := (name ++ ".new").toUTF8.push 0
+def replaceVia (new name : String) (bytes : ByteArray) (disk : Bool) : Talk (Except UInt32 Unit) := do
+  let new := new.toUTF8.push 0
   match ← (Call.create new).ask with
   | .error e => return .error e
   | .ok file =>
@@ -143,6 +143,17 @@ def remove (path : ByteArray) (directory : Bool) (reach : Reach := .below) : Tal
 def info (path : ByteArray) (reach : Reach := .below) : Talk (Except UInt32 Info) :=
   if isLeaf ((splitPath path).2.push 0) then inDir path reach fun dir name _ => (Call.info dir name).ask
   else withDir (if path.isEmpty then ".".toUTF8 else path) reach fun dir => (Call.info dir itself).ask
+/-- A name that nobody else uses, or two threads that save the same file would write into each other. -/
+def besides (name : String) (random : ByteArray) : String :=
+  s!"{name}.{String.join (random.data.toList.map fun b => String.ofList [Nat.digitChar (b.toNat / 16), Nat.digitChar (b.toNat % 16)])}.new"
+/-- Replaces a file as a whole: others see the old content or the new one. If it fails, nothing is left of the new one. -/
+def replaceFile (name : String) (bytes : ByteArray) (disk : Bool) : Talk (Except UInt32 Unit) := do
+  match ← (Call.random 4).ask with
+  | .error e => return .error e
+  | .ok random => match ← replaceVia (besides name random) name bytes disk with
+    | .ok _ => return .ok ()
+    | .error e => do let _ ← remove (besides name random).toUTF8 false .below; return .error e
+
 def move (path new : ByteArray) (replace : Bool) (reach : Reach := .below) : Talk (Except UInt32 UInt32) :=
   inDir path reach fun dir name _ => inDir new reach fun to leaf _ => (Call.move dir name to leaf replace).ask
 
@@ -264,8 +275,8 @@ theorem syncFile_safe {file : UInt32} {o : Open} (h : k file = some o) (p : o.ph
     (r : Except UInt32 Unit) : (syncFile file disk r).safe k fun _ k' => k' = k := by
   cases r <;> cases disk <;> simp [syncFile, may.eq_def, Kernel.is, h, p, after.eq_def, failed]
 
-theorem replaceFile_safe (name : String) (bytes : ByteArray) (disk : Bool) : (replaceFile name bytes disk).safe k fun _ k' => k' = k := by
-  unfold replaceFile
+theorem replaceVia_safe (new name : String) (bytes : ByteArray) (disk : Bool) : (replaceVia new name bytes disk).safe k fun _ k' => k' = k := by
+  unfold replaceVia
   simp only [Talk.safe_bind', Call.safe_ask, may.eq_def, isName_push, true_and]
   refine ⟨fun fd k' e => ?_, fun e => rfl⟩
   obtain ⟨free, rfl⟩ := give_some e
@@ -330,6 +341,19 @@ theorem makeDir_safe (path : ByteArray) (reach : Reach) : (makeDir path reach).s
   inDir_safe path reach _ fun dir name good _ => by simp [may.eq_def, Kernel.is, Kernel.set_same, good, after.eq_def, failed]
 theorem remove_safe (path : ByteArray) (directory : Bool) (reach : Reach) : (remove path directory reach).safe k fun _ k' => k' = k :=
   inDir_safe path reach _ fun dir name good _ => by simp [may.eq_def, Kernel.is, Kernel.set_same, good, after.eq_def, failed]
+theorem replaceFile_safe (name : String) (bytes : ByteArray) (disk : Bool) : (replaceFile name bytes disk).safe k fun _ k' => k' = k := by
+  unfold replaceFile
+  simp only [Talk.safe_bind', Call.safe_ask]
+  refine ⟨by simp [may.eq_def], fun random k' e => ?_, fun _ => rfl⟩
+  simp only [after.eq_def] at e
+  split at e <;> cases e
+  refine Talk.safe_mono (replaceVia_safe _ _ _ _) fun r k' e => ?_
+  subst e
+  cases r with
+  | ok _ => rfl
+  | error e =>
+    simp only [Talk.safe_bind']
+    exact Talk.safe_mono (remove_safe _ _ _) fun _ _ e => e
 theorem info_safe (path : ByteArray) (reach : Reach) : (info path reach).safe k fun _ k' => k' = k := by
   unfold info; split
   · exact inDir_safe path reach _ fun dir name good _ => by simp [may.eq_def, Kernel.is, Kernel.set_same, good, after.eq_def, failed]

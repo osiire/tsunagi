@@ -27,6 +27,9 @@ def Sig.apply (s : Sig) (show_ : Ty → String) (args : List (String × Arg)) (�
       | some (.res r), .res r' =>
         unless r.le r' do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.res r)}"
         rest := rest.eraseP (·.1 == x)
+      | some (.later i), .later j =>
+        unless i == j do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.later i)}"
+        rest := rest.eraseP (·.1 == x)
       | some t', _ => unless t' == t do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ t'}"
     | .nat n => unless t == .val .nat do throw s!"needs {a}: {show_ t}, but {n} is a number"
     | .text q => match t with
@@ -40,7 +43,7 @@ def Sig.apply (s : Sig) (show_ : Ty → String) (args : List (String × Arg)) (�
     let Δ := Δ.rename name
     for (x, _) in Δ do
       if (Δ.filter (·.1 == x)).length > 1 then throw s!"gives two things with the name '{x}'"
-      if let some (.res _) := rest.lookup x then throw s!"gives a new '{x}', but the old one is still open"
+      if ((rest.lookup x).map (·.isOpen)).getD false then throw s!"gives a new '{x}', but the old one is still open"
     return (o, Δ ++ rest.filter fun (x, _) => !Δ.any (·.1 == x))
   return (rest, outs)
 
@@ -50,15 +53,23 @@ def Res.join (a b : Res) : Option Res :=
 
 /-- What there is for sure if one comes with `Γ` or with `Δ`. -/
 def Ctx.meet (show_ : Ty → String) (Γ Δ : Ctx) : Except String Ctx := do
-  for (x, t) in Δ do if let .res _ := t then if (Γ.lookup x).isNone then throw s!"'{x}' ({show_ t}) is open only on one of the ways to it"
+  for (x, t) in Δ do if t.isOpen then if (Γ.lookup x).isNone then throw s!"'{x}' ({show_ t}) is open only on one of the ways to it"
   Γ.filterMapM fun (x, t) => match t, Δ.lookup x with
     | .res r, some (.res r') => match r.join r' with
       | some j => return some (x, .res j)
       | none => throw s!"'{x}' is {show_ t} on one way to it and {show_ (.res r')} on another"
     | .res _, _ => throw s!"'{x}' ({show_ t}) is open only on one of the ways to it"
+    | .later _, t' => if some t == t' then return some (x, t) else throw s!"'{x}' ({show_ t}) is there only on one of the ways to it"
     | .val _, t' => return if some t == t' then some (x, t) else none
 
-def isOpen : String × Ty → Bool | (_, .res _) => true | _ => false
+def isOpen (x : String × Ty) : Bool := x.2.isOpen
+/-- Whether something open can come back from this part. Then somebody has to take it. -/
+def comesOpen (sigs : Sigs) (part : String) : Bool := ((sigs.lookup part).map (·.outs.any (·.2.any isOpen))).getD false
+/-- What one can do with an outcome that nobody has waited for. -/
+def hint (sigs : Sigs) (show_ : Ty → String) : Ty → String
+  | t@(.later _) => let part := ((show_ t).dropEnd ".future".length).toString
+    s!". Take `{part}.await`{if comesOpen sigs part then "" else s!", or `{part}.forget` if you do not need it"}"
+  | _ => ""
 
 structure Inferred where
   /-- What there is at each node that can be reached. -/
@@ -75,6 +86,9 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
     Except String (List (String × Ctx)) := do
   let mine := (sigs.filter (·.1 == n.op)).map (·.2)
   if mine.isEmpty then throw s!"there is no operation '{n.op}'"
+  let part := (n.op.dropEnd ".forget".length).toString
+  if n.op.endsWith ".forget" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
+    throw s!"'{part}' can give something open, so nobody may forget it. Take '{part}.await'"
   let mut first := none
   let mut fits := []
   for s in mine do
@@ -85,7 +99,7 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   match fits.reverse with
   | [(s, rest, outs)] =>
     if s.outs.isEmpty || wholeTask sigs n.op then if rest.any isOpen then
-      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}"
+      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}{((rest.filter isOpen).head?.map (hint sigs show_ ·.2)).getD ""}"
     return outs
   | (s, _) :: (t, _) :: _ =>
     let names (s : Sig) := ", ".intercalate (s.needs.map (·.1))
@@ -119,7 +133,7 @@ def RawBody.infer (b : RawBody) (sigs : Sigs) (show_ : Ty → String) : Inferred
           unless good do
             problems := s!"{label}{from_} goes to {target}, which promises {x}: {show_ t}, but there {match Γ.lookup x with | some t => s!"'{x}' is {show_ t}" | none => s!"is no '{x}'"}" :: problems
         for (x, t) in Γ do if isOpen (x, t) && (Δ.lookup x).isNone then
-          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open" :: problems
+          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open{hint sigs show_ t}" :: problems
       continue
     let some n := nodes[target]?
       | problems := s!"{label}{from_} goes to '{target}', which does not exist" :: problems; continue
