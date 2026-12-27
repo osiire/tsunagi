@@ -14,9 +14,35 @@ def agrees (r : postgres.Row) : Option Bool := do
   let l ← [4, 5, 6, 7].mapM fun i => (r.get i : Option Int)
   let nanos (p : Std.Time.PlainDateTime) : Int := (Std.Time.DateTime.ofPlainDateTimeWithZone p .UTC).toTimestamp.toNanosecondsSinceUnixEpoch.val
   return l.map (· * 1000) == [nanos ⟨date, ⟨0, 0, 0, 0, by decide⟩⟩, nanos ⟨(plainOf 0).date, time⟩, nanos plain, moment.toNanosecondsSinceUnixEpoch.val]
+/-- JSON as an array of PostgreSQL. -/
+partial def listIn : json.Value → postgres.Value
+  | .null => .null | .bool b => .bool b | .int n => .int n | .text s => if s.startsWith "\\x" then .bytes ((postgres.bytesIn s.toUTF8).getD .empty) else .text s
+  | .list l => .list (l.map listIn) | j => .json j
+/-- `a b`, and then what the server makes of them: `a + b`, `a - b`, `a * b`, `round(a, 2)`, `a < b`, `a <= b`, `a = b`. -/
+def right (r : postgres.Row) : Option Bool := do
+  let a : Decimal ← r.get 0; let b : Decimal ← r.get 1
+  let texts ← [2, 3, 4, 5].mapM fun i => (r.get i : Option String); let bools ← [6, 7, 8].mapM fun i => (r.get i : Option Bool)
+  return texts == [(a + b).text, (a - b).text, (a * b).text, (a.round 2).text] && bools == [decide (a < b), decide (a ≤ b), a == b]
+/-- Read as the type that the name of the last column says, and then written as JSON. -/
+def readAs (kind : String) (r : postgres.Row) : Option String :=
+  let texts (l : List (Option String)) : json.Value := .list (l.map fun s => .option (s.map .text))
+  match kind with
+  | "json" => (r.get 0 : Option json.Value).map (·.line)
+  | "maybe" => (r.get 0 : Option (Option json.Value)).map fun j => match j with | some j => "some " ++ j.line | none => "none"
+  | "texts" => (r.get 0 : Option (List (Option String))).map fun l => (texts l).line
+  | "ints" => (r.get 0 : Option (Array Int)).map fun l => (json.Value.list (l.toList.map .int)).line
+  | "grid" => (r.get 0 : Option (List (List (Option String)))).map fun l => (json.Value.list (l.map texts)).line
+  | "bytes" => (r.get 0 : Option (List ByteArray)).map fun l => (json.Value.list (l.map fun b => .text (hex.text b))).line
+  | "jsons" => (r.get 0 : Option (List json.Value)).map fun l => (json.Value.list l).line
+  | "days" => (r.get 0 : Option (List Std.Time.PlainDate)).map fun l => (json.Value.list (l.map fun d => .text (postgres.dateText d))).line
+  | "floats" => (r.get 0 : Option (List Float)).map fun l => (json.Value.list (l.map fun f => .int f.toBits.toNat)).line
+  | "decimals" => (r.get 0 : Option (List Decimal)).map fun l => (json.Value.list (l.map fun d => .text d.text)).line
+  | _ => none
 def valueIn (s : String) : postgres.Value :=
   if ["D", "T", "P", "M", "Z"].contains (s.take 1).toString then timeValue (s.take 1).toString (s.drop 1).toString.toInt! else
   let rest := (s.drop 1).toString
+  if s.startsWith "j" then .json ((json.read rest).getD .null) else if s.startsWith "a" then listIn ((json.read rest).getD .null) else
+  if s.startsWith "f" then .float (.ofBits (.ofNat rest.toNat!)) else if s.startsWith "d" then .decimal ((Decimal.read rest).getD 0) else
   if s.startsWith "s" then .text rest else if s.startsWith "n" then .nat rest.toNat! else if s.startsWith "i" then .int rest.toInt!
   else if s.startsWith "b" then .bool (rest == "t") else if s.startsWith "x" then .bytes ((postgres.bytesIn ("\\x" ++ rest).toUTF8).getD .empty) else .null
 tsu function next -> limit (most : nat) | ask (sql : text, values : postgres.Values) | begin | commit | rollback | undo | done writes steps :=
@@ -30,6 +56,8 @@ def shown (r : postgres.Rows) : String :=
   let row (r : postgres.Row) := "|".intercalate (r.toList.map fun | none => "NULL" | some b => if b.size > 2000 then s!"{b.size} bytes" else String.fromUTF8Lossy b)
   if r.rows.size > 1000 then s!"{r.rows.size} rows [{r.tag}]" else ";".intercalate (r.rows.toList.map row) ++ s!" [{r.tag}]"
 tsu function rowText (rows : postgres.Rows) -> ok (text : text) :=
+  if ["json", "maybe", "texts", "ints", "grid", "bytes", "jsons", "days", "floats", "decimals"].contains (rows.names.back?.getD "") then ok ((rows.one (readAs (rows.names.back?.getD ""))).getD "not that" ++ "\n") else
+  if rows.names.back? == some "right" then ok s!"{(rows.rows.filter (right · == some true)).size} of {rows.rows.size} right\n" else
   if rows.names.back? == some "agrees" then ok s!"{(rows.rows.filter (agrees · == some true)).size} of {rows.rows.size} agree\n" else ok ("rows " ++ shown rows ++ "\n")
 tsu function no (problem : postgres.Problem) -> ok (text : text) := ok s!"refused {problem.code} {problem.message} [{problem.constraint}]{match problem.position with | some n => s!" at {n}" | none => ""}{if problem.hint.isEmpty then "" else s!" hint {problem.hint}"}{if problem.table.isEmpty then "" else s!" in {problem.table}.{problem.column}"}\n"
 tsu function end_ (why : text) -> ok (text : text) := ok s!"lost {why}\n"

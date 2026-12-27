@@ -7,7 +7,7 @@ public import Tsunagi.Data.Hex
 namespace Tsunagi.postgres
 
 /-- What stands for `$1`, `$2` and so on. It never becomes a part of the SQL text. A number with a point goes as `.text`. For dates
-and times see `Time.lean`. -/
+and times see `Time.lean`, and for JSON `Lists.lean`. -/
 inductive Value
   | null
   | text (s : String)
@@ -15,8 +15,15 @@ inductive Value
   | int (n : Int)
   | bool (b : Bool)
   | bytes (b : ByteArray)
+  /-- An array. With lists in it, it has more dimensions, and then PostgreSQL wants them to be of the same length. -/
+  | list (l : List Value)
+instance : Inhabited Value := ⟨.null⟩
 abbrev Values := List Value
 
+/-- In marks, so nothing in it can end it, and `NULL` is a text. -/
+def markedInto (out b : ByteArray) : ByteArray :=
+  (b.foldl (init := out.push 0x22) fun out c => if c == 0x22 || c == 0x5c then (out.push 0x5c).push c else out.push c).push 0x22
+mutual
 /-- `none` is NULL. -/
 def Value.written : Value → Option ByteArray
   | .null => none
@@ -25,20 +32,35 @@ def Value.written : Value → Option ByteArray
   | .int n => some (toString n).toUTF8
   | .bool b => some (if b then "t" else "f").toUTF8
   | .bytes b => some ("\\x".toUTF8 ++ hex.encode b)
+  | .list l => some ((Value.listed l "{".toUTF8 true).push 0x7d)
+def Value.listed : List Value → ByteArray → Bool → ByteArray
+  | [], out, _ => out
+  | v :: rest, out, first =>
+    let out := if first then out else out.push 0x2c
+    let out := match v, v.written with
+      | _, none => out ++ "NULL".toUTF8
+      | .list _, some b => out ++ b
+      | _, some b => markedInto out b
+    Value.listed rest out false
+end
 
 /-- What a column can be read as. `none`: it is something else. NULL is only an `Option`. -/
 class Column (α : Type) where
   read : Option ByteArray → Option α
+  /-- Whether it is an array. In another one it then stands without marks around it. -/
+  nested : Bool := false
 def textIn (b : Option ByteArray) : Option String := b.bind String.fromUTF8?
 def intIn (s : String) : Option Int := s.toInt?
 def bytesIn (b : ByteArray) : Option ByteArray :=
   if b.size < 2 || b[0]! != 0x5c || b[1]! != 0x78 then none else hex.decode b 2
-instance : Column String := ⟨textIn⟩
-instance : Column Nat := ⟨fun b => (textIn b).bind String.toNat?⟩
-instance : Column Int := ⟨fun b => (textIn b).bind intIn⟩
-instance : Column Bool := ⟨fun b => match textIn b with | some "t" => some true | some "f" => some false | _ => none⟩
-instance : Column ByteArray := ⟨fun b => b.bind bytesIn⟩
-instance {α} [Column α] : Column (Option α) := ⟨fun | none => some none | b => (Column.read b).map some⟩
+instance : Column String where read b := textIn b
+instance : Column Nat where read b := (textIn b).bind String.toNat?
+instance : Column Int where read b := (textIn b).bind intIn
+instance : Column Bool where read b := match textIn b with | some "t" => some true | some "f" => some false | _ => none
+instance : Column ByteArray where read b := b.bind bytesIn
+instance {α} [Column α] : Column (Option α) where
+  read | none => some none | b => (Column.read b).map some
+  nested := Column.nested α
 
 abbrev Row := Array (Option ByteArray)
 /-- Column `i`, from 0, as what is wanted there: `let name : String ← row.get 0`. -/

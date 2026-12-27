@@ -172,11 +172,39 @@ and nobody hears it before the transaction is kept, or at all if it is not. Who 
 
 ## Values
 
-They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. Dates and times are below. All else, such as `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::numeric`. One must not put the SQL text together from what others have sent; nothing here prevents that.
+They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. Numbers with a point, arrays, JSON, dates and times are below. All else, such as a `uuid`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::numeric`. One must not put the SQL text together from what others have sent; nothing here prevents that.
 
 The name of a table or a column cannot be a value. If it is known only when the program runs, for example the column to sort by, `postgres.quoted name` makes a part of the SQL text of it, with `"` around it, or `none` if it cannot be a name. Nothing in it is read as SQL, and it is taken as it stands: `Guest` is not `guest`. Whether somebody may see that column is another question, so better choose from a list of your own.
 
 `rows.all` reads all rows, `rows.one` the only one, and both give `none` if something is not as expected. In a row, `row.get 0` gives the first column as what is wanted there: `String`, `Nat`, `Int`, `Bool`, `ByteArray`, and an `Option` of these if it can be NULL. A `String` is whatever PostgreSQL writes. `rows.count` says how many rows were changed or found, and `rows.names` has the names of the columns.
+
+### Numbers with a point
+
+| In PostgreSQL | read as | written with |
+|---|---|---|
+| `numeric` | `Decimal`, which is exact. See `../Tsunagi/README.md` | `.decimal d` |
+| `double precision`, `real` | `Float` | `.float f` |
+
+- A `numeric(18)` has nothing behind the point, so it can be read as an `Int` too.
+- **Take `Decimal` for a `numeric`.** It can be read as a `Float` as well, and then it is rounded without a word.
+- `NaN` and `Infinity` can stand in a `numeric`, but are no `Decimal`: they are `none`. A `Float` can be both.
+- A column such as `numeric(18, 2)` rounds what it gets, and says nothing.
+- A `Float` comes back as the same, to the last bit. A `real` is read as the number that PostgreSQL shows: `0.1` is the `0.1` of Lean.
+
+### Arrays and JSON
+
+| In PostgreSQL | read as | written with |
+|---|---|---|
+| `int[]`, `text[]` and all others | `List Nat`, `List String` and so on, or `Array` | `.list [.nat 1, .nat 2]` |
+| an array with NULL in it | `List (Option Nat)` | `.list [.nat 1, .null]` |
+| `int[][]` | `List (List Nat)` | `.list [.list [.nat 1], .list [.nat 2]]` |
+| `json`, `jsonb` | `json.Value` | `.json j` |
+
+- Many values at once need only one `$1`: `select name from guest where id = any($1)` with `.list (ids.map .nat)`. An empty list is right too, and then finds nothing. If the server cannot see what the elements are, say it: `$1::int[]`.
+- An array with NULL in it, or with more dimensions than the type in Lean, is `none`, and not read as something else. An array that does not begin to count at 1 loses that.
+- `json.Value` is that of `Tsunagi.Data`, see `../http/README.md` for how to take it apart: `do let j : json.Value ← row.get 0; (← j.field "name").asText`. Its limits hold here too, and what goes beyond them is `none`.
+- `.json .null` is the `null` of JSON, and `.null` is NULL. To tell them apart when reading, take `Option json.Value`: it is `some .null` for the first, and `none` for the second.
+- `jsonb` does not take a text with a zero in it (`\u0000`), and says so (`22P05`).
 
 ### Dates and times
 

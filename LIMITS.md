@@ -52,7 +52,7 @@
 - A plan (`postgres.Db`) that was in the way of another one is not run again by itself. That it asks the server as it says was tried, not proved.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
 - Passwords are for `scram-sha-256` and in ASCII. A server that wants the password itself gets none, also over TLS, and there is no OAuth and no GSSAPI.
-- Numbers with a point, arrays, `uuid` and `json` are read and written as texts.
+- `uuid`, ranges and rows within rows are read and written as texts. Arrays of `box` are not read, as they have a `;` between their elements. That a list or a `Float` is read as it was written was tried, not proved.
 - It was not tried through PgBouncer. By what its manual says it refuses us, since we set `bytea_output` at the beginning, unless that is in its `ignore_startup_parameters`.
 - One server for each pool: there is no list of servers to try, and none to find the one that can be written to. There is no reading of `postgresql://` addresses, `.pgpass` or the other variables of `libpq`, and `postgresSettings` is not for TLS.
 - What the server only warns of (`NOTICE`, `WARNING`) is thrown away.

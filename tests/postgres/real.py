@@ -64,6 +64,38 @@ with tempfile.TemporaryDirectory() as d:
         l = out.splitlines(); check("transactions", l[3] == "kept" and "23505" in l[5] and l[6] == "undone" and "refused 23505" in l[9] and l[12] == "rolled back" and l[13] == "rows 1 [SELECT 1]", out)
         out, _ = ask(q("selec"), q("select 1; select 2"), q(""), q("select 1/0"), q("select generate_series(1, 200000)"), q("select repeat('x', 9000000)"), q("do $$ begin raise notice 'hello'; end $$"), q("select 7"))
         l = out.splitlines(); check("other questions", "42601" in l[0] and "42601" in l[1] and l[2] == "rows  []" and "22012" in l[3] and l[4].startswith("rows 200000 rows") and "9000000 bytes" in l[5] and l[6] == "rows  [DO]" and l[7] == "rows 7 [SELECT 1]", out[:800])
+        # Arrays and JSON, there and back. The server says with a text of its own whether it has understood what we meant.
+        import json; J = json.dumps
+        nasty = texts + ['"', '\\', '\\"', "{", "}", "{1,2}", ",", "null", " ", " a ", "\t", "\\N", "\\x00", None]; nasty = [t for t in nasty if not (t or "").startswith("\\x")]
+        def one(l):
+            try: return json.loads(l)
+            except ValueError: return l
+        back = lambda out: [one(l) for l in out.splitlines()]
+        steps = [(q("select $1::text[] as texts", "a" + J(nasty)), nasty), (q("select $1::text[] as texts", "a[]"), []), *((q("select $1::text[] as texts", "a" + J([t])), [t]) for t in nasty),
+                 (q("select $1::int8[] as ints", "a[1,-2,9223372036854775807]"), [1, -2, 2 ** 63 - 1]), (q("select $1::text[] as grid", "a" + J([nasty, nasty[::-1]])), [nasty, nasty[::-1]]),
+                 (q("select $1::bytea[] as bytes", 'a["\\\\x00ff225c","\\\\x"]'), ["00ff225c", ""]), (q("select array['2026-12-27'::date, '2024-02-29'] as days"), ["2026-12-27", "2024-02-29"]), (q("select '[5:6]={1,2}'::int[] as ints"), [1, 2]),
+                 (q("select array_agg(i) as ints from generate_series(1, 200000) i"), list(range(1, 200001))), (q("select array[1, null] as ints"), "not that"), (q("select array[array[1]] as ints"), "not that"),
+                 (q("select $1::text[] = array['a\"b', null, 'NULL', '\\', ''] as json", "a" + J(['a"b', None, "NULL", "\\", ""])), "not that"), (q("select to_jsonb($1::text[]) as json", "a" + J(nasty)), nasty), (q("select to_jsonb($1::text[]) as json", "a" + J([nasty, nasty])), [nasty, nasty]),
+                 (q("select to_json(array_agg(i order by i)) as json from generate_series(1, 9) i where i = any($1)", "a[3,5,77]"), [3, 5]), (q("select to_json(count(*)) as json from generate_series(1, 9) i where i = any($1)", "a[]"), 0)]
+        t = time.time(); out, code = ask(*[s for s, _ in steps]); t = time.time() - t; got = back(out); check(f"{len(steps)} arrays ({t:.1f} s)", code == 0 and got == [w for _, w in steps] and t < 5, (code, len(got), [(str(g)[:200], str(w)[:200]) for g, (_, w) in zip(got, steps) if g != w][:4], out[-300:]))
+        value = {"a": [1, -2, None, True, {"b": nasty}], "ü<\"\\": "日本🙂", "": {}, "n": 2 ** 70, "l": []}
+        for kind in ("json", "jsonb"):
+            out, _ = ask(q(f"select $1::{kind} as json", "j" + J(value)), q(f"select array[$1::{kind}, '5'] as jsons", "j" + J(value)), q(f"select $1::{kind}[] as jsons", "a" + J([J(value), "null"])), q(f"select $1::{kind} as json", "j1.5"), q(f"select 'null'::{kind} as maybe"), q(f"select null::{kind} as maybe"), q(f"select null::{kind} as json"), q("select ($1::" + kind + ")->'a'->>0", "j" + J(value)))
+            l = out.splitlines(); check(kind, [one(x) for x in l[:4]] == [value, [value, 5], [value, None], 1.5] and l[4:] == ["some null", "none", "not that", "rows 1 [SELECT 1]"], out[:900])
+        out, _ = ask(q("select $1::jsonb", 'j"a\\u0000"')); check("a zero in jsonb", out.startswith("refused 22P05"), out)
+        # Numbers with a point. The server calculates the same, and shows the bits of what it has got.
+        import struct; bits = lambda x: struct.unpack("!Q", struct.pack("!d", x))[0]
+        number = lambda k: f"round((random() * 2 - 1)::numeric * 10::numeric ^ (i * {k} % 19), i * {k} % 7)"
+        every = "a, b, a + b, a - b, a * b, round(a, 2), a < b, a <= b, a = b as right"
+        out, _ = ask(q(f"select {every} from (select {number(3)} a, {number(5)} b from generate_series(1, 20000) i) x"), q(f"select {every} from (values (1.5, 1.50), (0, 0.00), (-1.5, 1.5), (-0.001, 0), (1e30, 1e-30), (0.1, 0.2), (0.125, 1), (-0.125, 1), (0.135, 1), (99999999999999999999.99, 0.01)) x(a, b)"))
+        check("a server and we calculate the same", out == "20000 of 20000 right\n10 of 10 right\n", out)
+        l = ["0", "12.50", "-0.05", "123456789012345678", "-" + "9" * 50 + "." + "9" * 40, "0." + "0" * 30 + "1"]
+        out, _ = ask(*[q("select array[$1::numeric] as decimals", "d" + x) for x in l], q("select array[1.5, 'NaN'] as decimals"), q("select array[1.10::numeric(18,2), 7] as decimals"), q("select $1::numeric(18,2)", "d1.005")); check("numeric", back(out) == [[x] for x in l] + ["not that", ["1.10", "7"], "rows 1.01 [SELECT 1]"], out)
+        l = [bits(x) for x in (0.0, -0.0, 0.1, 1e15, 1e16, 1e23, 5e-324, 1.7976931348623157e308, 2.2250738585072014e-308, float("inf"), float("-inf"))] + [rnd.randrange(0x7ff << 52) | rnd.randrange(2) << 63 for _ in range(300)] + [bits(rnd.uniform(-9, 9)) for _ in range(100)]
+        out, code = ask(*[q("select encode(float8send($1::float8), 'hex')", f"f{b}") for b in l]); check("floats are written", out == "".join(f"rows {b:016x} [SELECT 1]\n" for b in l), (code, [(x, f"{b:016x}") for x, b in zip(out.splitlines(), l) if f"{b:016x}" not in x][:5]))
+        more = l + [rnd.randrange(0x7ff << 52) for _ in range(5000)]; text = lambda b: repr(struct.unpack("!d", struct.pack("!Q", b))[0]).replace("inf", "Infinity")
+        out, _ = ask(q("select $1::float8[] as floats", "s{" + ",".join(map(text, more)) + "}"), q("select array[0.1::real, 'NaN'] as floats"), q("select $1::real = 0.1::real, $2::numeric, $3::float8", f"f{bits(0.1)}", f"f{bits(0.1)}", f"f{0x7ff8 << 48}"))
+        g = back(out); check("floats are read", g[0] == more and g[1] == [bits(0.1), 0x7ff8 << 48] and g[2:] == ["rows t|0.1|NaN [SELECT 1]"], [out[-300:], [(a, b) for a, b in zip(g[0], more) if a != b][:5]])
         # What the server says beside the message. The sign is counted in signs, not in bytes.
         out, _ = ask(q("create table guest (id int primary key, name text not null)"), q("select 'ü日本', nane from guest"), q("insert into guest values (1, null)")); l = out.splitlines()
         check("where it is wrong, and what might help", "42703" in l[1] and " at 15 hint " in l[1] and "guest.name" in l[1] and "23502" in l[2] and l[2].endswith("[] in guest.name"), out)

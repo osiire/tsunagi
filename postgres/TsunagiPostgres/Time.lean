@@ -64,9 +64,9 @@ def momentIn (s : String) : Option Timestamp := do
     | _, _ => none
   return (DateTime.ofPlainDateTimeWithZone ⟨← dateIn d, ← timeIn t⟩ .UTC).toTimestamp.subSeconds (.ofInt offset)
 
-instance : Column PlainDate := ⟨fun b => (textIn b).bind dateIn⟩
-instance : Column PlainTime := ⟨fun b => (textIn b).bind timeIn⟩
-instance : Column PlainDateTime := ⟨fun b => (textIn b).bind plainIn⟩
-instance : Column Timestamp := ⟨fun b => (textIn b).bind momentIn⟩
+instance : Column PlainDate where read b := (textIn b).bind dateIn
+instance : Column PlainTime where read b := (textIn b).bind timeIn
+instance : Column PlainDateTime where read b := (textIn b).bind plainIn
+instance : Column Timestamp where read b := (textIn b).bind momentIn
 
 end Tsunagi.postgres

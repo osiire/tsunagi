@@ -106,6 +106,36 @@ with tempfile.TemporaryDirectory() as d:
         # The calculations, compared with Python.
         rnd = random.Random(1); datas = [bytes(rnd.randrange(256) for _ in range(n)) for n in [*range(0, 135), 1000, 1001]]
         lean = lambda b: '(at_ "' + b.hex() + '")'
+        N = "List Nat"; M = "List (Option Nat)"; S = "List String"; G = "List (List Nat)"; O = "List (Option String)"
+        LISTS = [(t, b.encode(), w) for t, b, w in [(N, "{}", "some []"), (N, "{1,22}", "some [1, 22]"), (N, "[0:1]={1,22}", "some [1, 22]"), (N, "{NULL}", "none"), (M, "{1,NULL}", "some [some 1, none]"), (N, "{x}", "none"),
+            (S, r'{a,"b c","","a\"b\\c","NULL","{1,2}","x,y","}"}', r'some ["a", "b c", "", "a\"b\\c", "NULL", "{1,2}", "x,y", "}"]'), (O, '{NULL,"NULL"}', 'some [none, some "NULL"]'), (S, "{ü,日本}", 'some ["ü", "日本"]'),
+            (G, "{{1,2},{3,4}}", "some [[1, 2], [3, 4]]"), (G, "[1:1][0:1]={{1,2}}", "some [[1, 2]]"), (G, "{}", "some []"), ("List (List (List Nat))", "{{{1},{2}}}", "some [[[1], [2]]]"), (S, "{{a}}", "none"), (G, '{"{1}"}', "none"), (G, "{1}", "none"), ("Array Nat", "{5}", "some #[5]"),
+            ("List (Option (List Nat))", "{{1}}", "some [some [1]]")]
+            + [(S, x, "none") for x in ["", "{", "}", "{a", "a}", "{a}}", "{a}x", "{,}", "{a,}", "{,a}", '{"a}', '{"a"b}', '{a"b"}', '{"a""b"}', '{"a\\"}', "{a\\b}", "[0:1]", "[0:1]=", "[0:1]={", "[", "a", '{"a"', "{a{b}}", "{{a}b}", "{a},{b}"]]]
+        # Floats, as numbers of 64 bits: near and far, the smallest, powers of two and what stands beside them. Then texts, also those that lie just between two.
+        bits = lambda x: struct.unpack("!Q", struct.pack("!d", x))[0]; floats = [0, 1 << 63, 1, 2, (1 << 52) - 1, 1 << 52, (0x7ff << 52) - 1, 0x7ff << 52, 0xfff << 52, 0x7ff8 << 48] + [bits(x) for x in (0.1, 0.5, 1.5, 100.0, 1e15, 1e16, 1e22, 1e23, 123456789.125, -2.5, 5e-324, 1 / 3)]
+        floats += [(e << 52) + k for e in range(1, 2047, 41) for k in (-1, 0, 1)] + [rnd.randrange(0x7ff << 52) | rnd.randrange(2) << 63 for _ in range(1500)] + [bits(rnd.uniform(-1000, 1000)) for _ in range(500)] + [bits(round(rnd.uniform(-1000, 1000), 2)) for _ in range(300)]
+        def middle(b):
+            """The number just between two floats, and one that is a little more, in all their digits."""
+            from fractions import Fraction; x = [Fraction(struct.unpack("!d", struct.pack("!Q", k))[0]) for k in (b, b + 1)]; m = sum(x) / 2; n = m.denominator.bit_length() - 1; return [f"{m.numerator * 5 ** n}e-{n}", f"{m.numerator * 5 ** n}1e-{n + 1}", f"{m.numerator * 5 ** n * 10 - 1}e-{n + 1}"]
+        words = ["1e+20", "1E5", "1e", "e5", "1e+-5", "1e-+5", "", "-", ".5", "5.", "1.5e-07", "-0", "+1", "1_0", "inf", "Infinity", "-Infinity", "NaN", "1e400", "1e-400", "1e999999999999", "0e5", "1 ", "0x1", "1.7976931348623157e+308", "1.7976931348623159e+308", "2.4703282292062327e-324", "2.4703282292062328e-324"]
+        words += [m for b in [0, 1, (1 << 52) - 1, 1 << 52, bits(1.0), bits(0.1), bits(1e23), (0x7fe << 52) + 5] + [rnd.randrange(0x7fe << 52) for _ in range(60)] for m in middle(b)]
+        open(d + "/floats", "w").write("\n".join(map(str, floats))); open(d + "/words", "w").write("\n".join(words))
+        def read_(w):
+            if w in ("Infinity", "-Infinity", "NaN"): return str(bits(float(w)))
+            import re
+            if not re.fullmatch(r"-?[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)?", w) or len(w.split("e")[-1]) > 9 and "e" in w or float(w) == float("inf"): return "-"
+            return str(bits(float(w)))
+        ok, out = build.check(d, "floats", f"""#eval do for l in (← IO.FS.lines "{d}/floats") do let s := postgres.floatText (.ofBits (.ofNat l.toNat!)); IO.println s!"= {{s}} {{((postgres.floatIn s).map Float.toBits).getD 1}}"
+#eval do for l in ((← IO.FS.readFile "{d}/words").splitOn "\\n") do IO.println s!"= {{((postgres.floatIn l).map fun (f : Float) => toString f.toBits).getD "-"}}"
+""", HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres ")); l = [x[2:] for x in out.splitlines() if x.startswith("= ")]
+        import decimal
+        def fits(b, line):
+            text, back = line.split(" "); x = struct.unpack("!d", struct.pack("!Q", b))[0]
+            # The same again, for us and for Python. And as short as Python has it; the smallest ones and powers of two may be longer.
+            return int(back) == b and (x != x or bits(float(text)) == b) and (b % (1 << 52) == 0 or b >> 52 & 2047 in (0, 2047) or decimal.Decimal(text) == decimal.Decimal(repr(x)))
+        check(f"{len(floats)} floats are written", ok and len(l) == len(floats) + len(words) and all(map(fits, floats, l)), [(b, x) for b, x in zip(floats, l) if not fits(b, x)][:5] or out[-1500:])
+        check(f"{len(words)} floats are read", l[len(floats):] == [read_(w) for w in words], [(w[:60], g, read_(w)) for w, g in zip(words, l[len(floats):]) if g != read_(w)][:5])
         ok, out = build.check(d, "sums", "def at_ (s : String) : ByteArray := (postgres.bytesIn (\"\\\\x\" ++ s).toUTF8).get!\ndef hex (b : ByteArray) : String := String.fromUTF8! (hex.encode b)\n"
             + "".join(f"#eval IO.println s!\"= {{hex (sha256.hash {lean(b)})}} {{hex (sha256.mac {lean(b)} {lean(b[::-1])})}} {{base64.encode {lean(b)}}} {{(base64.decode (base64.encode {lean(b)})).map hex}}\"\n" for b in datas)
             + "".join(f"#eval IO.println s!\"= {{hex (sha256.stretch {lean(p)} {lean(s)} {n})}}\"\n" for p, s, n in [(b"p", b"s", 1), (b"pencil", b"salt" * 9, 2), (b"x" * 70, b"", 7)])
@@ -136,6 +166,9 @@ open postgres in
 #eval IO.println s!"= {["Guest", "a\\"b", "x\\"; drop table t --", "日本", "", "a\\x00b", String.ofList (List.replicate 63 'a'), String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 32 'é')].map fun s => ((quoted s).map fun q => if q.length > 60 then s!"{q.length}" else q).getD "-"}"
 open postgres in
 #eval IO.println s!"= {[[], [("statement_timeout", "5"), ("search_path", "")], [("", "x")], [("a\\x00b", "x")], [("a", "x\\x00user\\x00y")], [("TimeZone", "x")], [("DATESTYLE", "x")], [("client_encoding", "x")], [("bytea_output", "x")], [("options", "x")], [("replication", "x")], [("user", "x")], [("database", "x")], [("_pq_.a", "x")], [("a", String.ofList (List.replicate 9000 'a'))]].map fun l => match hello "u" "d" l with | .ok b => s!"{b.size}" | .error e => e}"
+""" + "".join(f"#eval IO.println s!\"= {{repr ((postgres.Column.read (some {lean(b)}) : Option ({t})))}}\"\n" for t, b, _ in LISTS) + """
+open postgres in
+#eval IO.println s!"= {(Value.list [.nat 1, .null, .text "NULL", .text "", .bool true, .bytes ⟨#[1]⟩, .list [], .list [.int (-1), .text "{}"], .json (.object [("a", .list [1.5, .null])])]).written.map fun b => hex.encode b |> String.fromUTF8!}"
 #print axioms Tsunagi.postgres.take_message
 """, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
         got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
@@ -148,8 +181,9 @@ open postgres in
         cannot = [f"{n} cannot be set here" for n in ("TimeZone", "DATESTYLE", "client_encoding", "bytea_output", "options", "replication", "user", "database", "_pq_.a")]; plain = 9 + sum(len(x) + 1 for x in "user u database d client_encoding UTF8 bytea_output hex DateStyle ISO TimeZone UTC".split())
         want += ["42703: no column (more) at sign 8 hint: try this|try this|(some 8)|guest|name|pk|13", "42601: no|none", '["Guest", "a""b", "x""; drop table t --", "日本", -, -, 65, -, -]',
                  "[" + ", ".join([str(plain), str(plain + 18 + 2 + 12 + 1), "a setting needs a name"] + ["there is a zero in a name or a setting"] * 2 + cannot + ["the names and the settings are too long"]) + "]"]
+        want += [w for *_, w in LISTS] + ["(some " + br'{"1",NULL,"NULL","","t","\\x01",{},{"-1","{}"},"{\"a\":[15e-1,null]}"}'.hex() + ")"]
         check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
-        check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
+        l = [l for l in out.splitlines() if "depends on axioms" in l]; check("the proof uses only the three axioms", len(l) == 1 and all(set(x.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for x in l), out[-900:])
 
         # What must not build.
         PART = """tsu part save (conn : postgres.ready, sql : text, values : postgres.Values) -> saved (conn : postgres.ready) | not (conn : postgres.ready) | unknown | lost
