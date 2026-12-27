@@ -137,15 +137,13 @@ def Config.state (c : Config) (seed : ByteArray) : String := urlText (c.sign "st
 def Config.nonce (c : Config) (seed : ByteArray) : String := urlText (c.sign "nonce" seed)
 def Config.verifier (c : Config) (seed : ByteArray) : String := urlText (c.sign "verifier" seed)
 
-def fields (l : List (String × String)) : String := "&".intercalate (l.map fun (k, v) => s!"{k}={http.fieldText v}")
-
 /-- How long somebody may take to log in. -/
 def patience : Nat := 900
 def private_ (a : http.Answer) : http.Answer := a.with "Cache-Control" "no-store"
 
 /-- Sends the browser to Entra ID. -/
 def Config.begin (c : Config) (target : String) (seed : ByteArray) (now : Nat) : http.Answer :=
-  let place := s!"https://{c.at_}/{c.tenant.text}/oauth2/v2.0/authorize?" ++ fields [("client_id", c.client.text), ("response_type", "code"),
+  let place := s!"https://{c.at_}/{c.tenant.text}/oauth2/v2.0/authorize?" ++ http.fieldsText [("client_id", c.client.text), ("response_type", "code"),
     ("redirect_uri", c.back), ("response_mode", "query"), ("scope", "openid profile"), ("state", c.state seed), ("nonce", c.nonce seed),
     ("code_challenge", urlText (sha256.hash (c.verifier seed).toUTF8)), ("code_challenge_method", "S256")]
   let kept := c.seal "login" (.object [("seed", urlText seed), ("back", backTo target), ("until", now + patience)])
@@ -176,9 +174,10 @@ def Config.returned (c : Config) (r : http.Request) (now : Nat) : Except String 
 
 def Config.tokenPath (c : Config) : String := s!"/{c.tenant.text}/oauth2/v2.0/token"
 /-- To get the token for the code. The secret is in it. -/
-def Config.question (c : Config) (seed : ByteArray) (code : String) : ByteArray :=
-  (fields [("grant_type", "authorization_code"), ("client_id", c.client.text), ("client_secret", c.secret.reveal), ("code", code),
-    ("redirect_uri", c.back), ("code_verifier", c.verifier seed), ("scope", "openid profile")]).toUTF8
+def Config.question (c : Config) (seed : ByteArray) (code : String) : httpsClient.Request :=
+  .form s!"https://{c.at_}/{c.tenant.text}/oauth2/v2.0/token"
+    [("grant_type", "authorization_code"), ("client_id", c.client.text), ("client_secret", c.secret.reveal), ("code", code),
+      ("redirect_uri", c.back), ("code_verifier", c.verifier seed), ("scope", "openid profile")]
 
 /-- How far the clocks may be apart, in seconds. -/
 def slack : Nat := 300

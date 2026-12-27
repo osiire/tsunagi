@@ -11,6 +11,24 @@ namespace Tsunagi.httpClient
 abbrev Left := Option Nat
 
 def plain (s : String) : Bool := s.toList.all fun c => 0x20 < c.toNat && c.toNat < 0x7f && c != '#'
+/-- `scheme://host[:port]/path`: the host, the port, and all from the path on. An IPv6 address stands in brackets: `https://[2001:db8::1]:8443/`. Nothing in it can end the line of a request. -/
+def readUrl (scheme : String) (usual : Nat) (url : String) : Option (String × Nat × String) := do
+  guard (url.startsWith (scheme ++ "://") && plain url && url.utf8ByteSize < 8000)
+  let rest := (url.drop (scheme.length + 3)).toString
+  let host := (rest.takeWhile fun c => c != '/' && c != '?').toString
+  let path := (rest.drop host.length).toString
+  let (name, port) ← if host.startsWith "[" then match (host.drop 1).toString.splitOn "]" with
+      | [name, port] => if name.contains ':' && (Linux.Ip.read name).isSome then some (name, port) else none
+      | _ => none
+    else let name := (host.takeWhile (· != ':')).toString; some (name, (host.drop name.length).toString)
+  let port ← if port.isEmpty then some usual else if port.startsWith ":" then Linux.Ip.number (port.drop 1).toString 65536 else none
+  guard (Linux.isHost name && port != 0)
+  return (name, port, if path.startsWith "/" then path else "/" ++ path)
+/-- How `Host` names it. -/
+def hostText (host : String) (port usual : Nat) : String :=
+  let host := if host.contains ':' then s!"[{host}]" else host
+  if port == usual then host else s!"{host}:{port}"
+
 tsu function nothing -> ok (head : bytes) := ok .empty
 
 /-- Where the lines before the page end. -/
@@ -50,9 +68,7 @@ tsu function complete (left : Left) -> yes | no := if left.isNone then yes else 
 /-- `host` and `path` must not have a space or the end of a line in them -/
 tsu function request (host : text, port : nat, path : text) -> ok (data : bytes) | bad :=
   if !(plain host && plain path && path.startsWith "/") then bad else
-  let host := if host.contains ':' then s!"[{host}]" else host
-  let host := if port == 80 then host else s!"{host}:{port}"
-  ok s!"GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: tsunagi\r\nAccept: */*\r\nConnection: close\r\n\r\n".toUTF8
+  ok s!"GET {path} HTTP/1.0\r\nHost: {hostText host port 80}\r\nUser-Agent: tsunagi\r\nAccept: */*\r\nConnection: close\r\n\r\n".toUTF8
 
 /-- `http://host:port/path`, of at most `most` bytes. Anybody on the way can read and change it. `failed` also if the server has anything else to say than the page. `seconds` is for connecting to an address, and once for all the rest -/
 tsu part get (host : text, port : nat, path : text, server : address, most : nat, seconds : nat) -> got (data : bytes) | failed

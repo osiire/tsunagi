@@ -17,7 +17,7 @@ This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/READ
 | `public import TsunagiHttp` | `http` |
 | `public import TsunagiHttp.Https` | also `https`, the same over TLS, for connections from `tlsServer.agree` |
 | `public import TsunagiHttp.Get` | `httpClient.get`: something small from another server, without TLS |
-| `public import TsunagiHttp.Ask` | `httpsClient.post`: asks another server over TLS and gives its whole answer, an `httpsClient.Reply` with `status`, `headers` and `body`. The certificate must be good and not called back |
+| `public import TsunagiHttp.Ask` | `httpsClient.ask`: asks another server over TLS, such as an API, and gives its whole answer |
 | `public import TsunagiHttp.Revocation` | `revocation.check`: whether the certificate of the other side was called back |
 
 ## Clients that stay
@@ -223,6 +223,33 @@ These answers also work after `nextRequest`, and close the connection then. `../
 
 In Lean there are `http.decode` (`%2F` and the like), `http.safe` (what a `path` must be) and `http.plainHeader` (makes a text fit for a header). `tsu help http.reply` shows a type.
 
+## To ask another server
+
+```lean
+public import TsunagiHttp.Ask
+
+tsu function newIssue (title : text, token : text) -> ok (request : httpsClient.Request) :=
+  ok ((httpsClient.Request.json "https://api.example.com/v1/issues" (.object [("title", title)])).bearer token)
+tsu function numberIn (reply : httpsClient.Reply) -> ok (number : nat) | refused (status : nat) :=
+  match reply.good, (reply.json.bind (·.field "number")).bind (·.asInt) with
+  | true, some n => ok n.toNat
+  | _, _ => refused reply.status
+
+  newIssue
+  httpsClient.ask most=1000000 seconds=10
+    | notAsked => ...
+    | failed => ...
+  numberIn
+```
+
+- `ask` needs a `trust`: make it once at the beginning, with `trustIn` and the file of this computer, `/etc/ssl/certs/ca-certificates.crt`. The certificate must be good, and it must be known that it was not called back.
+- A `Request` is `{ url := "https://..." }`, with a `method` (`GET` if nothing is said), `headers` and a `body`. `.json url value`, `.form url fields`, `r.with name value` and `r.bearer token` make the usual ones; `.json url value "PUT"` has another method.
+- What comes from outside goes into an address only through `http.fieldText`, or `http.fieldsText [("q", q)]` for all that stands after the `?`. A header with the end of a line in it, or with letters outside of ASCII, is not sent: then it is `notAsked`, and the text does not show the value.
+- A `Reply` has `status`, `headers` (names in small letters) and `body`, and also `good` (the status begins with 2), `header "location"` and `json`. An answer with a bad status is `got` too. One that names another place is not followed.
+- `notAsked`: nothing was sent, so the program can ask again. `failed`: something was sent and no whole answer came, so **nobody knows whether it was done**. Ask again only for what may be done twice, or with a key that the other side knows it by. Nothing asks again by itself. Both have a `text` for people.
+- `seconds` is for each step: to connect, to agree, for each list, to send, and for all of the answer.
+- Each request has a connection of its own.
+
 ## Was the certificate called back?
 
 `tls.agree` looks at the name, the time and who has signed. That a certificate was called back since, for example because its key was stolen, it cannot know. So whoever connects goes on with this, before anything is sent:
@@ -233,4 +260,4 @@ In Lean there are `http.decode` (`%2F` and the like), `http.safe` (what a `path`
       | revoked => close it=conn; exit status=3
       | unknown => tls.close; exit status=3
 
-It fetches the lists that the certificates name (CRL, over HTTP; they are signed) each time anew, and keeps none. `unknown` means that a list cannot be had, is too old or is not signed by the right one. Somebody on the way can bring that about, so it is safer to stop there. A certificate that names no list passes. OCSP is not asked.
+It fetches the lists that the certificates name (CRL, over HTTP; they are signed), and keeps those that were good, 64 MB at most. After an hour it fetches a list again. If it cannot be had then, or a wrong one comes, the last one still counts until its own time is over, and five minutes later the next one is tried. So nobody notices if those who have the lists are away for a while. But a certificate that is called back may still be good for us for an hour: `revocation.lookAgain seconds=600` makes that shorter, and with 0 each list is fetched each time. `unknown` means that a list cannot be had, is too old or is not signed by the right one. Somebody on the way can bring that about, so it is safer to stop there. A certificate that names no list passes. OCSP is not asked. `httpsClient.ask` does all of this by itself. As the lists are in a cell, `check` is not for parts that are `apart`.

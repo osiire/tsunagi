@@ -30,6 +30,8 @@ def goesPlain (b : UInt8) : Bool := (0x30 ≤ b && b ≤ 0x39) || (0x41 ≤ b &&
 def fieldByte (b : UInt8) : List UInt8 := if goesPlain b then [b] else [0x25, hex.large (b / 16), hex.large (b % 16)]
 /-- A name or a value for an address, such as `"/?q=" ++ http.fieldText q`: all but letters, digits and `-._~` as `%XX`. -/
 def fieldText (s : String) : String := String.ofList ((s.toUTF8.data.toList.flatMap fieldByte).map fun b => Char.ofNat b.toNat)
+/-- Fields as they stand in an address after the `?`, or in the body of a form: `name=Ann%20Lee&city=K%C3%B6ln`. -/
+def fieldsText (l : List (String × String)) : String := "&".intercalate (l.map fun (k, v) => fieldText k ++ "=" ++ fieldText v)
 
 /-- With `∀ c ∈ ..` in place of `all`, this takes Lean 13 seconds. -/
 theorem fieldByte_read : ∀ n : Fin 256, let b := UInt8.ofNat n

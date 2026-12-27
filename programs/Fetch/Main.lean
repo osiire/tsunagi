@@ -13,31 +13,14 @@ server, 2 if it was not asked properly, 3 if it did not work, and 4 if the page 
 public section
 open Tsunagi
 
-def readUrl (url : String) : Option (String × Nat × String) := do
-  -- A space or a new line in it could end the line of the request, and begin something else.
-  guard (url.startsWith "https://" && httpClient.plain url && url.utf8ByteSize < 8000)
-  let rest := (url.drop 8).toString
-  let host := (rest.takeWhile fun c => c != '/' && c != '?').toString
-  let path := (rest.drop host.length).toString
-  -- An IPv6 address stands in brackets: `https://[2001:db8::1]:8443/`.
-  let (name, port) ← if host.startsWith "[" then match (host.drop 1).toString.splitOn "]" with
-      | [name, port] => if name.contains ':' && (Linux.Ip.read name).isSome then some (name, port) else none
-      | _ => none
-    else let name := (host.takeWhile (· != ':')).toString; some (name, (host.drop name.length).toString)
-  let port ← if port.isEmpty then some 443 else if port.startsWith ":" then Linux.Ip.number (port.drop 1).toString 65536 else none
-  guard (Linux.isHost name && port != 0)
-  return (name, port, if path.startsWith "/" then path else "/" ++ path)
-
 tsu function asksVersion (arguments : texts, version : text) -> yes (text : text) | no := if arguments == ["--version"] then yes (version ++ "\n") else no
 tsu function urlIn (arguments : texts) -> ok (host : text, port : nat, data : bytes, where_ : text) | bad :=
   match (match arguments with | [url] => some (url, "") | [url, a] => some (url, a) | _ => none) with
   | none => bad
-  | some (url, a) => match readUrl url with
+  | some (url, a) => match httpClient.readUrl "https" 443 url with
     | none => bad
     | some (host, port, path) =>
-      let host_ := if host.contains ':' then s!"[{host}]" else host
-      let name := if port == 443 then host_ else s!"{host_}:{port}"
-      ok host port s!"GET {path} HTTP/1.0\r\nHost: {name}\r\nUser-Agent: tsunagi-fetch\r\nAccept: */*\r\nConnection: close\r\n\r\n".toUTF8 a
+      ok host port s!"GET {path} HTTP/1.0\r\nHost: {httpClient.hostText host port 443}\r\nUser-Agent: tsunagi-fetch\r\nAccept: */*\r\nConnection: close\r\n\r\n".toUTF8 a
 tsu function given (where_ : text) -> yes | no := if where_ != "" then yes else no
 tsu function usualTrust -> ok (text : text) := ok "/etc/ssl/certs/ca-certificates.crt"
 tsu function line (text : text) -> ok (text : text) := ok (text ++ "\n")

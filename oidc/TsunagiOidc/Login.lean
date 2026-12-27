@@ -59,9 +59,9 @@ tsu part enter (request : http.Request) -> ok (answer : http.Answer)
   begun
   return ok
 
-tsu function returnedIn (config : Config, request : http.Request, seconds : nat) -> ok (host : text, port : nat, path : text, type : text, body : bytes, seed : bytes, place : text) | no (why : text, answer : http.Answer) :=
+tsu function returnedIn (config : Config, request : http.Request, seconds : nat) -> ok (asks : httpsClient.Request, seed : bytes, place : text) | no (why : text, answer : http.Answer) :=
   match config.returned request seconds with
-  | .ok (b, code) => ok config.authority config.port.number config.tokenPath "application/x-www-form-urlencoded" (config.question b.seed code) b.seed b.back
+  | .ok (b, code) => ok (config.question b.seed code) b.seed b.back
   | .error why => no why (config.failed 400)
 tsu function identifiedIn (config : Config, reply : httpsClient.Reply, seed : bytes, place : text, seconds : nat) -> ok (user : User, answer : http.Answer) | no (why : text, answer : http.Answer) :=
   match config.identified reply seed seconds with
@@ -77,8 +77,8 @@ tsu part back (request : http.Request, seconds : nat) -> ok (user : User, answer
   clock seconds=before
   returnedIn seconds=before
     | no => return no
-  httpsClient.post most=1000000
-    | failed => unreachable; return no
+  httpsClient.ask request=asks most=1000000
+    | notAsked | failed => unreachable; return no
   clock seconds=after_
   identifiedIn seconds=after_
     | no => return no

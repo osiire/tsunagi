@@ -72,12 +72,20 @@
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
 
+## Asking other servers over TLS (`httpsClient.ask`)
+
+- Each request has a connection of its own, so each pays for the agreement anew. Nothing asks again by itself, not even what was not sent.
+- Requests and answers are in memory as a whole. There is no way to send or take one in pieces, no HTTP/2, no proxy, and what is packed (gzip) is not asked for and not unpacked.
+- An answer that comes before all of a long body has gone out is not read. If the server closes then, it is `failed`, and its status is lost.
+- We cannot show a certificate of our own (mTLS).
+- It was tried with servers that are made in `tests/ask.py`, and not yet with a real API.
+
 ## Login with Entra ID
 
 - The real Entra ID was asked only without a client of ours, and it answered as expected (an error). All else was tried with one that is made in `tests/entra.py`. **No login with a real tenant was tried yet.**
 - Only Microsoft Entra ID, with one tenant, and only with a client secret, not with a certificate.
 - The signature of the ID token is not looked at. That is allowed since we fetch the token ourselves over TLS, so all rests on the certificate of the server. A token that came through a browser or with a request to an API cannot be checked here.
-- `httpsClient.post` asks whether the certificate was called back, and fetches the lists for that anew at each login, over HTTP on port 80. If they cannot be had, nobody can log in.
+- The lists of certificates that were called back come over HTTP on port 80. If there is none from before and none can be had, nobody can log in.
 - A session is a signed cookie. Nothing here ends one before its time: who has copied the cookie can use it until then, also after a logout. A program that asks a table at each request, as `programs/Staff/Main.lean` does, can shut a person out, but not one browser. That Entra ID has shut somebody out is seen at the next login.
 - What is in the cookies is signed and not hidden: the user can read their object ID, name and account there.
 - A browser can go through only one login at a time. If somebody opens two pages at once without being logged in, only the login that was begun last works, and the other one shows a page that says to try again.
@@ -100,7 +108,7 @@
 ## TLS
 
 - It takes the OpenSSL of the computer, `libssl.so.4` or `libssl.so.3`. Programs with `Tsunagi.TlsInside` have the one of Lean inside, and are mended only by a new build with a newer Lean. Who can set `LD_LIBRARY_PATH` can have another one loaded, as everywhere.
-- `tls.agree` does not ask whether a certificate was called back. `revocation.check` does, with the lists (CRL) but not with OCSP, and fetches them each time.
+- `tls.agree` does not ask whether a certificate was called back. `revocation.check` does, with the lists (CRL) but not with OCSP. A list is kept for an hour, so what was called back within that hour is not seen, and longer if no new list can be had. Lists are in memory only: after a new start they are fetched again. Many that ask at the same moment for a list that is not there fetch it several times. Each look reads the whole list, in the first thread: about 10 ms for 1 MB.
 - A server is not told that its certificate will soon end, and does not get new ones by itself. Clients cannot be asked for a certificate.
 - The key stays in the memory of the program. Whether others can read its file is not looked at.
 
