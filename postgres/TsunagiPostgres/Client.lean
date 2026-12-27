@@ -74,17 +74,17 @@ tsu part agree (conn : connection, user : text, database : text, password : text
 tsu function questionOf (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
   match question sql values with | .ok b => ok b | .error p => bad p
 tsu function word (sql : text) -> ok (data : bytes) := match question sql [] with | .ok b => ok b | .error _ => ok .empty
-tsu function noAnswer (session : Session) -> ok (answer : Answer, data : bytes) := ok { most := session.most } session.rest
+tsu function noAnswer (session : Session) -> ok (answer : Answer, data : bytes) := ok { most := session.most, heard := session.heard } session.rest
 /-- `idle` and `inside`: whether there is a transaction now -/
 tsu function answerIn (answer : Answer, data : bytes)
     -> more (answer : Answer) | idle (session : Session, rows : Rows) | inside (session : Session, rows : Rows) | refused (session : Session, problem : Problem)
     | spoilt (session : Session, problem : Problem) | bad (why : text) :=
   match answer.read data with
   | .more a => more a
-  | .whole rest .idle (.ok rows) => idle ⟨rest, answer.most⟩ rows
-  | .whole rest .inside (.ok rows) => inside ⟨rest, answer.most⟩ rows
-  | .whole rest .idle (.error p) => refused ⟨rest, answer.most⟩ p
-  | .whole rest .failed (.error p) => spoilt ⟨rest, answer.most⟩ p
+  | .whole session .idle (.ok rows) => idle session rows
+  | .whole session .inside (.ok rows) => inside session rows
+  | .whole session .idle (.error p) => refused session p
+  | .whole session .failed (.error p) => spoilt session p
   | .whole _ _ _ => bad "the server does not say rightly how it stands with the transaction"
   | .bad why => bad why
 /-- The last that the server has said may tell why it went away. -/

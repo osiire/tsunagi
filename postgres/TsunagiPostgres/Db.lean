@@ -62,6 +62,8 @@ def query (sql : String) (values : Values := []) : Db Rows := .ask sql values .d
 def tryQuery (sql : String) (values : Values := []) : Db (Except Problem Rows) := .attempt sql values .done
 /-- How many rows were changed. -/
 def change (sql : String) (values : Values := []) : Db Nat := return (← query sql values).count
+/-- Says `text` to all who listen to this channel (`postgres.listen`), but only once the plan is done and kept. Two times the same in one plan is said once. It has less than 8000 bytes. Whoever can connect to the database can listen, whatever they may read otherwise. -/
+def notify (channel text : String) : Db Unit := do let _ ← query "select pg_notify($1, $2)" [.text channel, .text text]
 /-- All rows, each read with `read`. It fails if one is not as expected. -/
 def all (sql : String) (values : Values) (read : Row → Option α) : Db (List α) := do
   match (← query sql values).all read with | some l => return l | none => .failed "the database has a row that is not as expected"

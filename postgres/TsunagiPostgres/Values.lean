@@ -69,8 +69,8 @@ def Rows.count (r : Rows) : Nat := ((r.tag.splitOn " ").getLast?.bind String.toN
 
 /-! ## A question -/
 
-/-- Parse, Bind, Describe, Execute, Sync, for one statement. The server refuses a text with more than one. -/
-def question (sql : String) (values : Values) : Except Problem ByteArray :=
+/-- Parse, Bind, Describe, Execute, for one statement. The server refuses a text with more than one. -/
+def statement (sql : String) (values : Values) : Except Problem ByteArray :=
   match ended sql with
   | none => .error { message := "there is a zero in the SQL text" }
   | some text =>
@@ -80,7 +80,24 @@ def question (sql : String) (values : Values) : Except Problem ByteArray :=
       | some b => out ++ number4 b.size ++ b
     if body.size > 1000000000 then .error { message := "the values are too long" } else
     .ok (message 0x50 (zero ++ text ++ number2 0) ++ message 0x42 (body ++ number2 0) ++ message 0x44 (⟨#[0x50]⟩ ++ zero)
-      ++ message 0x45 (zero ++ number4 0) ++ message 0x53 .empty)
+      ++ message 0x45 (zero ++ number4 0))
+/-- Sync: the server answers, and what was asked since the last one is done as a whole, or not at all. -/
+def sync : ByteArray := message 0x53 .empty
+def question (sql : String) (values : Values) : Except Problem ByteArray := (statement sql values).map (· ++ sync)
+
+/-! ## What the server says unasked -/
+
+/-- What somebody has said with `NOTIFY`. -/
+structure Notice where
+  channel : String
+  text : String
+  deriving Repr, DecidableEq, Inhabited
+abbrev Notices := List Notice
+/-- The body of a `NotificationResponse`: who has said it, where, and what. -/
+def noticeIn (b : ByteArray) : Option Notice := do
+  let (channel, next) ← endedAt b 4
+  let (text, next) ← endedAt b next
+  if next != b.size then none else return { channel := ← String.fromUTF8? channel, text := ← String.fromUTF8? text }
 
 /-! ## Its answer, which can come in pieces of any size -/
 
@@ -90,6 +107,8 @@ structure Session where
   rest : ByteArray := .empty
   /-- How many bytes an answer may have. All of it is kept in memory, so there must be an end. -/
   most : Nat := 16777216
+  /-- What others have said meanwhile. `none`: this connection does not listen, and it is thrown away. -/
+  heard : Option (Array Notice) := none
 
 /-- How it stands with the transaction after an answer. -/
 inductive Status | idle | inside | failed
@@ -110,10 +129,11 @@ structure Answer where
   /-- The server has said that it is done. -/
   tag : Option String := none
   problem : Option Problem := none
+  heard : Option (Array Notice) := none
 
 inductive Read
   | more (a : Answer)
-  | whole (rest : ByteArray) (status : Status) (result : Except Problem Rows)
+  | whole (session : Session) (status : Status) (result : Except Problem Rows)
   | bad (why : String)
 
 def namesIn (b : ByteArray) : Option (Array String) :=
@@ -133,10 +153,11 @@ def rowIn (b : ByteArray) : Option Row :=
   if b.size < 2 then none else go (number2At b 0) 2 #[]
 
 def Answer.whole (a : Answer) (status : UInt8) (rest : ByteArray) : Read :=
+  let session := { rest, most := a.most, heard := a.heard }
   let status := match status with | 0x49 => some Status.idle | 0x54 => some .inside | 0x45 => some .failed | _ => none
   match status, a.problem, a.tag with
-  | some s, some p, _ => .whole rest s (.error p)
-  | some s, none, some tag => .whole rest s (.ok { names := a.names, rows := a.rows.reverse.foldl (· ++ ·) #[], tag })
+  | some s, some p, _ => .whole session s (.error p)
+  | some s, none, some tag => .whole session s (.ok { names := a.names, rows := a.rows.reverse.foldl (· ++ ·) #[], tag })
   | _, _, _ => .bad "the server has not answered the question"
 
 /-- Reads the messages that are whole. `new` are the rows of this piece. -/
@@ -151,7 +172,12 @@ def Answer.read (a : Answer) (data : ByteArray) : Read :=
           rows := if new.isEmpty then a.rows else new :: a.rows }
       | .message kind body next => match kind with
         -- What can come at any time, and what only says that all is well.
-        | 0x4e | 0x53 | 0x41 | 0x31 | 0x32 | 0x6e => go b fuel next a new
+        | 0x4e | 0x53 | 0x31 | 0x32 | 0x6e => go b fuel next a new
+        | 0x41 => match a.heard with
+          | none => go b fuel next a new
+          | some heard => match noticeIn body with
+            | some notice => go b fuel next { a with heard := some (heard.push notice) } new
+            | none => .bad "what somebody has said makes no sense"
         | 0x54 => match namesIn body with
           | some names => go b fuel next { a with names } new
           | none => .bad "the names of the columns make no sense"

@@ -63,9 +63,10 @@ tsu main
 
 | It is | when | and then there is |
 |---|---|---|
-| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `beginWith`, `limitAnswers`, `close` |
+| `postgres.ready` | after `connect`, `connectLocal`, and at the end of a transaction | `query`, `begin`, `beginWith`, `limitAnswers`, `listen`, `close` |
 | `postgres.begun` | after `begin` | `queryIn`, `commit`, `rollback`, `mark`, `unmark` |
 | `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo`, and `undoToMark` if there was a `mark` |
+| `postgres.listening` | after `listen` and `poolListen` | `waitNotices`, `stillThere`, `closeListening` |
 
 - `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. `problem.text` is a line for people.
 - `lost`: the connection is closed. After a `query` that changes something **nobody knows whether it was done**. A transaction that was not yet at `commit` is not kept.
@@ -133,9 +134,40 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
 - `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.
 - There are never more than `most` connections, and at most 100. Who wants one more waits. In a transaction, do not ask for a second one: if all do that, all wait for each other until the time is over.
 - Before one is used again, it is looked whether the server has ended it. So after a new start of PostgreSQL the program simply goes on.
-- What `set`, `listen` or a temporary table leaves behind in a connection, the next one finds there.
+- What `set` or a temporary table leaves behind in a connection, the next one finds there.
 
 `../tests/postgres/Pool.lean` uses these parts alone, and `../programs/MemoPostgres.lean` through plans.
+
+## To hear what others change: `LISTEN`
+
+PostgreSQL can tell a program at once that something has happened. Whoever changes it says so, in SQL with `NOTIFY` or in a plan with
+
+    postgres.Db.notify "orders" (toString id)
+
+and nobody hears it before the transaction is kept, or at all if it is not. Who wants to hear it has a task of its own for that, with a connection that does nothing else:
+
+    channels                                    -- a function of yours that gives `["orders"]`
+    postgres.poolListen seconds=5
+      | none => ...
+    -- Now read from the database what is in memory: before this, nobody has listened.
+    repeat
+      postgres.waitNotices seconds=30
+        | lost => ...                           -- begin again, with `poolListen`
+        | none =>
+          postgres.stillThere seconds=5
+            | lost => ...
+          continue
+      -- `notices` is a list, and each has a `channel` and a `text`.
+      ...
+
+- **What is said while nobody listens is lost.** So always listen first and then read, also after `lost`. Then nothing is missed, but something may be heard that one has read already.
+- `poolListen` makes a connection with what `setUpPool` knows. It is one more than the `most` of the pool. `postgres.listen` does the same with a connection that is `ready`.
+- `waitNotices` ends as soon as something comes, with all that is there, in its order. That the server ends the connection is seen at once. That its computer has vanished without a word is seen only by `stillThere`.
+- Names are taken as they stand, with 1 to 63 bytes. In SQL, `notify Orders` means `orders`, and `notify "Orders"` means `Orders`.
+- A text has less than 8000 bytes. So rather say which row it is than what is in it. **Everybody who can connect to the database can listen, and can say anything**: no secrets, and what comes must be looked at like anything from outside.
+- It does not go through a PgBouncer that gives out connections for one transaction each.
+
+`../programs/CalendarPostgres.lean` does all of this.
 
 ## Values
 

@@ -1,5 +1,6 @@
 module
 public import TsunagiPostgres.Client
+public import TsunagiPostgres.Listen
 public import TsunagiPostgres.Door
 /-! Connections that are used again. To make one takes time, and PostgreSQL allows only some (100, if nothing else is said). So a server with
 many clients calls `setUpPool` once, and then asks with `poolQuery` and `poolBegin`: they take a connection, and give it back themselves. Nobody
@@ -86,6 +87,23 @@ tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : te
         postgres.limitAnswers
         justMade
         return ok
+
+tsu function itsOwn -> ok (place : Where, user : text, database : text, password : text, most : nat) | bad (why : text) reads server :=
+  match server with | none => bad "postgres.setUpPool was not called" | some s => ok s.place s.user s.database s.password s.answer
+/-- a connection to the server of the pool that listens, see `postgres.listen`. It is one of its own, does not go back to the pool, and is not counted there. `seconds` is for connecting, for the agreement, and once more -/
+tsu part poolListen (channels : texts, seconds : nat) -> ok (conn : listening) | none (why : text)
+  itsOwn
+    | bad => return none
+  postgresDoor.go
+    | failed => return none
+  agree
+    | refused => whyOf; return none
+    | failed => return none
+  postgres.limitAnswers
+  postgres.listen
+    | lost => return none
+    | refused => whyOf; postgres.close; return none
+  return ok
 
 /-- asks one thing outside of a transaction, see `postgres.query`. `seconds` is also for waiting until a connection is free, and for connecting -/
 tsu part poolQuery (sql : text, values : Values, seconds : nat) -> rows (rows : Rows) | refused (problem : Problem) | none (why : text) | lost (why : text)

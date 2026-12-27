@@ -21,11 +21,12 @@ with tempfile.TemporaryDirectory() as d:
         os.mkdir(d + "/socket"); os.chmod(d + "/socket", 0o777); os.chmod(d, 0o755)
         ask_ = pool.submit(build.build, d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/Ask.lean").read(), HEAD)
         db_ = pool.submit(build.build, d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/Db.lean").read(), HEAD)
+        listen_ = pool.submit(build.build, d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/Listen.lean").read(), HEAD)
         ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger.lean").read(), "")
         r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:
-        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the ledger", ledger_.result())]:
+        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result())]:
             check(n, ok, out)
         if failed: sys.exit(1)
         check("the server", wait()); there = docker("port", NAME, "5432").stdout.split("\n")[0]; print("    " + sql("select version()"))
@@ -70,6 +71,23 @@ with tempfile.TemporaryDirectory() as d:
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             f = pool.submit(ask, q("select 'me', pg_sleep(20)"), seconds=30); time.sleep(.5)
             sql("select pg_terminate_backend(pid) from pg_stat_activity where query like '%me%' and pid <> pg_backend_pid()"); out, code = f.result(); check("thrown out", code == 5 and "57P01" in out, out)
+
+        # LISTEN. `channel` is written in SQL as it is there, so without `"` it is all small.
+        class Hears:
+            def __init__(self, *channels, rounds=99, seconds=1, **more):
+                self.p = subprocess.Popen([d + "/listen", *channels], env={"SECONDS": str(seconds), "ROUNDS": str(rounds), "PASSWORD": PASSWORD, "DATABASE": there, **more}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); self.first = self.p.stdout.readline(); self.all = []; self.t = threading.Thread(target=lambda: self.all.extend((l[:-1], time.time()) for l in self.p.stdout), daemon=True); self.t.start()
+            def until(self, text, seconds=5):
+                end = time.time() + seconds
+                while text not in [l for l, _ in self.all] and time.time() < end: time.sleep(.005)
+                return [l for l, _ in self.all if "|" in l]
+            def end(self): self.p.kill(); self.p.wait(); self.t.join()
+        for more in ({}, {"POOL": "1"}):
+            h = Hears("orders", "Orders", 'x"y', "日本", **more); check("it listens", h.first == "listening\n", h.first)
+            sql("begin; notify orders, 'never'; rollback"); sql("notify Orders, 'small'; notify \"Orders\", 'large'; notify other, 'no'"); sql("begin; notify \"x\"\"y\", 'ü'; notify orders, 'twice'; notify orders, 'twice'; commit"); sql("select pg_notify('日本', repeat('あ', 2600)); notify orders")
+            sql("select count(pg_notify('orders', i::text)) from generate_series(1, 3000) i"); sql("notify orders, 'end'"); got = h.until("orders|end")
+            check("it hears all of it, and no more", got == ["orders|small", "Orders|large", 'x"y|ü', "orders|twice", "日本|2600", "orders|"] + [f"orders|{i}" for i in range(1, 3001)] + ["orders|end"], got[:9]); h.end()
+        h = Hears("orders"); sql("select pg_terminate_backend(pid) from pg_stat_activity where query like 'LISTEN%' and pid <> pg_backend_pid()"); h.t.join(5); check("thrown out while it listens", h.all and "57P01" in h.all[-1][0], h.all); h.end()
+        h = Hears("orders"); docker("pause", NAME); t = time.time(); h.t.join(8); t = time.time() - t; docker("unpause", NAME); check("a server that is silent", h.all and "in time" in h.all[-1][0] and t < 4, (h.all, t)); h.end()
 
         # Plans in Lean. The pool has one connection, so each must be given back.
         def plan(*steps, **more): r = subprocess.run([d + "/db", *steps], env={"PASSWORD": PASSWORD, "DATABASE": there, **more}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr

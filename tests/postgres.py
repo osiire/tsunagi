@@ -157,6 +157,20 @@ open postgres in
 """
         ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
 
+        EARS = """tsu part hear_ (conn : postgres.ready, channels : texts, values : postgres.Values) -> done
+  postgres.listen seconds=5
+    | refused => postgres.close; return done
+    | lost => return done
+  postgres.waitNotices seconds=5
+    | lost => return done
+    | none => postgres.closeListening; return done
+  postgres.closeListening
+  return done
+"""
+        ok, out = build.check(d, "right", EARS, HEAD); check("to listen builds", ok, out)
+        for n, a, b, words in [("a question while it listens", "  postgres.waitNotices", "  postgres.query sql=\"select 1\" seconds=5\n    | lost | refused => return done\n  postgres.waitNotices", "postgres.listening"), ("nobody asks whether it is lost", "seconds=5\n    | lost => return done\n    | none", "seconds=5\n    | none", "lost"), ("the ears stay open", "  postgres.closeListening\n  return done\n", "  return done\n", "postgres.listening")]:
+            assert a in EARS; ok, out = build.check(d, "wrong", EARS.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
+
         # Plans in Lean, with a function in place of the server.
         PLAN = """def take (n : Nat) : postgres.Db Nat := do
   let some have_ ← postgres.Db.one? "select" [] (·.get 0) | .failed "nothing there"
@@ -287,6 +301,42 @@ tsu part both -> done | not
         end = time.time() + 6
         while time.time() < end: s.put(b)
     (out, code, t), s = once(d, q("select"), login=flood, seconds=1); check("a flood", code == 5 and t < 4, (out, t))
+
+    # LISTEN: what others say must be heard once and in its order, wherever it stands and however it is cut.
+    ok, out = build.build(d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Listen.lean").read(), HEAD); check("the program that listens", ok, out)
+    def leaves(s): s.s.shutdown(socket.SHUT_RDWR)
+    def say_(text, channel=b"a", pid=b"1234"): return msg("A", pid + channel + b"\0" + text + b"\0")
+    def hears(script, *channels, rounds=2, seconds=1, answer=None, pool=False):
+        """`script` goes on after LISTEN was answered. Then the server answers whatever it is asked."""
+        s = Server(PORT)
+        def talk(sql, k):
+            if not sql.startswith("LISTEN"): return NONE + done("SELECT 1")
+            s.t2 = threading.Thread(target=lambda: (time.sleep(.2), script and script(s)), daemon=True); s.t2.start(); return NONE + done("LISTEN")
+        s.answer = answer or talk; t = time.time()
+        r = subprocess.run([f"{d}/listen", *(channels or ["a"])], env={**({"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1"} if TLS else {}), **({"POOL": "1"} if pool else {}), "SECONDS": str(seconds), "ROUNDS": str(rounds), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30)
+        s.end(); return r.stdout + r.stderr, s, time.time() - t
+    out, s, t = hears(lambda s: s.put(say_(b"one") + say_("ü|日本".encode(), b"b") + say_(b""))); check("three at once", out == "listening\na|one\nb|ü|日本\na|\n= 3\nnone\nthere\ndone\n", out)
+    check("it says goodbye", s.got.endswith(b"X\0\0\0\4"), s.got[-20:]); out, s, t = hears(lambda s: s.put(say_(b"x")), rounds=1); check("at once", t < .9 and "a|x\n= 1\ndone" in out, (out, t))
+    if not TLS: out, s, t = hears(lambda s: s.put(say_(b"x")), rounds=1, pool=True); check("with what the pool knows", "listening\na|x\n" in out, out)
+    out, s, t = hears(lambda s: s.put(msg("N", b"Sx\0\0") + say_(b"x" * 7999) + msg("S", b"a\0b\0") + say_(b"2")), rounds=1); check("a long one, and other things between", "a|7999\na|2\n= 2\n" in out, out)
+    many = b"".join(say_(b"%d" % i) for i in range(20000)); out, s, t = hears(lambda s: (s.put(many), time.sleep(.5), leaves(s)), rounds=9999); l = [x[2:] for x in out.splitlines() if x.startswith("a|")]; check("20000 in their order", l == [str(i) for i in range(20000)], (len(l), out[-100:]))
+    def pieces(s):
+        b = say_(b"one") + say_(b"two")
+        for i in range(len(b)): s.s.sendall(b[i:i + 1]); time.sleep(.002)
+    out, s, t = hears(pieces, rounds=3); check("byte by byte", [x for x in out.splitlines() if x.startswith("a|")] == ["a|one", "a|two"], out)
+    # Before the end of the answer to LISTEN, and in the middle of the sign of life.
+    def between(sql, k):
+        b = NONE + done("LISTEN" if k == 1 else "SELECT 1"); l = [say_(b"%d.%d" % (k, i)) for i in range(4)]; whole = l[0] + b[:5] + l[1] + b[5:-6] + l[2] + b[-6:] + l[3]
+        return whole[:-2] if k == 1 else (l[3][-2:] if k == 2 else b"") + whole  # the end of the first comes with the second
+    out, s, t = hears(None, answer=between, rounds=3); check("in the middle of answers", out == "listening\na|1.0\na|1.1\na|1.2\n= 3\nnone\nthere\na|1.3\na|2.0\na|2.1\na|2.2\na|2.3\n= 5\ndone\n", out)
+    out, s, t = hears(None, "Ab", 'x"; drop table t --', "日本", rounds=0); check("names are names", [p for p in s.got.split(b"\0") if p.startswith(b"LISTEN")] == [b'LISTEN "Ab"', b'LISTEN "x""; drop table t --"', 'LISTEN "日本"'.encode()] and s.got.count(b"S\0\0\0\4") == 1, s.got)
+    for n, l in [("no name", [""]), ("a long name", ["é" * 32]), ("one of two", ["a", "x" * 64])]:
+        out, s, t = hears(None, *l); check("refused, and the connection is still good: " + n, out.startswith("refused  a channel has 1 to 63 bytes") and "still there" in out and b"LISTEN" not in s.got, out)
+    out, s, t = hears(None, answer=lambda sql, k: problem("42501", "no") + msg("Z", b"I") if k == 1 else good(sql)); check("refused by the server", out == "refused 42501 no\nstill there\n", out)
+    for n, b, words in [("an odd one", msg("A", b"12"), "no sense"), ("without its end", msg("A", b"1234a\0b"), "no sense"), ("with more behind", msg("A", b"1234a\0b\0c"), "no sense"), ("no UTF-8", say_(b"\xff"), "no sense"), ("a row", row(b"1"), "does not speak"), ("nonsense", b"HTTP/1.1 400 Bad", "does not speak"), ("a very long one", b"A\x7f\xff\xff\xff", "does not speak"), ("why it goes", problem("57P01", "going away"), "57P01")]:
+        out, s, t = hears(lambda s: s.put(b)); check("lost: " + n, words in out and "lost" in out and "a|" not in out and t < 1.5, (out, t))
+    out, s, t = hears(leaves, seconds=5); check("it breaks, and that is seen at once", "lost" in out and t < 2, (out, t))
+    out, s, t = hears(None, answer=lambda sql, k: NONE + done("LISTEN") if k == 1 else b""); check("it is silent, and that is seen when it is asked", "none\nlost the server has not answered in time" in out and t < 4, (out, t))
 
     # The pool: a database that takes many connections, and a program with many clients that may have 3 of them.
     ok, out = build.build(d, "pool", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Pool.lean").read(), HEAD); check("the program with a pool", ok, out)
