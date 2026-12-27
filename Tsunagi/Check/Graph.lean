@@ -498,6 +498,12 @@ def Pool.take {ps : List Pool} (p : Pool) (s : Seat ps p) : Env T p.taking.needs
     | some (a, all) => (⟨(0 : Fin 2), a, ()⟩, all)
     | none => (⟨(1 : Fin 2), ()⟩, all)
 
+/-! ## What another thread will say. The numbers are the place of the part. -/
+
+def Sig.beginning (s : Sig) (part : Nat) : Sig := ⟨s.needs, [("ok", [("it", .later part)])]⟩
+def Sig.awaiting (s : Sig) (part : Nat) : Sig := ⟨[("it", .later part)], s.outs⟩
+def forgetting (part : Nat) : Sig := ⟨[("it", .later part)], [("ok", [])]⟩
+
 /-! ## Graphs -/
 
 /-- What all graphs of a program know of each other. -/
@@ -518,6 +524,10 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- The same on another thread, while the other tasks go on. Only values go there and come back. A part without exits would
   never come back. -/
   | apart (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
+  /-- The same, but the task goes on at once. It gets the outcome with `await`, or says with `forget` that it does not want it. -/
+  | begin (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].beginning part)
+  | await (part : Fin W.sigs.size) (plain : W.sigs[part].plain = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].awaiting part)
+  | forget (part : Fin W.sigs.size) : Op W home (forgetting part)
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)

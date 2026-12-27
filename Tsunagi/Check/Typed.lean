@@ -14,6 +14,7 @@ def getIn : (Γ : Ctx) → (x : String) → (t : Ty) → Try (Sigma (Get Γ x t)
     if h : y = x then match s, t with
       | .val v, .val w => if h' : v = w then return ⟨(y, .val v) :: Γ, by subst h h'; exact .val⟩ else throw s!"'{x}' has another type"
       | .res r, .res r' => if le : r.le r' = true then return ⟨Γ, by subst h; exact .res le⟩ else throw s!"'{x}' has another type"
+      | .later i, .later j => if h' : i = j then return ⟨Γ, by subst h h'; exact .later⟩ else throw s!"'{x}' has another type"
       | _, _ => throw s!"'{x}' has another type"
     else do let ⟨_, g⟩ ← getIn Γ x t; return ⟨_, .skip h g⟩
 
@@ -96,6 +97,16 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
         if ok : W.sigs[i].plain = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
         else throw s!"'{name}' cannot be done by another thread"
       else found := ⟨_, .call ⟨i, h⟩⟩ :: found
+  let ofFuture (word : String) (make : (i : Fin W.sigs.size) → W.sigs[i].plain = true → W.sigs[i].outs.isEmpty = false → Sigma (Op W home)) : List (Sigma (Op W home)) :=
+    let part := (name.dropEnd word.length).toString
+    if name.endsWith word && named.apart.contains part then match named.index[part]? with
+      | some i => if h : i < W.sigs.size then
+          if ok : W.sigs[(⟨i, h⟩ : Fin _)].plain = true ∧ W.sigs[(⟨i, h⟩ : Fin _)].outs.isEmpty = false then [make ⟨i, h⟩ ok.1 ok.2] else []
+        else []
+      | none => []
+    else []
+  found := ofFuture ".begin" (fun i p e => ⟨_, .begin i p e⟩) ++ ofFuture ".await" (fun i p e => ⟨_, .await i p e⟩)
+    ++ ofFuture ".forget" (fun i _ _ => ⟨_, .forget i⟩) ++ found
   for h : i in List.range W.states.length do
     have h : i < W.states.length := by simpa using h
     if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
@@ -164,10 +175,15 @@ def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
   ++ p.names.pools.flatMap fun l =>
     let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
 
+/-- How one asks for an outcome of another thread and goes on. -/
+def RawProg.futureOps (p : RawProg) : List (String × Sig) := p.names.futures.flatMap fun (n, i) => match p.bodies[i]? with
+  | some b => [(n ++ ".begin", b.sig.beginning i), (n ++ ".await", b.sig.awaiting i), (n ++ ".forget", forgetting i)]
+  | none => []
+
 /-- What each name stands for. -/
 def RawProg.sigs (p : RawProg) (fns : List (String × Sig)) : Sigs :=
   acts.map (fun (n, a) => (n, a.1)) ++ fns ++ p.bodies.map (fun b => (b.name, b.sig))
-    ++ p.stateOps.map fun (n, _, s) => (n, s)
+    ++ p.stateOps.map (fun (n, _, s) => (n, s)) ++ p.futureOps
 
 /-- Where a state is made or opened, or a pool is used, outside of its library. -/
 def RawProg.strangers (p : RawProg) : List String :=
@@ -199,7 +215,7 @@ partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody
       | none => below (op :: seen) (((bodies[op]?).getD []).map (·.op) ++ rest)
   let label := s!"part {b.name}: "
   let mut out := []
-  if (b.needs ++ b.outs.flatMap (·.2)).any (fun (_, t) => t matches .res _) then
+  if (b.needs ++ b.outs.flatMap (·.2)).any (·.2.isOpen) then
     out := [s!"{label}only values can go to another thread and come back, and nothing that is open"]
   if b.outs.isEmpty then out := s!"{label}another thread can only do a part that comes back, so it needs an exit" :: out
   for n in b.nodes do if let (some e, _) := below [] [n.op] then
@@ -209,7 +225,7 @@ partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody
 /-- What is wrong with a program, if one knows the types of its functions, and which of them have cells. -/
 def RawProg.problems (p : RawProg) (fns : List (String × Sig)) (shared : List String) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
-  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1)
+  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.futureOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
   let found := p.bodies.map fun b => (b.name, b.infer sigs (showTy p.names))
   ((p.bodies.filter (!isLongName ·.name)).map (s!"'{·.name}' is not a name")

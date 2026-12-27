@@ -43,6 +43,8 @@ structure Names where
   types : List String := []
   states : List RawState := []
   pools : List RawPool := []
+  /-- The parts that another thread does, each with its place among all parts. -/
+  futures : List (String × Nat) := []
   deriving BEq, Repr, Inhabited
 
 structure RawProg where
@@ -69,12 +71,15 @@ def readTy (names : Names) (s : String) : Except String Ty :=
   | none => match names.types.findIdx? (· == s), names.states.zipIdx.find? (·.1.name == s) with
     | some i, _ => .ok (.val (.own i))
     | none, some (state, i) => .ok (.res (.own i (state.field.map (·.2))))
-    | none, none => .error s!"there is no type '{s}'"
+    | none, none => match names.futures.find? fun (n, _) => s == n ++ ".future" with
+      | some (_, i) => .ok (.later i)
+      | none => .error s!"there is no type '{s}'"
 
 def showTy (names : Names) (t : Ty) : String :=
   match t with
   | .val (.own i) => names.types.getD i "?"
   | .res (.own i _) => (names.states[i]?.map (·.name)).getD "?"
+  | .later i => ((names.futures.find? (·.2 == i)).map (·.1 ++ ".future")).getD "?"
   | t => ((tyNames.find? (·.2 == t)).map (·.1)).getD "?"
 
 def readCtx (names : Names) (s : String) : Except String Ctx := do
@@ -180,7 +185,10 @@ def readProg (text : String) : Except String RawProg := do
   let pools ← (text.splitOn "\n").filterMapM fun line => match line.splitOn "\t" with
     | ["L", name, res, most] => some <$> readPool { types, states } name res (most.toNat?.getD 0)
     | _ => pure none
-  let names : Names := ⟨types, states, pools⟩
+  let futures := ((text.splitOn "\n").filterMap fun line => match line.splitOn "\t" with
+    | "P" :: name :: _ :: _ :: apart => some (name, !apart.isEmpty)
+    | _ => none).zipIdx.filterMap fun ((n, apart), i) => if apart then some (n, i) else none
+  let names : Names := ⟨types, states, pools, futures⟩
   let mut outs := []
   let mut threads := none
   for line in (text.splitOn "\n").reverse do

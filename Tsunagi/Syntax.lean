@@ -47,7 +47,10 @@ def namesOf (l : List Item) : Except String Names := do
   let types := (l.filterMap fun | .type n => some n | _ => none).eraseDups
   let states ← l.filterMapM fun | .state n b f => some <$> readState types n b f | _ => pure none
   let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states } n r m | _ => pure none
-  return ⟨types, states, pools⟩
+  let futures := ((l.filterMap fun | .part n _ _ _ _ apart => some (n, apart) | _ => none).zipIdx).filterMap fun ((n, apart), i) => if apart then some (n, i) else none
+  return ⟨types, states, pools, futures⟩
+/-- The part of `shrink.future`, `shrink.begin` and so on. -/
+def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
   | .fn n _ needs outs _ _ steps => do
     let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
@@ -174,6 +177,9 @@ def typeName (x : Ident) : CommandElabM String := do
   let l ← known; let env ← getEnv
   let all ← liftCoreM <| try realizeGlobalConst x catch _ => pure []
   let builtIn := (← meanings x.getId).find? fun n => (tyNames.lookup n).isSome
+  for n in ← meanings x.getId do if let some part := ofFuture ["future"] n then
+    if l.any fun | .part p _ _ _ _ apart => apart && p == part | _ => false then return n
+    if l.any fun | .part p .. | .fn p .. => p == part | _ => false then throwErrorAt x "`{written part}` is not `apart`, so it has no future"
   -- A function called `text` does not hide the type `text`.
   let all := if builtIn.isSome then all.filter fun n => ((env.find? n).map (·.type.isSort)).getD false else all
   let lean (n : Name) : CommandElabM String := do
@@ -297,6 +303,7 @@ def valText (names : Names) : Ty → Except String String
     | .time => "_root_.Tsunagi.Time" | .address => "_root_.Tsunagi.Address" | .reason => "_root_.Tsunagi.Linux.Reason"
     | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .own i => "_root_." ++ written (names.types.getD i "?"))
   | .res r => .error s!"a function can only use values, and {showTy names (.res r)} is something open"
+  | .later i => .error s!"only parts can have a {showTy names (.later i)}, not a function or a cell"
 def parsed (kind : Name) (text : String) : CommandElabM Syntax := do
   match Parser.runParserCategory (← getEnv) kind text with
   | .ok s => return s
@@ -374,16 +381,22 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
   elabCommand (← `(public def $(mkIdentFrom x (x.getId ++ `init)) : $(← term lean) := $init))
   checked x ((← getCurrNamespace) ++ x.getId ++ `init)
 
+/-- What a state or a pool can be made of. -/
+def openType (t : Ident) : CommandElabM String := do
+  let n ← typeName t
+  if (ofFuture ["future"] n).isSome then throwErrorAt t "a future is not open in Linux. Only the task that has it can keep it"
+  return n
+
 @[command_elab tsuState] def elabState : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu state $x:ident of $t:ident $[with $f:tsuVar]?) := stx | throwUnsupportedSyntax
   let field ← match f with | some f => pure (showVars [← readVar f]) | none => pure ""
   let name ← newName x
-  let i := Item.state name (← typeName t) field
+  let i := Item.state name (← openType t) field
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
 @[command_elab tsuPool] def elabPool : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu pool $x:ident of $t:ident most $n:num) := stx | throwUnsupportedSyntax
-  let i := Item.pool (← newName x) (← typeName t) n.getNat
+  let i := Item.pool (← newName x) (← openType t) n.getNat
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
 /-! ## Parts: from statements to nodes -/
@@ -542,6 +555,8 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     match instead.find? fun (a, _) => s == a || s.startsWith (a ++ ".") with
     | some (a, b) => b ++ (s.drop a.length).toString
     | none => s
+  -- Also `lib.shrink.future`, if `lib.shrink` moves.
+  let move (s : String) := match ofFuture ["future"] s with | some p => if own.contains p then s!"{move p}.future" else move s | none => move s
   let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with
     | [x, t] => s!"{x}: {if lean.contains t && !lean.contains (move t) then t else move t}"
     | _ => v)
@@ -636,7 +651,9 @@ def reached (l : List Item) : List Item := Id.run do
     if have_.contains n then continue
     have_ := n :: have_
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
-    | some (.part _ _ _ _ nodes _) => todo := nodes.map (·.op) ++ todo
+    | some (.part _ needs exits _ nodes _) =>
+      let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
+      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["begin", "await", "forget"] n.op).toList) ++ types ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true

@@ -105,9 +105,20 @@ All tasks run in one thread. What takes long there holds up the others: a calcul
 - Four threads are started with the program, if anything in it is `apart`, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
 - Only values go to another thread and come back, nothing open. What a part opens there it also closes there. It can have files, connections and programs of its own, and wait for them; its thread does nothing else meanwhile.
 - There are no cells and no pools in another thread, since these belong to the tasks of the first one. Give it what it needs, and put what comes back into the cell. In between other tasks may have changed the cell.
+- To go on at once, ask with `shrink.begin`, and take the outcome later:
+
+      shrink.begin it=job
+      store.begin name=".log" data=line it=other
+      ...
+      shrink.await it=job
+      store.await it=other
+        | done | failed => return done
+
+  `begin` needs what `shrink` needs, and gives `it : shrink.future`. `await` takes that and has the outcomes of `shrink`. Who does not need the outcome says `shrink.forget it=job`. A future is like something open: on every way through the program there must be one `await` or one `forget` for it, or it is an error at that line. Other parts can take it and give it back, `(job : shrink.future)`. It cannot lie in a cell or a pool, or go to another thread.
+- `forget` does not stop it. What was forgotten is still done, also if all tasks are over; only `exit` does not wait for it.
 - `exit`, `tell`, signals, the terminal, `confine`, `harden` and the limits are for the first thread alone.
-- What is `apart` inside of something that is `apart` is an ordinary call: it is in another thread already.
-- Nothing stops what another thread does. A `steps` limits a function there too, and a part has its `after`.
+- What is `apart` inside of something that is `apart` is an ordinary call: it is in another thread already. With `begin` it is one more task of that thread, so it can wait for two connections at once there, but not calculate two things at once.
+- Nothing stops what another thread does, and `await` has no time limit. A `steps` limits a function there too, and a part has its `after`.
 - To hand something over and get the answer takes about a hundredth of a millisecond, so it is not worth it for what is short.
 
 ## What Linux can do here
