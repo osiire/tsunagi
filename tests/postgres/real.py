@@ -17,14 +17,15 @@ def wait():
     return False
 q = lambda sql, *v: "\t".join(["q", sql, *v])
 with tempfile.TemporaryDirectory() as d:
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
         os.mkdir(d + "/socket"); os.chmod(d + "/socket", 0o777); os.chmod(d, 0o755)
         ask_ = pool.submit(build.build, d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/Ask.lean").read(), HEAD)
+        db_ = pool.submit(build.build, d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/Db.lean").read(), HEAD)
         ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger.lean").read(), "")
         r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:
-        for n, (ok, out) in [("the program", ask_.result()), ("the ledger", ledger_.result())]:
+        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the ledger", ledger_.result())]:
             check(n, ok, out)
         if failed: sys.exit(1)
         check("the server", wait()); there = docker("port", NAME, "5432").stdout.split("\n")[0]; print("    " + sql("select version()"))
@@ -69,6 +70,22 @@ with tempfile.TemporaryDirectory() as d:
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             f = pool.submit(ask, q("select 'me', pg_sleep(20)"), seconds=30); time.sleep(.5)
             sql("select pg_terminate_backend(pid) from pg_stat_activity where query like '%me%' and pid <> pg_backend_pid()"); out, code = f.result(); check("thrown out", code == 5 and "57P01" in out, out)
+
+        # Plans in Lean. The pool has one connection, so each must be given back.
+        def plan(*steps, **more): r = subprocess.run([d + "/db", *steps], env={"PASSWORD": PASSWORD, "DATABASE": there, **more}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr
+        for more, n in [({}, ""), ({"POOL": "1"}, " of the pool")]:
+            sql("drop table if exists purse; create table purse (name text primary key, cents bigint not null check (cents >= 0))")
+            out = plan("all", "add ann 100", "add bob 5", "add ann 7", "add ann 8", "move ann bob 30", "move ann bob 80", "move ann zed 1", "all", "ask", "many", "ask selec", "ask ?selec ?selec", "ask zero", "move ann bob 70", "add ann 1", "add ann 1", "peek bob", "all", **more)
+            want = ["done [] 0", "done [ann] 0", "done [bob] 0", "done [ann2] 0", "done [ann3] 0", "done [ann, bob] 2", "failed ann has not so much", "done [ann, zed] 1", "done [ann, ann2, ann3, bob] 119", None, "failed the database has more than one row where there should be one",
+                    "refused 42601", "done [42601, 42601] 0", "refused ", "failed ann has not so much", "done [ann4] 0", "failed all names are taken", "done [] 1", "done [ann, ann2, ann3, ann4, bob] 120"]
+            l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
+        # Two that change the same rows in another order wait for each other, until the server looks for that, by default after a second.
+        sql("alter system set deadlock_timeout = '20ms'"); sql("select pg_reload_conf()"); time.sleep(.3)
+        sql("update purse set cents = 1000000"); FROM = ["ann", "bob"]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool: l = list(pool.map(lambda k: plan(*[f"move {FROM[k % 2]} {FROM[1 - k % 2]} {k + 1}"] * 40, POOL="1"), range(6)))
+        words = [x.split(" ")[0] + (x.split(" ")[1] if x.startswith("refused") else "") for o in l for x in o.splitlines()]; moved = {k: sum(x.startswith("done") for x in o.splitlines()) for k, o in enumerate(l)}; ann = 1000000 + sum((1 if k % 2 else -1) * (k + 1) * n for k, n in moved.items())
+        check(f"many at once: {words.count('done')} done, {len(words) - words.count('done')} refused", len(words) == 240 and set(words) <= {"done", "refused40P01"} and sql("select cents from purse where name in ('ann', 'bob') order by name") == f"{ann}\n{2000000 - ann}", (set(words), sql("select * from purse")))
+        sql("alter system reset deadlock_timeout"); sql("select pg_reload_conf()")
 
         # Over TLS, to the address that Docker gives the server: for us that is another computer.
         there_ = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", NAME).stdout.strip()

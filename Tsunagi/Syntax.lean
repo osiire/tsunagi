@@ -380,8 +380,19 @@ structure Where where
   outs : String → List (List String)
   exits : List String
 
+/-- All that a macro makes stands at one place, that of the macro. So its statements get numbers, which `nodeName` finds in where they end. -/
+partial def numbered (s : Syntax) : StateM Nat Syntax := do
+  let .node info kind args := s | return s
+  let args ← args.mapM numbered
+  match kind == ``tsuOp, s.getHeadInfo? with
+  | true, some (.synthetic pos _ canonical) =>
+    let n ← modifyGet fun n => (n + 1, n + 1)
+    return .node (.synthetic pos ⟨pos.byteIdx + n⟩ canonical) kind args
+  | _, _ => return .node info kind args
 def nodeName (s : Syntax) : CommandElabM String := do
-  let p := (← getFileMap).toPosition (s.getPos?.getD 0); return s!"line{p.line}_{p.column}"
+  let p := (← getFileMap).toPosition (s.getPos?.getD 0)
+  let number := match s.getHeadInfo? with | some (.synthetic pos last _) => s!"_{last.byteIdx - pos.byteIdx}" | _ => ""
+  return s!"line{p.line}_{p.column}{number}"
 def stmts (b : TSyntax ``tsuBlock) : Array (TSyntax `tsuStmt) := match b with
   | `(tsuBlock| $[$s]*) => s
   | _ => (b.raw[0].getSepArgs).map (⟨·⟩)
@@ -466,7 +477,7 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
   return outs.isEmpty
 end
 
-/-- `line12_5` in a message as `line 12`. -/
+/-- `line12_5` in a message as `line 12`, and so `line12_5_3`. -/
 def readable (s : String) : String :=
   match (unmarked s).splitOn "line" with
   | [] => s
@@ -474,9 +485,12 @@ def readable (s : String) : String :=
     let n := (r.takeWhile Char.isDigit).toString
     let more := (r.drop n.length).toString
     if n.isEmpty || !more.startsWith "_" then "line" ++ r
-    else s!"line {n}" ++ ((more.drop 1).dropWhile Char.isDigit).toString)
+    else
+      let more := ((more.drop 1).dropWhile Char.isDigit).toString
+      s!"line {n}" ++ if more.startsWith "_" then ((more.drop 1).dropWhile Char.isDigit).toString else more)
 
 def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) : CommandElabM Unit := do
+  let b : TSyntax ``tsuBlock := ⟨((numbered b).run 0).1⟩
   let l ← known
   let names ← say x (namesOf l)
   let sigs := RawProg.sigs ⟨names, ← say x (bodies names l)⟩ ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say x (fnSigs names l)))

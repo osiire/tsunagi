@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """postgres.py PORT [tls]: PostgreSQL, against a server that is made here, and that lies, breaks off, or is slow where it is told to.
 `tests/postgres/real.py` does the same with the real one."""
-import base64, build, concurrent.futures, hashlib, hmac, os, random, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import base64, build, concurrent.futures, hashlib, hmac, os, random, select, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; failed = 0; PASSWORD = "pen cil,=x"
 HEAD = "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
@@ -84,6 +84,7 @@ class Server:
 def good(sql):
     if sql == "BEGIN": return NONE + done("BEGIN", "T")
     if sql in ("COMMIT", "ROLLBACK"): return NONE + done(sql)
+    if sql.startswith(("SAVEPOINT", "RELEASE", "ROLLBACK TO")): return NONE + done(sql.split(" tsu")[0], "T")
     if sql.startswith("in"): return NONE + done("INSERT 0 1", "T")
     if sql.startswith("bad"): return problem("23505", "twice", b"nt_pkey\0Dmore\0") + msg("Z", b"E")
     return BOUND + names("a", "b") + row(b"1", None) + row("ü".encode(), b"") + done("SELECT 2")
@@ -155,6 +156,52 @@ open postgres in
   return saved
 """
         ok, out = build.check(d, "right", PART, HEAD); check("a transaction builds", ok, out)
+
+        # Plans in Lean, with a function in place of the server.
+        PLAN = """def take (n : Nat) : postgres.Db Nat := do
+  let some have_ ← postgres.Db.one? "select" [] (·.get 0) | .failed "nothing there"
+  if have_ < n then .failed s!"only {have_}"
+  match ← postgres.Db.tryQuery "update" [.nat (have_ - n)] with
+  | .ok _ => return have_ - n
+  | .error p => return p.code.length
+def one (s : Nat) (sql : String) (values : postgres.Values) : Except postgres.Problem postgres.Rows × Nat :=
+  if sql == "select" then (.ok (.of (if s == 0 then [] else if s == 1 then [[.nat 1], [.nat 1]] else [[.nat s]])), s)
+  else if s == 50 then (.error { code := "23505" }, s) else (.ok (.of [] "UPDATE 1"), match values with | [.nat n] => n | _ => 0)
+#eval IO.println s!"= {[(30, 100), (30, 20), (30, 0), (0, 1), (20, 50)].map fun (n, s) => match (take n).pretend one s with | (.ok a, s) => s!"{a}/{s}" | (.error e, s) => s!"{e}/{s}"}"
+def spend (n : Nat) : postgres.Db Nat := do
+  let left ← postgres.Db.change "a" [.nat n]
+  if left < n then .failed "too much"
+  return left - n
+theorem spend_ok {σ : Type} (answer : σ → String → postgres.Values → Except postgres.Problem postgres.Rows × σ) (s : σ) (n m : Nat)
+    (h : ((spend n).pretend answer s).1 = .ok m) : ∃ rows t, answer s "a" [.nat n] = (.ok rows, t) ∧ rows.count = m + n := by
+  simp only [spend, postgres.Db.change, postgres.Db.query, bind, pure, postgres.Db.bind, postgres.Db.pretend] at h
+  split at h
+  · rename_i rows t e
+    refine ⟨rows, t, e, ?_⟩
+    split at h <;> simp_all [postgres.Db.pretend]
+    omega
+  · simp at h
+example (x : postgres.Db Nat) : (do let a ← x; pure a) = x := by simp
+/-- What comes after `undone` is not kept either. -/
+example (f : Nat → postgres.Db Nat) : (do let a ← postgres.Db.undone 5; let b ← f a; .undone b) = (f 5 >>= .undone).dropped := rfl
+#eval IO.println s!"= {match ((do postgres.Db.undone (); return 5 : postgres.Db Nat).pretend one 7) with | (.ok n, s) => s!"{n}/{s}" | _ => ""}"
+"""
+        ok, out = build.check(d, "plans", PLAN, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
+        check("plans without a server, and a proof about one", ok and "= [70/70, only 20/20, nothing there/0, the database has more than one row where there should be one/1, 5/50]" in out and "= 5/7" in out, out)
+        SAVE = """tsu plans sums of Nat
+def two : sums.Plan := do return (← postgres.Db.change "a") + (← postgres.Db.change "b")
+tsu function make -> ok (plan : sums.Plan) := ok two
+tsu part both -> done | not
+  make
+  sums.poolRun seconds=5
+    | failed | refused | none | lost => return not
+    | unknown => return not
+  return done
+"""
+        ok, out = build.check(d, "plan", SAVE, HEAD); check("a plan builds", ok, out)
+        for n, a, b, words in [("nobody asks what `unknown` means after a plan", "    | unknown => return not\n", "", "unknown"), ("a plan of another type", "two : sums.Plan := do return", "two : postgres.Db String := do return toString <|", "postgres.Db String"),
+                               ("the same plans twice", "def two", "tsu plans sums of Nat\ndef two", "already"), ("a type that is not there", "of Nat", "of Nut", "Nut")]:
+            assert a in SAVE; ok, out = build.check(d, "wrong", SAVE.replace(a, b, 1), HEAD); check("refused: " + n, not ok and words in out, out)
         for n, a, b, words in [
             ("commit is forgotten", "  postgres.commit seconds=5\n    | refused => return not\n    | unknown => return unknown\n", "", "postgres.begun"),
             ("nobody asks what `unknown` means", "    | unknown => return unknown\n", "", "unknown"),
@@ -336,6 +383,38 @@ open postgres in
         return bad
     with concurrent.futures.ThreadPoolExecutor(3) as pool: wrong = sum(pool.map(lane, range(3)), [])
     check(f"changed at {last} places", last > 150 and not wrong, wrong)
+    # Plans: what the server is asked, and what is said if it breaks off anywhere.
+    ok, out = build.build(d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Db.lean").read(), HEAD); check("the program with plans", ok, out)
+    def plan(*steps, pool=False, **how):
+        s = Server(PORT, **how); e = {**({"TRUST": trust["pem"]} if TLS else {}), **({"POOL": "1"} if pool else {}), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}
+        r = subprocess.run([f"{d}/db", *steps], env=e, capture_output=True, text=True, timeout=30); s.end(); return r.stdout + r.stderr, s
+    MARK, BACK, OFF = "SAVEPOINT tsunagi_mark", "ROLLBACK TO SAVEPOINT tsunagi_mark", "RELEASE SAVEPOINT tsunagi_mark"; LONG = "ask in1 ?bad in2 ?in3"
+    ASKED = ["BEGIN", "in1", MARK, "bad", BACK, OFF, "in2", MARK, "in3", OFF, "COMMIT"]
+    for pool in (False, True):
+        n = " of the pool" if pool else ""
+        out, s = plan(LONG, pool=pool); marks = s.marks; check("a plan" + n, out == "done [23505] 3\n" and [a for a, _ in s.asked] == ASKED, (out, s.asked))
+        out, s = plan("ask in1 bad in2", "ask in1 !", "ask", LONG, pool=pool); check("plans one after the other" + n, out == "refused 23505\nfailed given up\ndone [] 0\ndone [23505] 3\n" and [a for a, _ in s.asked] == ["BEGIN", "in1", "bad", "ROLLBACK", "BEGIN", "in1", "ROLLBACK", *ASKED], (out, s.asked))
+        out, s = plan("ask in1 ~ in2 ?in3", "ask ~ in1", "ask ?in1 ~", "ask ~", pool=pool); check("nothing is kept" + n, out == "done [] 3\ndone [] 1\ndone [] 1\ndone [] 0\n" and [a for a, _ in s.asked] == ["BEGIN", "in1", "in2", MARK, "in3", OFF, "ROLLBACK", "BEGIN", "in1", "ROLLBACK", "BEGIN", MARK, "in1", OFF, "ROLLBACK"], (out, s.asked))
+        out, s = plan("ask zero", "ask in1 zero", "ask in2", pool=pool); check("a question that cannot be sent" + n, out == "refused \nrefused \ndone [] 1\n" and [a for a, _ in s.asked] == ["ROLLBACK", "BEGIN", "in1", "ROLLBACK", "BEGIN", "in2", "COMMIT"], (out, s.asked))
+        # The first question must be there already when the server sees BEGIN.
+        behind = []; s = Server(PORT); s.answer = lambda sql, n: (behind.append(bool(TLS and s.s.pending()) or bool(select.select([s.s], [], [], .5)[0])) if sql == "BEGIN" else None) or good(sql)
+        r = subprocess.run([f"{d}/db", "ask in1 in2"], env={**({"TRUST": trust["pem"]} if TLS else {}), **({"POOL": "1"} if pool else {}), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30); s.end(); check("BEGIN takes no time of its own" + n, r.stdout == "done [] 2\n" and behind == [True], (r, behind))
+        got = [plan(LONG, pool=pool, cut=m + 3)[0].split(" ")[0] for m in marks[:-1]]; check("a plan breaks off anywhere" + n, len(got) == 11 and got == ["none" if pool else "lost"] + ["lost"] * 9 + ["unknown"], got)
+        liar = lambda bad: lambda sql, n: (problem("XX000", "no") + msg("Z", b"E")) if sql == bad else (NONE + done("ROLLBACK")) if bad == "" and sql == "COMMIT" else good(sql)
+        got = [plan(LONG, pool=pool, answer=liar(x))[0].split(" ")[0].strip() for x in (MARK, BACK, OFF, "")]; check("marks and the end are refused" + n, got == ["lost", "lost", "lost", "refused"], got)
+
+    # The pool has one connection. If it breaks anywhere and is not counted as gone, the next plan gets none.
+    for sql, step, want in [("BEGIN", "ask in1", "none"), ("BEGIN", "ask ?in1", "none"), ("ROLLBACK", "ask bad", "refused"), ("ROLLBACK", "ask in1 ~", "done"), ("in1", "ask in1", "lost"), (MARK, "ask ?in1", "lost"), (OFF, "ask ?in1", "lost"), (BACK, "ask ?bad", "lost"), ("bad", "ask ?bad", "lost"), ("COMMIT", "ask in1", "unknown"), ("ROLLBACK", "ask in1 bad", "refused"), ("ROLLBACK", "ask in1 !", "failed")]:
+        many_ = Many(PORT); left = [1]; many_.answer = lambda c, x: None if x == sql and left and left.pop() else good(x)
+        r = subprocess.run([f"{d}/db", step, "ask in2"], env={**({"TRUST": trust["pem"]} if TLS else {}), "POOL": "1", "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30).stdout.splitlines(); many_.stop()
+        check(f"broken off at {sql} in `{step}`, and then the next plan", len(r) == 2 and r[0].startswith(want) and r[1] == "done [] 1", r)
+
+    # A connection that was used before breaks when it is used again: at BEGIN another one is taken, and after that not, or a question could be asked twice.
+    for sql, want in [("BEGIN", "done"), ("in1", "lost")]:
+        many_ = Many(PORT); seen = []; many_.answer = lambda c, x: (seen.append(x), None if x == sql and seen.count(x) == 2 else good(x))[1]
+        r = subprocess.run([f"{d}/db", "ask in1", "ask in1", "ask in2"], env={**({"TRUST": trust["pem"]} if TLS else {}), "POOL": "1", "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30).stdout.splitlines(); many_.stop()
+        check(f"used before, and broken off at {sql}", [x.split(" ")[0] for x in r] == ["done", want, "done"] and seen.count("in1") == 2, (r, seen))
+
     if TLS:
         # What comes before TLS is not hidden, so anybody could have written it.
         def door(says, then=None):

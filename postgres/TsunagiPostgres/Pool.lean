@@ -118,6 +118,24 @@ tsu part poolBegin (seconds : nat) -> ok (conn : pooled) | none (why : text)
           | yes => return none
           | no => continue
 
+/-- begins a transaction with its first question, see `postgres.beginWith`. `none`: there was no connection, or it broke before that -/
+tsu part poolBeginWith (sql : text, values : Values, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | none (why : text) | lost (why : text)
+  after
+  repeat
+    poolTake wait=seconds
+      | none => return none
+    postgres.beginWith
+      | rows => begun.open it=conn; pooled.make it=conn; return rows
+      | refused => spoilt.open it=conn; pooledSpoilt.make it=conn; return refused
+      | lost => poolLess; return lost
+      | none =>
+        poolLess
+        wasOld
+          | no => return none
+        isOver
+          | yes => return none
+          | no => continue
+
 /-- asks one thing in a transaction, see `postgres.queryIn` -/
 tsu part poolQueryIn (conn : pooled, sql : text, values : Values, seconds : nat) -> rows (conn : pooled, rows : Rows) | refused (conn : pooledSpoilt, problem : Problem) | lost (why : text)
   pooled.open it=conn
@@ -128,6 +146,34 @@ tsu part poolQueryIn (conn : pooled, sql : text, values : Values, seconds : nat)
   begun.open it=conn
   pooled.make it=conn
   return rows
+
+/-- sets a mark, see `postgres.mark` -/
+tsu part poolMark (conn : pooled, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.mark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
+/-- takes the mark away, see `postgres.unmark` -/
+tsu part poolUnmark (conn : pooled, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooled.open it=conn
+  begun.make it=conn
+  postgres.unmark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
+/-- takes back all since the mark, see `postgres.undoToMark` -/
+tsu part poolUndoToMark (conn : pooledSpoilt, seconds : nat) -> ok (conn : pooled) | lost (why : text)
+  pooledSpoilt.open it=conn
+  spoilt.make it=conn
+  postgres.undoToMark
+    | lost => poolLess; return lost
+  begun.open it=conn
+  pooled.make it=conn
+  return ok
 
 /-- keeps all of the transaction, see `postgres.commit`. `unknown`: nobody knows whether it is kept -/
 tsu part poolCommit (conn : pooled, seconds : nat) -> ok | refused (problem : Problem) | unknown (why : text)
