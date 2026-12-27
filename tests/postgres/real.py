@@ -64,6 +64,9 @@ with tempfile.TemporaryDirectory() as d:
         l = out.splitlines(); check("transactions", l[3] == "kept" and "23505" in l[5] and l[6] == "undone" and "refused 23505" in l[9] and l[12] == "rolled back" and l[13] == "rows 1 [SELECT 1]", out)
         out, _ = ask(q("selec"), q("select 1; select 2"), q(""), q("select 1/0"), q("select generate_series(1, 200000)"), q("select repeat('x', 9000000)"), q("do $$ begin raise notice 'hello'; end $$"), q("select 7"))
         l = out.splitlines(); check("other questions", "42601" in l[0] and "42601" in l[1] and l[2] == "rows  []" and "22012" in l[3] and l[4].startswith("rows 200000 rows") and "9000000 bytes" in l[5] and l[6] == "rows  [DO]" and l[7] == "rows 7 [SELECT 1]", out[:800])
+        # What the server says beside the message. The sign is counted in signs, not in bytes.
+        out, _ = ask(q("create table guest (id int primary key, name text not null)"), q("select 'ü日本', nane from guest"), q("insert into guest values (1, null)")); l = out.splitlines()
+        check("where it is wrong, and what might help", "42703" in l[1] and " at 15 hint " in l[1] and "guest.name" in l[1] and "23502" in l[2] and l[2].endswith("[] in guest.name"), out)
         for n, s, words in [("begun by hand", q("begin"), "begun or ended"), ("COPY", q("copy (select 1) to stdout"), "COPY"), ("too long", q("select repeat('x', 20000000)"), "longer than")]:
             out, code = ask(s, q("select 7")); check(n, code == 5 and words in out and "rows 7" not in out, out)
         out, code = ask("begin", q("commit")); check("ended by hand", code == 5 and "begun or ended" in out, out)
@@ -97,6 +100,8 @@ with tempfile.TemporaryDirectory() as d:
             want = ["done [] 0", "done [ann] 0", "done [bob] 0", "done [ann2] 0", "done [ann3] 0", "done [ann, bob] 2", "failed ann has not so much", "done [ann, zed] 1", "done [ann, ann2, ann3, bob] 119", None, "failed the database has more than one row where there should be one",
                     "refused 42601", "done [42601, 42601] 0", "refused ", "failed ann has not so much", "done [ann4] 0", "failed all names are taken", "done [] 1", "done [ann, ann2, ann3, ann4, bob] 120"]
             l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
+        out = plan("setting statement_timeout", "setting application_name", "setting TimeZone", POOL="1"); check("the settings of the pool", out == "done [50s] 0\ndone [plans] 0\ndone [UTC] 0\n", out)
+        out = plan("setting statement_timeout"); check("and none without it", out == "done [0] 0\n", out)
         # Two that change the same rows in another order wait for each other, until the server looks for that, by default after a second.
         sql("alter system set deadlock_timeout = '20ms'"); sql("select pg_reload_conf()"); time.sleep(.3)
         sql("update purse set cents = 1000000"); FROM = ["ann", "bob"]

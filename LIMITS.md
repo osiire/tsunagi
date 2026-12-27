@@ -45,12 +45,17 @@
 
 - It was tried with 18.7 alone, and over TLS only within one computer, not with a database of a provider.
 - Over TLS there is no certificate for the client, and the password is not tied to the connection (`scram-sha-256-plus`), so all rests on the certificate of the server. Whether that was called back is not asked by itself.
-- No `COPY`, no cursors, and no way to stop a question that takes long: the connection is closed, and the server may still go on. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
+- No `COPY`, no cursors, no statements that are prepared once and used often, and no way to send many questions at once. Only `BEGIN` and the first question go together.
+- There is no way to stop a question that takes long: the connection is closed, and the server may still go on. The pool then makes a new one, so on the server there can be more than its `most`. `statement_timeout` in the `settings` of the pool helps against that. An answer comes as a whole and is kept in memory, with at most 16 MB if the program does not say another number.
 - A connection of the pool that breaks just when it is used again makes a `poolQuery` `lost`, though the server may never have got it. Connections that nobody uses stay open. There is one pool for each program, and one more over TLS.
 - What is said with `NOTIFY` while a connection that listens is broken is lost, as PostgreSQL does not keep it. Nothing connects again by itself: the program must do so, and then read anew what it has in memory. A question that was asked with `query sql="listen ..."` listens too, but what comes is thrown away.
 - A plan (`postgres.Db`) that was in the way of another one is not run again by itself. That it asks the server as it says was tried, not proved.
 - Whether the SQL text is right, and fits the tables and the values, only the server says, when the program runs.
-- Passwords are for `scram-sha-256` and in ASCII. Numbers with a point are texts.
+- Passwords are for `scram-sha-256` and in ASCII. A server that wants the password itself gets none, also over TLS, and there is no OAuth and no GSSAPI.
+- Numbers with a point, arrays, `uuid` and `json` are read and written as texts.
+- It was not tried through PgBouncer. By what its manual says it refuses us, since we set `bytea_output` at the beginning, unless that is in its `ignore_startup_parameters`.
+- One server for each pool: there is no list of servers to try, and none to find the one that can be written to. There is no reading of `postgresql://` addresses, `.pgpass` or the other variables of `libpq`, and `postgresSettings` is not for TLS.
+- What the server only warns of (`NOTICE`, `WARNING`) is thrown away.
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
 

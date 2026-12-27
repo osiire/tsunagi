@@ -22,8 +22,9 @@ tsu state begun of connection with session : Session
 /-- In a transaction in which something was refused. PostgreSQL does nothing more in it, so there is only `undo`. -/
 tsu state spoilt of connection with session : Session
 
-tsu function helloOf (user : text, database : text) -> ok (data : bytes, login : Login) | bad (why : text) :=
-  match hello user database with | some b => ok b {} | none => bad "a user and a database need a name, without a zero in it"
+tsu function helloOf (user : text, database : text, settings : Settings) -> ok (data : bytes, login : Login) | bad (why : text) :=
+  match hello user database settings with | .ok b => ok b {} | .error why => bad why
+tsu function noSettings -> ok (settings : Settings) := ok []
 tsu function nonceOf (data : bytes) -> ok (nonce : text) := ok (base64.encode data)
 tsu function stepOf (login : Login, password : text, nonce : text, data : bytes)
     -> more (login : Login) | say (login : Login, data : bytes) | done (rest : bytes) | refused (problem : Problem) | bad (why : text) :=
@@ -39,9 +40,8 @@ tsu function textOf (why : reason) -> ok (why : text) := ok why.text
 tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
 tsu function tooSlow -> ok (why : text) := ok "the server has not answered in time"
 
-/-- says who we are on a new connection. **It does not ask where the connection goes**, so better take `connect` or
-`connectLocal`. `seconds` is for all of it -/
-tsu part agree (conn : connection, user : text, database : text, password : text, seconds : nat)
+/-- `agree` with settings of PostgreSQL for this connection -/
+tsu part agreeWith (conn : connection, user : text, database : text, password : text, settings : Settings, seconds : nat)
     -> ok (conn : ready) | refused (problem : Problem) | failed (why : text)
   helloOf
     | bad => close it=conn; return failed
@@ -70,6 +70,16 @@ tsu part agree (conn : connection, user : text, database : text, password : text
           | eof => close it=conn; wentAway; return failed
           | late => close it=conn; tooSlow; return failed
           | failed => close it=conn; textOf; return failed
+
+/-- says who we are on a new connection. **It does not ask where the connection goes**, so better take `connect` or
+`connectLocal`. `seconds` is for all of it -/
+tsu part agree (conn : connection, user : text, database : text, password : text, seconds : nat)
+    -> ok (conn : ready) | refused (problem : Problem) | failed (why : text)
+  noSettings
+  agreeWith
+    | refused => return refused
+    | failed => return failed
+  return ok
 
 tsu function questionOf (sql : text, values : Values) -> ok (data : bytes) | bad (problem : Problem) :=
   match question sql values with | .ok b => ok b | .error p => bad p

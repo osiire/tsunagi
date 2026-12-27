@@ -16,7 +16,7 @@ tsu function listenTo (channels : texts) -> ok (data : bytes) | bad (problem : P
   if channels.isEmpty then bad { message := "there is no channel to listen to" } else
   match channels.find? fun c => c.isEmpty || c.utf8ByteSize > 63 with
   | some c => bad { message := s!"a channel has 1 to 63 bytes, and not {c.utf8ByteSize}" }
-  | none => match channels.mapM fun c => statement s!"LISTEN \"{c.replace "\"" "\"\""}\"" [] with
+  | none => match channels.mapM fun c => statement s!"LISTEN {marked c}" [] with
     | .ok l => ok (l.foldr (· ++ ·) sync)
     | .error p => bad p
 tsu function openEars (session : Session) -> ok (session : Session) := ok { session with heard := .some #[] }

@@ -96,8 +96,18 @@ structure Problem where
   detail : String := ""
   /-- The name of the rule that was broken, if it is one of a table. -/
   constraint : String := ""
+  /-- What the server thinks might help. -/
+  hint : String := ""
+  /-- Where in the SQL text it is, counted in signs from 1. -/
+  position : Option Nat := none
+  /-- The table and the column, if the server names them. For a column that is not there it does not. -/
+  table : String := ""
+  column : String := ""
+  /-- What the server was doing, such as the line of a function in the database. It can have many lines. -/
+  context : String := ""
   deriving Repr, DecidableEq, Inhabited
-def Problem.text (p : Problem) : String := (if p.code.isEmpty then "" else s!"{p.code}: ") ++ p.message ++ if p.detail.isEmpty then "" else s!" ({p.detail})"
+def Problem.text (p : Problem) : String := (if p.code.isEmpty then "" else s!"{p.code}: ") ++ p.message 
+  ++ (if p.detail.isEmpty then "" else s!" ({p.detail})") ++ (match p.position with | some n => s!" at sign {n}" | none => "") ++ if p.hint.isEmpty then "" else s!" hint: {p.hint}"
 
 /-- The body of an `ErrorResponse`: a letter and a text, many times, then a zero. Before we have said that we want UTF-8, it can be anything. -/
 def problemIn (b : ByteArray) : Problem :=
@@ -108,7 +118,8 @@ def problemIn (b : ByteArray) : Problem :=
       | some (text, next) =>
         let text := String.fromUTF8Lossy text
         go fuel next <| match b[i]! with
-          | 0x43 => { p with code := text } | 0x4d => { p with message := text } | 0x44 => { p with detail := text } | 0x6e => { p with constraint := text } | _ => p
+          | 0x43 => { p with code := text } | 0x4d => { p with message := text } | 0x44 => { p with detail := text } | 0x6e => { p with constraint := text }
+          | 0x48 => { p with hint := text } | 0x50 => { p with position := text.toNat? } | 0x74 => { p with table := text } | 0x63 => { p with column := text } | 0x57 => { p with context := text } | _ => p
   go 100 0 {}
 
 end Tsunagi.postgres

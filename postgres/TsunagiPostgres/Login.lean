@@ -6,13 +6,22 @@ public import TsunagiPostgres.Scram
 @[expose] public section
 namespace Tsunagi.postgres
 
+/-- Settings of PostgreSQL for one connection, such as `("statement_timeout", "5000")`, from its beginning to its end. -/
+abbrev Settings := List (String × String)
+/-- What nobody else may set: how `Values.lean` and `Time.lean` read hangs on the first four, and the others would make another connection of it. -/
+def ours : List String := ["client_encoding", "bytea_output", "datestyle", "timezone", "user", "database", "replication", "options"]
+
 /-- `UTF8`, `hex` and `ISO` are what `Values.lean` and `Time.lean` can read, whatever the server is set to. With `UTC`, what a time without an offset
 means does not hang on the settings of the server either. -/
-def hello (user database : String) : Option ByteArray := do
-  if user.isEmpty || database.isEmpty then none else
-  let l ← ["user", user, "database", database, "client_encoding", "UTF8", "bytea_output", "hex", "DateStyle", "ISO", "TimeZone", "UTC"].mapM ended
+def hello (user database : String) (settings : Settings := []) : Except String ByteArray := do
+  if user.isEmpty || database.isEmpty then .error "a user and a database need a name"
+  -- An empty name would be the end of them all.
+  if settings.any (·.1.isEmpty) then .error "a setting needs a name"
+  if let some (name, _) := settings.find? fun (name, _) => ours.contains name.toLower || name.startsWith "_pq_." then .error s!"{name} cannot be set here"
+  let words := ["user", user, "database", database, "client_encoding", "UTF8", "bytea_output", "hex", "DateStyle", "ISO", "TimeZone", "UTC"] ++ settings.flatMap fun (name, value) => [name, value]
+  let some l := words.mapM ended | .error "there is a zero in a name or a setting"
   let body := number4 196608 ++ l.foldl (· ++ ·) .empty ++ zero
-  if body.size > 9000 then none else some (number4 (body.size + 4) ++ body)
+  if body.size > 9000 then .error "the names and the settings are too long" else return (number4 (body.size + 4) ++ body)
 
 inductive Stage
   | begun

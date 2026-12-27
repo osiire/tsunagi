@@ -21,6 +21,9 @@ structure Server where
   most : Nat := 10
   /-- How many bytes an answer may have, see `postgres.limitAnswers`. -/
   answer : Nat := 16777216
+  /-- Settings of PostgreSQL that every connection begins with, such as `[("statement_timeout", "5000"), ("application_name", "shop")]`. A wrong one
+  is noticed only when a connection is made: then there is `none`. -/
+  settings : Settings := []
 
 abbrev MaybeServer := Option Server
 tsu cell server : MaybeServer := none
@@ -34,10 +37,10 @@ tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server
 /-- Who waits for a connection is told with this number. If somebody else takes the same, the one or the other is only woken for nothing. -/
 def bell : Nat := 5432_5432
 tsu function theBell -> ok (key : nat) := ok bell
-tsu function oneMore -> ok (place : Where, user : text, database : text, password : text, most : nat) | full | bad (why : text) reads server writes connections :=
+tsu function oneMore -> ok (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | full | bad (why : text) reads server writes connections :=
   match server with
   | none => bad "postgres.setUpPool was not called" connections
-  | some s => if connections ≥ min s.most 100 then full connections else ok s.place s.user s.database s.password s.answer (connections + 1)
+  | some s => if connections ≥ min s.most 100 then full connections else ok s.place s.user s.database s.password s.settings s.answer (connections + 1)
 tsu function oneLess -> ok writes connections := ok (connections - 1)
 tsu function noneFree -> ok (why : text) := ok "all connections to the database are in use"
 
@@ -81,22 +84,22 @@ tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : te
               | told | timeout => continue
         postgresDoor.go seconds=wait
           | failed => poolLess; return none
-        agree seconds=wait
+        agreeWith seconds=wait
           | refused => poolLess; whyOf; return none
           | failed => poolLess; return none
         postgres.limitAnswers
         justMade
         return ok
 
-tsu function itsOwn -> ok (place : Where, user : text, database : text, password : text, most : nat) | bad (why : text) reads server :=
-  match server with | none => bad "postgres.setUpPool was not called" | some s => ok s.place s.user s.database s.password s.answer
+tsu function itsOwn -> ok (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | bad (why : text) reads server :=
+  match server with | none => bad "postgres.setUpPool was not called" | some s => ok s.place s.user s.database s.password s.settings s.answer
 /-- a connection to the server of the pool that listens, see `postgres.listen`. It is one of its own, does not go back to the pool, and is not counted there. `seconds` is for connecting, for the agreement, and once more -/
 tsu part poolListen (channels : texts, seconds : nat) -> ok (conn : listening) | none (why : text)
   itsOwn
     | bad => return none
   postgresDoor.go
     | failed => return none
-  agree
+  agreeWith
     | refused => whyOf; return none
     | failed => return none
   postgres.limitAnswers

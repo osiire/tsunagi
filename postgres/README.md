@@ -68,10 +68,10 @@ tsu main
 | `postgres.spoilt` | after something was refused in a transaction. PostgreSQL does nothing more in it | `undo`, and `undoToMark` if there was a `mark` |
 | `postgres.listening` | after `listen` and `poolListen` | `waitNotices`, `stillThere`, `closeListening` |
 
-- `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. `problem.text` is a line for people.
+- `refused` has a `problem`: `code` (such as `23505`, see the manual of PostgreSQL), `message`, `detail`, and `constraint`, the name of the rule that was broken. If the server says them, there are also `hint`, `position` (where in the SQL text, counted in signs from 1), `table`, `column`, and `context`, which can have many lines. `problem.text` is for people, with the first three, the position and the hint.
 - `lost`: the connection is closed. After a `query` that changes something **nobody knows whether it was done**. A transaction that was not yet at `commit` is not kept.
 - `unknown` is the same for `commit`: it may be kept, or not. To do it again could do it twice. Give what you save a key of its own, and look whether it is there.
-- `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too.
+- `seconds` is for sending each piece, and then once for the whole answer. When they are over, the connection is closed, but the server may go on for a while. `statement_timeout` in PostgreSQL ends it there too: for one connection with `query sql="set statement_timeout = 5000"`, for the pool with `settings`, see below.
 - What begins or ends a transaction does not go through `query` or `queryIn`. The types do not see that, but the server says after each answer how it stands, and then the connection is `lost`.
 - An answer is kept in memory as a whole. If it has more than 16 MB, the connection is `lost`. `postgres.limitAnswers most=100000000` changes that for a `ready` connection, up or down, and it stays so, also in transactions.
 - Two transactions that change the same rows in another order can wait for each other. PostgreSQL then refuses one (`40P01`). Nothing here prevents that; `../programs/Ledger/Main.lean` shows how to.
@@ -130,6 +130,7 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
 
 `setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system. `postgresSettings.setUp most=10 answer=16777216` makes it of the environment and calls `setUpPool`: `DATABASE` is a socket or an address of this computer, and `PGUSER`, `PGDATABASE` and perhaps `PGPASSWORD` are as for `psql`. It is not for TLS, and does not look at `PGSSLROOTCERT`.
 
+- `settings := [("statement_timeout", "5000"), ("application_name", "shop")]` in the `Server` are settings of PostgreSQL that every connection of the pool begins with, and those of `poolListen` too. A `set` in a `poolQuery` would change only the one connection that it happens to get. If the server does not know one, there is no connection, and `none` says why. `client_encoding`, `bytea_output`, `DateStyle` and `TimeZone` cannot be set, as the reading of values hangs on them.
 - `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
 - `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.
 - There are never more than `most` connections, and at most 100. Who wants one more waits. In a transaction, do not ask for a second one: if all do that, all wait for each other until the time is over.
@@ -172,6 +173,8 @@ and nobody hears it before the transaction is kept, or at all if it is not. Who 
 ## Values
 
 They never become a part of the SQL text: in it is `$1`, `$2` and so on, and `values` has what they stand for, `[.text name, .nat 3, .int (-1), .bool true, .bytes data, .null]`. Dates and times are below. All else, such as `1.5`, goes as `.text`, and PostgreSQL finds out from the place where it stands what it is. Sometimes it needs help: `$1::numeric`. One must not put the SQL text together from what others have sent; nothing here prevents that.
+
+The name of a table or a column cannot be a value. If it is known only when the program runs, for example the column to sort by, `postgres.quoted name` makes a part of the SQL text of it, with `"` around it, or `none` if it cannot be a name. Nothing in it is read as SQL, and it is taken as it stands: `Guest` is not `guest`. Whether somebody may see that column is another question, so better choose from a list of your own.
 
 `rows.all` reads all rows, `rows.one` the only one, and both give `none` if something is not as expected. In a row, `row.get 0` gives the first column as what is wanted there: `String`, `Nat`, `Int`, `Bool`, `ByteArray`, and an `Option` of these if it can be NULL. A `String` is whatever PostgreSQL writes. `rows.count` says how many rows were changed or found, and `rows.names` has the names of the columns.
 
@@ -219,6 +222,7 @@ They are those of `Std.Time`, which comes with Lean:
 - `Values`, `Rows`, `Problem` and `Server` are the same, and are called `postgres.Rows` here too. For the pool, `place` is `.secure host port dns trust`.
 - Parts of a program that take a `postgres.ready` can be had for the other kind with one line, `tsu use bank as safeBank with postgres as postgresTls`, as in `../programs/Ledger/Main.lean`.
 - Whether the certificate was called back is not asked. Who wants that takes `postgresTlsDoor.go`, then `revocation.check` of `tsunagi-http`, then `postgresTls.agree`.
+- If the server is silent for a minute, Linux asks whether it is still there, and after about two the connection is broken. So what is on the way does not forget a connection that lies in the pool, and one that is dead is not used again.
 - To agree takes some milliseconds for each new connection, besides the 30 ms for the password, and all other tasks wait for so long.
 
 ## What is proved, and what is not

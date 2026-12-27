@@ -59,6 +59,13 @@ def Rows.count (r : Rows) : Nat := ((r.tag.splitOn " ").getLast?.bind String.toN
 
 /-! ## A question -/
 
+/-- `"` around it, and each one in it twice. -/
+def marked (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
+/-- The name of a table or a column as a part of the SQL text, for one that is known only when the program runs. It is taken as it stands, so `Guest` is not
+`guest`, and nothing in it is read as SQL. `none`: it is empty, has a zero, or more than 63 bytes, of which PostgreSQL would drop the end and take another name. -/
+def quoted (name : String) : Option String :=
+  if name.isEmpty || name.utf8ByteSize > 63 || name.contains '\x00' then none else some (marked name)
+
 /-- Parse, Bind, Describe, Execute, for one statement. The server refuses a text with more than one. -/
 def statement (sql : String) (values : Values) : Except Problem ByteArray :=
   match ended sql with

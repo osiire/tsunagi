@@ -1,8 +1,8 @@
 /-! One letter for each connection: `q` asks, `t` makes a transaction, `b` one that is refused, `r` one that is given up. At most 3 connections to the database. -/
 tsu function serverIn (text : text) -> ok (server_ : postgres.Server) | bad :=
-  match Address.read text with | some a => ok { place := .here a, user := "u", database := "d", most := 3 } | none => bad
+  match Address.read text with | some a => ok { place := .here a, user := "u", database := "d", most := 3, settings := [("statement_timeout", "5000"), ("application_name", "pool")] } | none => bad
 tsu function safely (text : text, trust : trust) -> ok (server_ : postgres.Server) | bad :=
-  match Address.read text with | some a => ok { place := .secure "127.0.0.1" a.port.toNat a trust, user := "u", database := "d", most := 3 } | none => bad
+  match Address.read text with | some a => ok { place := .secure "127.0.0.1" a.port.toNat a trust, user := "u", database := "d", most := 3, settings := [("statement_timeout", "5000"), ("application_name", "pool")] } | none => bad
 tsu function bytesOf_ (pem : text) -> ok (data : bytes) := ok pem.toUTF8
 tsu function letter (data : bytes) -> ask | transaction | refused | givenUp :=
   if data[0]! == 0x71 then ask else if data[0]! == 0x74 then transaction else if data[0]! == 0x62 then refused else givenUp

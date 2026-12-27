@@ -29,6 +29,9 @@ def planOf (s : String) : told.Plan := match s.splitOn " " with
   | ["all"] => do
     let l ← postgres.Db.all "select name, cents from purse order by name" [] fun r => return (← r.get 0, ← r.get 1)
     return ⟨l.map (·.1), (l.map fun (p : String × Nat) => p.2).sum⟩
+  | ["setting", name] => do
+    let some s ← postgres.Db.one? "select current_setting($1)" [.text name] (·.get 0) | .failed "no setting"
+    return ⟨[s], 0⟩
   | ["many"] => do
     let _ ← postgres.Db.one? "select generate_series(1, 2)" [] (·.get 0 : postgres.Row → Option Nat)
     return ⟨[], 0⟩
@@ -85,10 +88,10 @@ tsu use runner as safeRunner with postgres as postgresTls, told as safeTold
 
 /-- One connection in the pool: so if one is not given back, the next plan gets none. -/
 tsu function serverIn (there : text, password : text) -> ok (server_ : postgres.Server, address : address) | bad :=
-  match Address.read there with | some a => ok { place := .here a, user := "postgres", database := "postgres", password, most := 1 } a | none => bad
+  match Address.read there with | some a => ok { place := .here a, user := "postgres", database := "postgres", password, most := 1, settings := [("statement_timeout", "50000"), ("application_name", "plans")] } a | none => bad
 tsu function safely (there : text, password : text, trust : trust) -> ok (server_ : postgres.Server, host : text, port : nat, server : address) | bad :=
   match Address.read there with
-  | some a => ok { place := .secure a.ip.text a.port.toNat a trust, user := "postgres", database := "postgres", password, most := 1 } a.ip.text a.port.toNat a
+  | some a => ok { place := .secure a.ip.text a.port.toNat a trust, user := "postgres", database := "postgres", password, most := 1, settings := [("statement_timeout", "50000"), ("application_name", "plans")] } a.ip.text a.port.toNat a
   | none => bad
 tsu function pem (text : text) -> ok (data : bytes) := ok text.toUTF8
 

@@ -50,6 +50,9 @@ tsu part go (place : postgres.Where, seconds : nat) -> ok (conn : secure) | fail
     | no => return failed
   dns.connectTo
     | failed => line; return failed
+  -- Whatever is on the way may forget a connection that is silent for long. So Linux asks after a minute, and breaks it after two if nobody answers.
+  keepAlive seconds=60
+    | err => close it=conn; textOf; return failed
   asking
   net.sendAll
     | failed => close it=conn; textOf; return failed

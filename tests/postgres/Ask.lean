@@ -31,7 +31,7 @@ def shown (r : postgres.Rows) : String :=
   if r.rows.size > 1000 then s!"{r.rows.size} rows [{r.tag}]" else ";".intercalate (r.rows.toList.map row) ++ s!" [{r.tag}]"
 tsu function rowText (rows : postgres.Rows) -> ok (text : text) :=
   if rows.names.back? == some "agrees" then ok s!"{(rows.rows.filter (agrees · == some true)).size} of {rows.rows.size} agree\n" else ok ("rows " ++ shown rows ++ "\n")
-tsu function no (problem : postgres.Problem) -> ok (text : text) := ok s!"refused {problem.code} {problem.message} [{problem.constraint}]\n"
+tsu function no (problem : postgres.Problem) -> ok (text : text) := ok s!"refused {problem.code} {problem.message} [{problem.constraint}]{match problem.position with | some n => s!" at {n}" | none => ""}{if problem.hint.isEmpty then "" else s!" hint {problem.hint}"}{if problem.table.isEmpty then "" else s!" in {problem.table}.{problem.column}"}\n"
 tsu function end_ (why : text) -> ok (text : text) := ok s!"lost {why}\n"
 tsu function unsure (why : text) -> ok (text : text) := ok s!"unknown {why}\n"
 

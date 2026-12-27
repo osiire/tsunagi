@@ -128,6 +128,14 @@ open postgres in
 #eval IO.println s!"= {["1970-01-01 00:00:00+00", "1970-01-01 09:00:00+09", "1970-01-01 05:30:00.25+05:30", "1969-12-31 20:29:08-03:30:52", "1970-01-01 00:00:00", "infinity", "1970-01-01 00:00:00+", "1970-01-01 00:00:00+9", "1970-01-01 00:00:00+00+00", "1970-01-01 00:00:00+00 BC", "1970-01-01 00:00:00+01:60"].map fun s => (Column.read (some s.toUTF8) : Option Std.Time.Timestamp).map (·.toNanosecondsSinceUnixEpoch.val)}"
 open postgres in
 #eval IO.println s!"= {(Column.read (α := Option Std.Time.Timestamp) none).isSome} {(Column.read (α := Std.Time.Timestamp) none).isSome}"
+open postgres in
+#eval let p := problemIn "SERROR\\x00C42703\\x00Mno column\\x00Dmore\\x00Htry this\\x00P8\\x00Wline 1\\nline 2\\x00sweb\\x00tguest\\x00cname\\x00npk\\x00\\x00".toUTF8; IO.println s!"= {p.text}|{p.hint}|{p.position}|{p.table}|{p.column}|{p.constraint}|{p.context.length}"
+open postgres in
+#eval let p := problemIn "C42601\\x00Mno\\x00Px\\x00\\x00".toUTF8; IO.println s!"= {p.text}|{p.position}"
+open postgres in
+#eval IO.println s!"= {["Guest", "a\\"b", "x\\"; drop table t --", "日本", "", "a\\x00b", String.ofList (List.replicate 63 'a'), String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 32 'é')].map fun s => ((quoted s).map fun q => if q.length > 60 then s!"{q.length}" else q).getD "-"}"
+open postgres in
+#eval IO.println s!"= {[[], [("statement_timeout", "5"), ("search_path", "")], [("", "x")], [("a\\x00b", "x")], [("a", "x\\x00user\\x00y")], [("TimeZone", "x")], [("DATESTYLE", "x")], [("client_encoding", "x")], [("bytea_output", "x")], [("options", "x")], [("replication", "x")], [("user", "x")], [("database", "x")], [("_pq_.a", "x")], [("a", String.ofList (List.replicate 9000 'a'))]].map fun l => match hello "u" "d" l with | .ok b => s!"{b.size}" | .error e => e}"
 #print axioms Tsunagi.postgres.take_message
 """, HEAD.replace("import TsunagiPostgres ", "import TsunagiPostgres public meta import TsunagiPostgres "))
         got = [l[2:] for l in out.splitlines() if l.startswith("= ")]
@@ -137,6 +145,9 @@ open postgres in
         want += ["[(some 12), (some 0), none, none, none]", "[(some -12), (some 3), none] [(some true), (some false), none]", "((some none), ((some (some 1)), (none, none)))", "[none, none, none, (some 0)] none"]
         want += ["[" + ", ".join(["2026-12-27", "2024-02-29", "0001-01-01"] + ["-"] * 14) + "]", "[" + ", ".join(["01:02:03.000000", "01:02:03.120000", "23:59:59.999999"] + ["-"] * 10) + "]", "[true, false, false, false, false, false]",
                  "[" + ", ".join(["(some 0)", "(some 0)", "(some 250000000)", "(some 0)"] + ["none"] * 7) + "]", "true false"]
+        cannot = [f"{n} cannot be set here" for n in ("TimeZone", "DATESTYLE", "client_encoding", "bytea_output", "options", "replication", "user", "database", "_pq_.a")]; plain = 9 + sum(len(x) + 1 for x in "user u database d client_encoding UTF8 bytea_output hex DateStyle ISO TimeZone UTC".split())
+        want += ["42703: no column (more) at sign 8 hint: try this|try this|(some 8)|guest|name|pk|13", "42601: no|none", '["Guest", "a""b", "x""; drop table t --", "日本", -, -, 65, -, -]',
+                 "[" + ", ".join([str(plain), str(plain + 18 + 2 + 12 + 1), "a setting needs a name"] + ["there is a zero in a name or a setting"] * 2 + cannot + ["the names and the settings are too long"]) + "]"]
         check(f"{len(want)} calculations", ok and got == want, [(g, w) for g, w in zip(got, want) if g != w] or out[-1500:])
         check("the proof uses only the three axioms", any(l.startswith("'Tsunagi.postgres.take_message'") and set(l.split("[")[-1].rstrip("]").split(", ")) <= {"propext", "Classical.choice", "Quot.sound"} for l in out.splitlines()), out[-500:])
 
@@ -342,7 +353,7 @@ tsu part both -> done | not
     ok, out = build.build(d, "pool", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Pool.lean").read(), HEAD); check("the program with a pool", ok, out)
     class Many:
         """Each connection has a thread. `answer(connection, sql)` gives bytes, or None to break off."""
-        def __init__(self, port): self.l = socket.create_server(("127.0.0.1", port), backlog=200); self.all = []; self.now = self.most = 0; self.lock = threading.Lock(); self.answer = lambda c, sql: good(sql); self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+        def __init__(self, port): self.l = socket.create_server(("127.0.0.1", port), backlog=200); self.all = []; self.hellos = []; self.now = self.most = 0; self.lock = threading.Lock(); self.answer = lambda c, sql: good(sql); self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
         def run(self):
             while True:
                 try: c, _ = self.l.accept()
@@ -352,7 +363,7 @@ tsu part both -> done | not
             with self.lock: self.now += 1; self.most = max(self.most, self.now)
             f = None
             try:
-                c = safe(c); self.all.append(c); f = c.makefile("rb"); f.read(struct.unpack("!I", f.read(4))[0] - 4); c.sendall(auth(0) + READY)
+                c = safe(c); self.all.append(c); f = c.makefile("rb"); self.hellos.append(f.read(struct.unpack("!I", f.read(4))[0] - 4)); c.sendall(auth(0) + READY)
                 while k := f.read(1):
                     b = f.read(struct.unpack("!I", f.read(4))[0] - 4)
                     if k == b"P": sql = b.split(b"\0")[1].decode()
@@ -383,6 +394,10 @@ tsu part both -> done | not
             try: socket.create_connection(("127.0.0.1", PORT + 1)).close(); break
             except OSError: time.sleep(.01)
         check("one after the other", [say(x) for x in "qtbrqq"] == ["rows SELECT 2", "kept ", "refused 23505", "given up ", "rows SELECT 2", "rows SELECT 2"]); check("all on one connection", len(base.all) == 1, len(base.all))
+        if TLS:
+            # Linux shows its timers: 02 is the one that asks a silent side. The connection lies in the pool now.
+            time.sleep(.3); l = [x.split() for x in open("/proc/net/tcp")]; l = [x[5] for x in l if x[2] == f"0100007F:{PORT:04X}" and x[3] == "01"]
+            check("Linux asks whether a silent server is still there", len(l) == 1 and l[0].startswith("02:") and 5000 < int(l[0][3:], 16) <= 6100, l)
         with concurrent.futures.ThreadPoolExecutor(60) as many:
             base.answer = lambda c, sql: time.sleep(.01) or good(sql)
             l = list(many.map(say, "qtbr" * 30)); check("120 at once", all(x.split()[0] in ("rows", "kept", "refused", "given") for x in l), l); check("never more than 3 connections", base.most == 3, base.most)
@@ -395,6 +410,7 @@ tsu part both -> done | not
             base.answer = lambda c, x: None if x == sql else good(x); l = [say("t") for _ in range(5)]; check(f"broken off at {sql}", all(x.startswith(want) for x in l), l)
         base.answer = lambda c, x: None if x == "ROLLBACK" else good(x); l = [say(x) for x in "brbrbr"]; check("broken off at the end of what is not kept", l == ["refused 23505", "given up "] * 3, l)
         base.answer = lambda c, x: problem("23505", "late") + msg("Z", b"I") if x == "COMMIT" else good(x); l = [say("t") for _ in range(5)]; check("COMMIT is refused 5 times", l == ["refused 23505"] * 5, l)
+        check("every connection begins with the settings", len(base.hellos) > 20 and all(h.endswith(b"\0TimeZone\0UTC\0statement_timeout\0005000\0application_name\0pool\0\0") for h in base.hellos), base.hellos[-1])
         # Would one be forgotten each time, then there would be none left by now.
         base.answer = lambda c, sql: time.sleep(.02) or good(sql); base.most = base.now
         with concurrent.futures.ThreadPoolExecutor(30) as many: l = list(many.map(say, "q" * 60)); check("none was forgotten", all(x == "rows SELECT 2" for x in l) and base.most == 3, (l, base.most))
