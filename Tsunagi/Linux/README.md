@@ -66,7 +66,7 @@ A call is here if there is a use for it in the table, and not with all that it c
 | Threads | `eventfd2 futex` | `crew thread hand nextJob report reports` | `futex` by way of libc |
 | The program itself | `prctl prlimit64 getrusage` | `setProcess setLimit usage` | `PR_SET_NAME PR_SET_NO_NEW_PRIVS PR_SET_DUMPABLE`; limits for memory, open files, processes, size of a file and processor time |
 |  | `landlock_create_ruleset landlock_add_rule landlock_restrict_self` | `confine` | One fixed set of rules, for files |
-| The rest | `clock_gettime getrandom sysinfo ioctl` | `clock now random system windowSize rawOn rawOff` | `ioctl` only for the terminal: `TIOCGWINSZ TCGETS TCSETS` |
+| The rest | `clock_gettime getrandom sysinfo ioctl` | `clock now random system windowSize rawOn rawOff` | `clock` is in milliseconds since 1970, `now` since the start of the computer. `ioctl` only for the terminal: `TIOCGWINSZ TCGETS TCSETS` |
 
 `arguments` and `environment` are not calls of their own: the first reads `/proc/self/cmdline`, the second asks libc. TLS is OpenSSL, which never touches what is open.
 

@@ -176,6 +176,8 @@ inductive Act : Sig → Type
   | saveAt (disk : Bool) : Act ⟨[v "path" .place, v "data" .bytes], [("ok", []), ("err", [v "why" .reason])]⟩
   /-- Seconds since 1970, for people. For deadlines there is `after`. -/
   | clock : Act ⟨[], [("ok", [v "seconds" .nat])]⟩
+  /-- The same in milliseconds. -/
+  | clockMilliseconds : Act ⟨[], [("ok", [v "milliseconds" .nat])]⟩
   /-- To the terminal of whoever started the program (stderr). -/
   | print : Act ⟨[v "text" .text], [("ok", [])]⟩
   /-- To the output of the program (stdout). While whoever reads it is slow, the whole program waits. -/
@@ -338,7 +340,7 @@ def acts : List (String × Sigma Act) :=
    ("send", ⟨_, .sendSecure .known⟩), ("send", ⟨_, .sendSecure .anybody⟩), ("sendRest", ⟨_, .sendRestSecure .known⟩), ("sendRest", ⟨_, .sendRestSecure .anybody⟩), ("receive", ⟨_, .receiveSecure .known⟩), ("receive", ⟨_, .receiveSecure .anybody⟩), ("receive", ⟨_, .receiveUnsentSecure .known⟩), ("receive", ⟨_, .receiveUnsentSecure .anybody⟩), ("after", ⟨_, .after⟩), ("openFile", ⟨_, .openFile .below⟩), ("openFile", ⟨_, .openFile .anywhere⟩),
    ("fileSize", ⟨_, .fileSize⟩), ("readFile", ⟨_, .readFile⟩), ("close", ⟨_, .close⟩),
    ("loadFile", ⟨_, .loadFile⟩), ("loadFile", ⟨_, .loadAt⟩), ("saveFile", ⟨_, .saveFile⟩), ("saveFile", ⟨_, .saveAt false⟩),
-   ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
+   ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("clockMilliseconds", ⟨_, .clockMilliseconds⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
    ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
    ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("split", ⟨_, .split⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
    ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),

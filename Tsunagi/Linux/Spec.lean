@@ -240,7 +240,7 @@ inductive Call : Type → Type 1
   | stat (fd : UInt32) : Call (UInt32 × Nat)
   /-- Waits until the disk has all of a file, or the names in a directory: fsync. -/
   | sync (fd : UInt32) : Call UInt32
-  /-- Seconds since 1970. This clock can be set, so it may jump. -/
+  /-- Milliseconds since 1970. This clock can be set, so it may jump. -/
   | clock : Call Nat
   /-- Writes to descriptor 2, which is not ours but that of whoever started us. If nobody reads there, for
   example since a pipe is full, the whole program waits. -/

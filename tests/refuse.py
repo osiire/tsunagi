@@ -5,11 +5,21 @@ ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/.."); fail
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Shared.Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
 TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
 GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
+LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 D = "namespace lib\ntsu state call of nothing with n : nat\ntsu part take (n : nat) -> ok (it : call)\n  call.make\n  return ok\ntsu part answer (it : call) -> done\n  call.open\n  return done\nend lib\n"
 C = "tsu function empty -> ok (data : bytes) := ok .empty\ntsu function good -> ok (status : grpc.Status) := ok {}\ntsu part f (call : grpc.call) -> done\n"
 BAD = [
+ ("a line without one of its values", 'tsu log accepted info "accepted" (id : nat, user : text)\ntsu function g -> ok (id : nat) := ok 1\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "needs user: text"),
+ ("a line with a value of another type", 'tsu log accepted info "accepted" (id : nat)\ntsu function g -> ok (id : text) := ok ""\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "'id' is text"),
+ ("a level that is none", '\ntsu log accepted inof "accepted"', 6, "there is no level 'inof'"),
+ ("to log at the level `off`", '\ntsu log accepted off "accepted"', 6, "there is no level 'off'"),
+ ("a value that no line can show", 'structure A where\n  n : Nat\ntsu log accepted info "accepted" (id : nat,\n  a : A)', 8, "Shown A"),
+ ("a name that each line has", '\ntsu log accepted info "accepted" (time : nat)', 6, "each line has a 'time' already"),
+ ("a value twice in a line", '\ntsu log accepted info "accepted" (id : nat, id : text)', 6, "'id' is there twice"),
+ ("something open in a line", '\ntsu log accepted info "accepted" (conn : connection)', 6, "a function can only use values"),
+ ("to log in another thread", 'tsu log accepted info "accepted"\ntsu part f -> done apart\n  accepted\n  return done', 7, "Cells belong to the first thread"),
  ("a call that nobody answers", C + "  grpc.receiveOne\n    | over => return done\n  return done", 8, "leaves 'call' (grpc.call) open"),
  ("a call that is answered twice", C + "  empty\n  grpc.reply\n  grpc.reply\n  return done", 10, "there is no 'call'"),
  ("a call that is over already", C + "  good\n  grpc.receiveOne\n    | over => grpc.finish; return done\n  grpc.finish\n  return done", 10, "there is no 'call'"),
@@ -197,7 +207,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (LOG if "tsu log " in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))

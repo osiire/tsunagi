@@ -2,6 +2,7 @@ import Tsunagi
 import Tsunagi.Run.Safe
 import TsunagiHttp
 import Tsunagi.Data
+import Tsunagi.Log
 /-! What the main theorems rest on. `tests/all.sh` allows only the three axioms of Lean. -/
 open Tsunagi Tsunagi.Core
 #print axioms Machine.step_safe
@@ -29,3 +30,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Decimal.short_rat
 #print axioms Decimal.read_text
 #print axioms http.Html.esc_safe
+#print axioms log.Event.line_one
+#print axioms log.State.add_fits
+#print axioms log.State.add_counts
+#print axioms log.take_alone

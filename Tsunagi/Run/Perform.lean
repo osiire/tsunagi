@@ -301,7 +301,11 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .error e => return .did ⟨1, .of e, ()⟩
   | _, .clock, _ => do
     match ← Call.clock.ask with
-    | .ok seconds => return .did ⟨0, seconds, ()⟩
+    | .ok milliseconds => return .did ⟨0, milliseconds / 1000, ()⟩
+    | .error _ => return .did ⟨0, 0, ()⟩
+  | _, .clockMilliseconds, _ => do
+    match ← Call.clock.ask with
+    | .ok milliseconds => return .did ⟨0, milliseconds, ()⟩
     | .error _ => return .did ⟨0, 0, ()⟩
   | _, .print, (text, _) => do let _ ← (Call.print text.toUTF8).ask; return .did ⟨0, ()⟩
   | _, .write, (text, _) => do
@@ -765,7 +769,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     cases r
     · simp only; split <;> exact good_same once rfl trivial
     · exact good_same once rfl trivial
-  case clock | print =>
+  case clock | clockMilliseconds | print =>
     simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, after.eq_def, failed, true_and]
     exact ⟨fun _ _ h => by cases h; exact good_same once rfl trivial, fun _ => good_same once rfl trivial⟩
   case saveAt =>

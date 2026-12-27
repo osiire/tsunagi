@@ -21,6 +21,10 @@
 - Only 7.0 and later, and only x86-64 is tried.
 - There is no shared memory, no `sendfile`, and no way to change the owner or the time of a file.
 - `write` to the standard output waits if the reader is slow, and all tasks wait with it.
+- `log` (`Tsunagi.Log`) writes to the standard output only. It makes no files of its own and does not cut or remove old ones: that is for systemd, Docker or whoever reads. What still waits is lost if the program is killed or breaks down. A line can be missing with nobody saying so if writing failed and nothing was logged after that.
+- After an error while writing, `log` does not know how much of a piece was taken, so up to all of its lines may be missing. This happens if somebody has made the standard output `O_NONBLOCK`. The line `log.unsure` says how many at most.
+- If nobody reads what `log` writes, one of the other threads waits there and does nothing else. Without `log.keep`, `log.exit` waits for the reader without a limit.
+- A name in `.log.conf` that no line has, such as `level shop.ordr`, is no error, since the program has no list of its names. Nothing can be logged from what is `apart`.
 - `killChild` ends the program that was started, not those that it has started in turn. They do not end by themselves when this program ends.
 - After `kill -9` the terminal stays as it was changed.
 - All tasks run in one thread. A long calculation delays the others, unless it is `apart`. So does each agreement of a TLS connection with `agree`: with an RSA key of 2048 bits about half a millisecond, of 4096 bits 2.5. `tlsServer.agreeApart` leaves that to other threads. For who connects (`tls.agree`) there is no such part. A `listener`, a `handle`, signals and the terminal cannot go to another thread.

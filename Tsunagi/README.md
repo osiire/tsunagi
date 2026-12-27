@@ -123,6 +123,50 @@ All tasks run in one thread. What takes long there holds up the others: a calcul
 - Nothing stops what another thread does, and `await` has no time limit. A `steps` limits a function there too, and a part has its `after`.
 - To hand something over and get the answer takes about a hundredth of a millisecond, so it is not worth it for what is short.
 
+## Logging
+
+`public import Tsunagi.Log`. One declaration makes one kind of line, and a part that adds it:
+
+    namespace shop.order
+    tsu log accepted info "order accepted" (id : nat, user : text)
+    end shop.order
+
+    tsu main
+      log.load
+        | bad => write
+            | ok | err => exit status=1
+      split
+        | new => log.keep; finish
+      split
+        | new => log.renew; finish
+      ...
+      shop.order.accepted
+      ...
+      log.exit status=0 seconds=5; finish
+
+    2026-12-27T14:43:12.123Z info  shop.order.accepted order accepted id=43 user="ann"
+    {"time":"2026-12-27T14:43:12.123Z","level":"info","name":"shop.order.accepted","message":"order accepted","id":43,"user":"ann"}
+
+- The part takes its values as any other does, `shop.order.accepted id=n`. One that is missing or has another type is an error at that line. The name in the line is that of the namespace and its own, also in a copy that `tsu use` has made. The levels are `trace debug info warn error`.
+- A value can be a `nat`, a `text`, an `address`, a `reason`, `Int`, `Bool`, `Decimal`, a `json.Value`, and a list or an `Option` of these. For a type of your own say how it looks: `instance : log.Shown Order := ⟨fun o => o.number⟩`. There is none for `bytes`. Do not log what is secret: nobody notices.
+- Lines go to the standard output, in the order in which they were logged. So a program whose output is for others to read should not log. To log never waits. `log.keep` writes them, in a task of its own and with one of the other threads, so a slow reader holds up nobody. Without `keep` all of them wait for `log.exit`.
+- End the program with `log.exit`, which writes what still waits, but does not wait longer than `seconds` for `keep`. What waits is lost with a plain `exit`. As `keep` never ends, the program does not end by itself.
+- If more waits than `most` bytes, new lines are thrown away until the next piece is written. Then a line `log.lost` stands at that place and says how many there were. After an error while writing, `log.unsure` says how many may be missing. A task that logs and never waits lets nobody write meanwhile.
+- What is `apart` cannot log, since there are no cells there. Let it give back what there is to say, and log that where you take it.
+- Whatever stands in a value, a line stays one line, and has nothing in it that a terminal obeys. This is proved (`log.Event.line_one`).
+
+The settings are in `.log.conf`, in the directory where the program runs. Without this file it is as if there were `format = text`, `most = 8000000` and `level = info`:
+
+    # text or json
+    format = json
+    # how many bytes may wait
+    most = 8000000
+    level = info
+    # for this name and all below it; the longest one counts
+    level shop.order = debug
+
+`log.load` takes them, and is `bad` with the line of the mistake if there is one. `log.renew`, in a task of its own, looks every ten seconds whether the file has changed. If there is a mistake in it then, it logs that and all stays as it was. `log.setLevels levels="info, shop.order=debug"` changes the levels from the program, until the file changes again.
+
 ## What Linux can do here
 
 `tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:
@@ -153,7 +197,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store/` |
 | the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter/` |
 | to be careful | `confine harden limitMemory limitOpen limitProcesses limitFileSize limitProcessor nameProcess` | `Status/` |
-| the rest | `random clock after afterMilliseconds isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
+| the rest | `random clock clockMilliseconds after afterMilliseconds isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
 
@@ -200,7 +244,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 - A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
 - What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.
-- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, and `tsunagi-grpc` has `grpc`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
+- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, and `tsunagi-grpc` has `grpc`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
 - **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
 - `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`, and with `Tsunagi.Data` also `Decimal` and `Rounding`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
 - A part or a function stands before those that use it. A name that is a word of Lean needs marks: `http.«end»`.

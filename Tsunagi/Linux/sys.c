@@ -180,7 +180,7 @@ lean_obj_res tsunagi_linux_sync(uint32_t fd) { return number(fsync(fd)); }
 lean_obj_res tsunagi_linux_clock(void) {
   struct timespec t;
   clock_gettime(CLOCK_REALTIME, &t);
-  return wrap(1, lean_uint64_to_nat(t.tv_sec));
+  return wrap(1, lean_uint64_to_nat((uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000));
 }
 lean_obj_res tsunagi_linux_print(b_lean_obj_arg b) { return number(write(2, lean_sarray_cptr(b), lean_sarray_size(b))); }
 

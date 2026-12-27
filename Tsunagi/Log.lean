@@ -1,0 +1,484 @@
+module
+public import Tsunagi.Syntax
+public import Tsunagi.Data.Date
+public import Tsunagi.Data.Decimal
+public import Tsunagi.Data.Json
+/-! What a program tells whoever runs it, line by line on the standard output. `tsu log accepted info "order accepted" (id : nat)` makes a part `accepted`, which takes `id` and adds a line to what waits. `keep`, in a task of its own, has another
+thread write it. So nobody waits for a slow reader, and the lines stay in the order in which they were logged.
+
+What a value holds is never looked at but to write it down: nothing in it can begin a new line (`Event.line_one`), or make the program do something. -/
+
+@[expose] public section
+namespace Tsunagi.log
+
+/-! ## Levels and settings -/
+
+inductive Level | trace | debug | info | warn | error | off
+  deriving DecidableEq, Repr
+def Level.rank : Level → Nat | .trace => 0 | .debug => 1 | .info => 2 | .warn => 3 | .error => 4 | .off => 5
+def Level.text : Level → String | .trace => "trace" | .debug => "debug" | .info => "info" | .warn => "warn" | .error => "error" | .off => "off"
+def Level.all : List Level := [.trace, .debug, .info, .warn, .error, .off]
+def Level.read (s : String) : Except String Level := match all.find? (·.text == s) with
+  | some l => .ok l
+  | none => .error s!"there is no level '{s}'. There are {", ".intercalate (all.map (·.text))}"
+
+inductive Format | text | json
+  deriving DecidableEq, Repr
+
+structure Settings where
+  format : Format := .text
+  /-- How many bytes may wait. -/
+  most : Nat := 8000000
+  level : Level := .info
+  /-- For what has this name, or is below it. The longest names come first. -/
+  names : List (String × Level) := []
+  deriving Repr
+
+/-- `shop` is for `shop` and `shop.order`, but not for `shopping`. -/
+def covers (rule name : String) : Bool := name.startsWith rule && (name.utf8ByteSize == rule.utf8ByteSize || name.startsWith (rule ++ "."))
+/-- The least level that is logged for this name: that of the longest name that covers it. -/
+def Settings.least (s : Settings) (name : String) : Level := match s.names.find? (covers ·.1 name) with
+  | some (_, level) => level
+  | none => s.level
+
+/-- Settings while they are read: what was not said yet is `none`. -/
+structure Draft where
+  format : Option Format := none
+  most : Option Nat := none
+  level : Option Level := none
+  names : List (String × Level) := []
+
+def once {α : Type} (what : String) (old : Option α) (new : α) : Except String (Option α) :=
+  if old.isSome then .error s!"'{what}' is there twice" else .ok (some new)
+def Draft.name (d : Draft) (name : String) (level : Level) : Except String Draft :=
+  if (name.splitOn ".").any (·.isEmpty) then .error s!"'{name}' is not a name"
+  else if d.names.any (·.1 == name) then .error s!"'level {name}' is there twice"
+  else .ok { d with names := (name, level) :: d.names }
+def words (s : String) : List String := ((s.map fun c => if c.isWhitespace then ' ' else c).splitOn " ").filter (!·.isEmpty)
+def Draft.line (d : Draft) (line : String) : Except String Draft := do
+  let line := line.trimAscii.toString
+  if line.isEmpty || line.startsWith "#" then return d
+  let [key, value] := line.splitOn "=" | throw "this is not like `level = info`"
+  let value := value.trimAscii.toString
+  match words key with
+  | ["format"] => match value with
+    | "json" => return { d with format := ← once "format" d.format .json }
+    | "text" => return { d with format := ← once "format" d.format .text }
+    | _ => throw s!"there is no format '{value}'. There are text, json"
+  | ["most"] => match value.toNat? with
+    | some n => if 1000 ≤ n ∧ n ≤ 1000000000 then return { d with most := ← once "most" d.most n } else throw "'most' must be from 1000 to 1000000000"
+    | none => throw s!"'{value}' is not a number"
+  | ["level"] => return { d with level := ← once "level" d.level (← Level.read value) }
+  | ["level", name] => d.name name (← Level.read value)
+  | _ => throw s!"there is no setting '{key.trimAscii}'. There are format, most, level, level NAME"
+def Draft.done (d : Draft) : Settings :=
+  { format := d.format.getD .text, most := d.most.getD 8000000, level := d.level.getD .info, names := d.names.mergeSort fun a b => a.1.utf8ByteSize ≥ b.1.utf8ByteSize }
+
+/-- Reads what stands in `.log.conf`. What is wrong is said with its line. -/
+def Settings.read (data : ByteArray) : Except String Settings := do
+  let some text := String.fromUTF8? data | throw "it is not UTF-8"
+  let mut d : Draft := {}
+  for (line, i) in (text.splitOn "\n").zipIdx 1 do
+    match d.line line with
+    | .ok new => d := new
+    | .error why => throw s!"line {i}: {why}"
+  return d.done
+/-- `info, shop.order=debug`. All else stays as it is. -/
+def Settings.withLevels (s : Settings) (text : String) : Except String Settings := do
+  let mut d : Draft := {}
+  for one in text.splitOn "," do
+    match one.splitOn "=" with
+    | [level] => d := { d with level := ← once "level" d.level (← Level.read level.trimAscii.toString) }
+    | [name, level] => d ← d.name name.trimAscii.toString (← Level.read level.trimAscii.toString)
+    | _ => throw s!"'{one}' is not like `shop.order=debug`"
+  return { d.done with format := s.format, most := s.most }
+
+/-! ## How a line is written -/
+
+/-- What stands in a line as it is. After `0xC2` there can be a sign that a terminal obeys. -/
+def isPlain (c : UInt8) : Bool := 32 ≤ c && c != 34 && c != 92 && c != 127 && c != 0xC2
+def plainFrom (b : ByteArray) (i : Nat) : Bool := if h : i < b.size then isPlain b[i] && plainFrom b (i + 1) else true
+termination_by b.size - i
+/-- `\u001b` -/
+def mark (b : ByteArray) (c : UInt8) : ByteArray := (((((b.push 92).push 117).push 48).push 48).push (hex.small (c / 16))).push (hex.small (c % 16))
+def putMarked : List UInt8 → ByteArray → ByteArray
+  | [], b => b
+  | 0xC2 :: c :: rest, b => if 0x80 ≤ c && c ≤ 0x9f then putMarked rest (mark b c) else putMarked (c :: rest) (b.push 0xC2)
+  | c :: rest, b => putMarked rest (if c == 34 || c == 92 then (b.push 92).push c else if c < 32 || c == 127 then mark b c else b.push c)
+/-- Mostly there is nothing to mark, and then all is copied at once. -/
+def put (b : ByteArray) (s : String) : ByteArray := let bytes := s.toUTF8; if plainFrom bytes 0 then b ++ bytes else putMarked bytes.toList b
+def quote (b : ByteArray) (s : String) : ByteArray := (put (b.push 34) s).push 34
+def key (b : ByteArray) (name : String) : ByteArray := (quote b name).push 58
+
+mutual
+def putValue : json.Value → ByteArray → ByteArray
+  | .null, b => put b "null"
+  | .bool v, b => put b (if v then "true" else "false")
+  | .int n, b => put b (toString n)
+  | .decimal n e, b => put (put (put b (toString n)) "e") (toString e)
+  | .text s, b => quote b s
+  | .list l, b => (putList l true (b.push 91)).push 93
+  | .object l, b => (putMembers l true (b.push 123)).push 125
+def putList : List json.Value → Bool → ByteArray → ByteArray
+  | [], _, b => b
+  | v :: rest, first, b => putList rest false (putValue v (if first then b else b.push 44))
+def putMembers : List (String × json.Value) → Bool → ByteArray → ByteArray
+  | [], _, b => b
+  | (name, v) :: rest, first, b => putMembers rest false (putValue v (key (if first then b else b.push 44) name))
+end
+/-- `id=43 user="ann"`, with a space before each. -/
+def putFields : List (String × json.Value) → ByteArray → ByteArray
+  | [], b => b
+  | (name, v) :: rest, b => putFields rest (putValue v ((put (b.push 32) name).push 61))
+
+/-- How a value of a type stands in a line. To log values of a type of your own, make an instance: `instance : log.Shown Order := ⟨fun o => o.number⟩`. -/
+class Shown (α : Type) where
+  shown : α → json.Value
+export Shown (shown)
+instance : Shown json.Value := ⟨id⟩
+instance : Shown Nat := ⟨fun n => .int n⟩
+instance : Shown Int := ⟨.int⟩
+instance : Shown Bool := ⟨.bool⟩
+instance : Shown String := ⟨.text⟩
+instance : Shown Decimal := ⟨Decimal.json⟩
+instance : Shown Linux.Reason := ⟨fun why => .text why.text⟩
+instance : Shown Address := ⟨fun a => .text a.text⟩
+instance {α : Type} [Shown α] : Shown (List α) := ⟨fun l => .list (l.map shown)⟩
+instance {α : Type} [Shown α] : Shown (Option α) := ⟨fun | some a => shown a | none => .null⟩
+
+structure Event where
+  name : String
+  level : Level
+  message : String
+  fields : List (String × json.Value) := []
+
+/-- `stamp` is the moment. The end of the line is not in it. -/
+def Event.line (e : Event) (format : Format) (stamp : String) : ByteArray := match format with
+  | .json =>
+    let b := quote (key (ByteArray.empty.push 123) "time") stamp
+    let b := quote (key (b.push 44) "level") e.level.text
+    let b := quote (key (b.push 44) "name") e.name
+    let b := quote (key (b.push 44) "message") e.message
+    (putMembers e.fields false b).push 125
+  | .text =>
+    let b := (put ((put .empty stamp).push 32) (e.level.text.pushn ' ' (5 - e.level.text.length))).push 32
+    putFields e.fields (put ((put b e.name).push 32) e.message)
+
+/-! ### A line is one line -/
+
+def OneLine (b : ByteArray) : Prop := ∀ c ∈ b.data.toList, 32 ≤ c
+
+theorem OneLine.empty : OneLine .empty := by intro c h; cases h
+theorem OneLine.push {b : ByteArray} (h : OneLine b) {c : UInt8} (large : 32 ≤ c) : OneLine (b.push c) := by
+  intro x m
+  simp only [ByteArray.push, Array.toList_push, List.mem_append, List.mem_singleton] at m
+  rcases m with m | rfl
+  · exact h x m
+  · exact large
+theorem OneLine.append {a b : ByteArray} (h : OneLine a) (g : OneLine b) : OneLine (a ++ b) := by
+  intro x m
+  simp only [ByteArray.data_append, Array.toList_append, List.mem_append] at m
+  exact m.elim (h x) (g x)
+
+theorem plain_large {c : UInt8} (h : isPlain c = true) : 32 ≤ c := by
+  simp only [isPlain, Bool.and_eq_true, decide_eq_true_eq] at h; exact h.1.1.1.1
+theorem plainFrom_all (b : ByteArray) (i : Nat) (h : plainFrom b i = true) : ∀ j, i ≤ j → (g : j < b.size) → 32 ≤ b[j] := by
+  fun_induction plainFrom b i with
+  | case1 i small ih =>
+    simp only [Bool.and_eq_true] at h
+    intro j le g
+    rcases Nat.eq_or_lt_of_le le with rfl | lt
+    · exact plain_large h.1
+    · exact ih h.2 j lt g
+  | case2 i large => intro j le g; omega
+theorem plainFrom_line {b : ByteArray} (h : plainFrom b 0 = true) : OneLine b := by
+  intro c m
+  obtain ⟨j, g, rfl⟩ := List.getElem_of_mem m
+  exact plainFrom_all b 0 h j (Nat.zero_le _) (by simpa using g)
+theorem small_large : ∀ n : Fin 256, 32 ≤ hex.small (UInt8.ofNat n / 16) ∧ 32 ≤ hex.small (UInt8.ofNat n % 16) := by decide +kernel
+theorem OneLine.mark {b : ByteArray} (h : OneLine b) (c : UInt8) : OneLine (mark b c) := by
+  have := small_large ⟨c.toNat, c.toNat_lt⟩
+  simp only [UInt8.ofNat_toNat] at this
+  exact ((((((h.push (by decide)).push (by decide)).push (by decide)).push (by decide)).push this.1).push this.2)
+theorem OneLine.putMarked (l : List UInt8) (b : ByteArray) (h : OneLine b) : OneLine (putMarked l b) := by
+  fun_induction log.putMarked l b with
+  | case1 => exact h
+  | case2 b c rest _ ih => exact ih (OneLine.mark h _)
+  | case3 b c rest _ ih => exact ih (h.push (by decide))
+  | case4 b c rest _ ih =>
+    refine ih ?_
+    split
+    · rename_i q
+      refine (h.push (by decide)).push ?_
+      simp only [Bool.or_eq_true, beq_iff_eq] at q
+      rcases q with rfl | rfl <;> decide
+    · split
+      · exact OneLine.mark h _
+      · rename_i q
+        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, UInt8.not_lt] at q
+        exact h.push q.1
+theorem OneLine.put {b : ByteArray} (h : OneLine b) (s : String) : OneLine (put b s) := by
+  simp only [log.put]
+  split
+  · exact h.append (plainFrom_line (by assumption))
+  · exact .putMarked _ _ h
+theorem OneLine.quote {b : ByteArray} (h : OneLine b) (s : String) : OneLine (quote b s) := ((h.push (by decide)).put s).push (by decide)
+theorem OneLine.key {b : ByteArray} (h : OneLine b) (s : String) : OneLine (key b s) := (h.quote s).push (by decide)
+theorem OneLine.comma {b : ByteArray} (h : OneLine b) (first : Bool) : OneLine (if first then b else b.push 44) := by
+  split
+  · exact h
+  · exact h.push (by decide)
+mutual
+theorem OneLine.value : (v : json.Value) → {b : ByteArray} → OneLine b → OneLine (putValue v b)
+  | .null, _, h | .bool _, _, h | .int _, _, h => by simp only [putValue]; exact h.put _
+  | .decimal .., _, h => by simp only [putValue]; exact ((h.put _).put _).put _
+  | .text _, _, h => by simp only [putValue]; exact h.quote _
+  | .list l, _, h => by simp only [putValue]; exact (OneLine.list l true (h.push (by decide))).push (by decide)
+  | .object l, _, h => by simp only [putValue]; exact (OneLine.members l true (h.push (by decide))).push (by decide)
+theorem OneLine.list : (l : List json.Value) → (first : Bool) → {b : ByteArray} → OneLine b → OneLine (putList l first b)
+  | [], _, _, h => by simpa only [putList] using h
+  | v :: rest, first, _, h => by simp only [putList]; exact OneLine.list rest false (OneLine.value v (h.comma first))
+theorem OneLine.members : (l : List (String × json.Value)) → (first : Bool) → {b : ByteArray} → OneLine b → OneLine (putMembers l first b)
+  | [], _, _, h => by simpa only [putMembers] using h
+  | (name, v) :: rest, first, _, h => by simp only [putMembers]; exact OneLine.members rest false (OneLine.value v ((h.comma first).key name))
+end
+theorem OneLine.fields (l : List (String × json.Value)) {b : ByteArray} (h : OneLine b) : OneLine (putFields l b) := by
+  induction l generalizing b with
+  | nil => simpa only [putFields] using h
+  | cons one rest ih => simp only [putFields]; exact ih (.value _ (((h.push (by decide)).put _).push (by decide)))
+
+/-- **Whatever stands in the values, a line is one line,** and has no sign in it that begins a new one or that a terminal obeys. -/
+theorem Event.line_one (e : Event) (format : Format) (stamp : String) : OneLine (e.line format stamp) := by
+  cases format <;> simp only [Event.line] <;> repeat' with_reducible first
+    | exact OneLine.empty | apply OneLine.fields | apply OneLine.members | apply OneLine.key | apply OneLine.quote | apply OneLine.put | apply OneLine.push
+  all_goals decide
+
+/-! ## What waits to be written -/
+
+structure State where
+  settings : Settings := {}
+  waiting : ByteArray := .empty
+  /-- How many lines that is. -/
+  lines : Nat := 0
+  /-- Lines that came after there was no more room. Until the next piece is taken, all others are lost too, so that they are missing at one place. -/
+  lost : Nat := 0
+  /-- Lines that another thread writes just now. `none`: nobody writes. So two never write at once. -/
+  away : Option Nat := none
+  /-- Lines of which nobody knows whether they were written, since there was an error. -/
+  unsure : Nat := 0
+  /-- Whether `keep` is there. -/
+  kept : Bool := false
+  /-- The second of the last line, and how it is written: lines often come in the same one. -/
+  second : Nat := 0
+  shown : String := "1970-01-01T00:00:00"
+
+def stampOf (second : Nat) : String :=
+  let t := date.utc second
+  s!"{date.text t.date.year.toInt.toNat t.date.month.toNat t.date.day.toNat}T{digits.padded 2 t.time.hour.toNat}:{digits.padded 2 t.time.minute.toNat}:{digits.padded 2 t.time.second.toNat}"
+def State.at (s : State) (milliseconds : Nat) : State :=
+  if s.second == milliseconds / 1000 then s else { s with second := milliseconds / 1000, shown := stampOf (milliseconds / 1000) }
+/-- After `at` with the same moment. -/
+def State.stamp (s : State) (milliseconds : Nat) : String := s!"{s.shown}.{digits.padded 3 (milliseconds % 1000)}Z"
+
+/-- The state is taken apart, so that `waiting` grows in place. -/
+def State.push : State → ByteArray → State
+  | ⟨settings, waiting, lines, lost, away, unsure, kept, second, shown⟩, line =>
+    if lost = 0 ∧ waiting.size + line.size ≤ settings.most then ⟨settings, waiting ++ line, lines + 1, 0, away, unsure, kept, second, shown⟩
+    else ⟨settings, waiting, lines, lost + 1, away, unsure, kept, second, shown⟩
+def State.add (s : State) (e : Event) (milliseconds : Nat) : State :=
+  let s := s.at milliseconds
+  if s.lost > 0 then { s with lost := s.lost + 1 } else
+  let line := (e.line s.settings.format (s.stamp milliseconds)).push 10
+  s.push line
+
+theorem State.push_fits (s : State) (line : ByteArray) (h : s.waiting.size ≤ s.settings.most) :
+    (s.push line).waiting.size ≤ (s.push line).settings.most := by
+  simp only [State.push]; split
+  · simp only [ByteArray.size_append]; omega
+  · exact h
+theorem State.at_same (s : State) (n : Nat) : (s.at n).waiting = s.waiting ∧ (s.at n).settings = s.settings := by simp only [State.at]; split <;> simp
+/-- What waits never gets longer than `most`. -/
+theorem State.add_fits (s : State) (e : Event) (milliseconds : Nat) (h : s.waiting.size ≤ s.settings.most) :
+    (s.add e milliseconds).waiting.size ≤ (s.add e milliseconds).settings.most := by
+  have same := s.at_same milliseconds
+  simp only [State.add]; split
+  · simpa only [same.1, same.2] using h
+  · exact State.push_fits _ _ (by simpa only [same.1, same.2] using h)
+/-- Each line is there or counted as lost. -/
+theorem State.add_counts (s : State) (e : Event) (milliseconds : Nat) :
+    (s.add e milliseconds).lines + (s.add e milliseconds).lost = s.lines + s.lost + 1 := by
+  have same : (s.at milliseconds).lines = s.lines ∧ (s.at milliseconds).lost = s.lost := by simp only [State.at]; split <;> simp
+  simp only [State.add, State.push]; split
+  · simp only [same.1, same.2]; omega
+  · split <;> simp only [same.1, same.2] at * <;> omega
+
+/-- What stands where lines are missing. It is there at each level. -/
+def lostHere (n : Nat) : Event := { name := "log.lost", level := .warn, message := "more was logged than was written, and here so many lines are missing", fields := [("lines", shown n)] }
+def unsureHere (n : Nat) : Event := { name := "log.unsure", level := .warn, message := "an error while writing: before this line up to so many are missing", fields := [("lines", shown n)] }
+/-- All that waits, with what is to be said about lines that are missing. After an error the last line may have been cut off, so a new one begins. -/
+def State.piece (s : State) (milliseconds : Nat) : ByteArray :=
+  let say (e : Event) := (e.line s.settings.format (s.stamp milliseconds)).push 10
+  let b := if s.unsure = 0 then s.waiting else (ByteArray.empty.push 10) ++ say (unsureHere s.unsure) ++ s.waiting
+  if s.lost = 0 then b else b ++ say (lostHere s.lost)
+
+tsu cell state : State := {}
+/-- What stood in `.log.conf` when we last looked. -/
+tsu cell seen : bytes := .empty
+
+/-! ## What the parts of `tsu log` do -/
+
+/-- the key with which tasks tell `keep` and `exit` that something has changed. It is large, so that it is not one of the program -/
+tsu function changes -> ok (key : nat) := ok 0x6c6f67006c6f67
+tsu function on (name : text, level : nat) -> yes | no reads state := if (state.settings.least name).rank ≤ level then yes else no
+tsu function add (event : Event, milliseconds : nat) -> ok | first writes state :=
+  if state.lines == 0 && state.lost == 0 then first (state.add event milliseconds) else ok (state.add event milliseconds)
+/-- `tsu log accepted info "order accepted" (id : nat, user : text)` makes a part `accepted` that needs `id` and `user`. If its level is on, it adds a line, and it never waits. Its name in the line is that of the namespace and its own. The types of what it
+takes need a `Shown`. -/
+syntax (name := tsuLog) (docComment)? "tsu " &"log " ident ppSpace ident ppSpace str (ppSpace Core.tsuCtx)? : command
+
+/-- What stands in each line already. -/
+meta def taken : List String := ["time", "level", "name", "message"]
+-- All in one part: each call of another one would cost about as much as to write the line.
+open Lean in
+set_option hygiene false in
+macro_rules
+  | `($[$_:docComment]? tsu log $x:ident $level:ident $message:str $[$needs:tsuCtx]?) => do
+    let levels := ["trace", "debug", "info", "warn", "error"]
+    let some rank := levels.idxOf? (level.getId.toString) | Macro.throwErrorAt level s!"there is no level '{level.getId}'. There are {", ".intercalate levels}"
+    let fields ← match needs with
+      | none => pure #[]
+      | some n => match n with
+        | `(Core.tsuCtx| ($vs,*)) => vs.getElems.mapM fun v => match v with
+          | `(Core.tsuVar| $y:ident : $t:ident) => pure (y, t)
+          | _ => Macro.throwUnsupported
+        | _ => Macro.throwUnsupported
+    for ((y, _), i) in fields.zipIdx do
+      let word := y.getId.toString
+      if taken.contains word then Macro.throwErrorAt y s!"each line has a '{word}' already. Take another name"
+      if (fields.toList.take i).any (·.1.getId == y.getId) then Macro.throwErrorAt y s!"'{word}' is there twice"
+    let whole := ((← Macro.getCurrNamespace) ++ x.getId).toString (escape := false)
+    let name := Syntax.mkStrLit (if whole.startsWith "Tsunagi." then (whole.drop 8).toString else whole)
+    let shown ← fields.mapM fun (y, t) => withRef t `(($(Syntax.mkStrLit y.getId.toString), Tsunagi.log.shown $y))
+    let made := mkIdentFrom x (x.getId ++ `event)
+    `(tsu function $made:ident $[$needs]? -> madeEvent (event : Tsunagi.log.Event) :=
+        madeEvent { name := $name, level := $(mkIdentFrom level (`Tsunagi.log.Level ++ level.getId)):ident, message := $message, fields := [$shown,*] }
+      tsu part $x:ident $[$needs]? -> ok
+        Tsunagi.log.on name=$name:str level=$(Syntax.mkNumLit (toString rank)):num
+          | no => return ok
+        $made:ident
+        Tsunagi.clockMilliseconds
+        Tsunagi.log.add
+          | first => Tsunagi.log.changes; Tsunagi.tell
+        return ok)
+
+/-! ## Who writes -/
+
+tsu function take (milliseconds : nat) -> some (data : bytes) | none | busy writes state :=
+  if state.away.isSome then busy state
+  else if state.lines == 0 && state.lost == 0 then none state
+  else let s := state.at milliseconds
+    some (s.piece milliseconds) { s with waiting := .empty, lines := 0, lost := 0, unsure := 0, away := Option.some (s.lines + s.unsure) }
+/-- Nobody gets a piece while another one is being written, so the pieces are written one after the other. -/
+theorem take_alone (s : State) (milliseconds : Nat) (data : ByteArray) (h : (take.run milliseconds s).1 = .inl (data, ())) : s.away = none ∧ (take.run milliseconds s).2.1.1.away ≠ none := by
+  simp only [take.run] at h ⊢
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i nobody some_
+      rw [ite_eq_right nobody, ite_eq_right some_]
+      exact ⟨by simpa using nobody, by simp⟩
+tsu function wrote -> ok writes state := ok { state with away := .none }
+tsu function failed -> ok writes state := ok { state with away := .none, unsure := state.unsure + state.away.getD 0 }
+tsu function here -> ok writes state := ok { state with kept := true }
+tsu function isKept -> yes | no reads state := if state.kept then yes else no
+tsu function idle -> yes | no reads state := if state.lines == 0 && state.lost == 0 && state.away.isNone then yes else no
+tsu part out (data : bytes) -> ok | failed apart
+  write data=data
+    | err => return failed
+  return ok
+/-- writes what waits, if nobody does so already -/
+tsu part step -> ok | failed | none | busy
+  clockMilliseconds
+  take
+    | none => return none
+    | busy => return busy
+  out
+    | failed => log.failed; changes; tell; return failed
+  wrote
+  changes
+  tell
+  return ok
+
+/-- writes the lines, as long as the program runs. It is for a task of its own: `split`, and there `log.keep; finish` -/
+tsu part keep -> never
+  here
+  repeat
+    step
+      | ok => continue
+      | none | busy =>
+        changes
+        after seconds=60
+        waitTold
+          | told | timeout => continue
+      -- What cannot be written now may be later, but not at once.
+      | failed => afterMilliseconds milliseconds=100; sleepUntil
+
+/-- ends the program when all lines are written, or after so many seconds if nobody reads them. Without `keep` it writes them itself, and then waits for the reader as long as it takes -/
+tsu part exit (status : nat, seconds : nat) -> never
+  after deadline=last
+  repeat
+    isKept
+      | no =>
+        step
+          | ok => continue
+          | none | failed => Tsunagi.exit
+          | busy => changes; waitTold deadline=last
+              | told => continue
+              | timeout => Tsunagi.exit
+    idle
+      | yes => Tsunagi.exit
+    changes
+    waitTold deadline=last
+      | timeout => Tsunagi.exit
+
+/-! ## Settings: the file `.log.conf` in the directory where the program runs -/
+
+tsu function configure (data : bytes) -> ok | bad (why : text) writes state, seen := match Settings.read data with
+  | .ok settings => ok { state with settings } data
+  | .error why => bad s!".log.conf: {why}" state data
+tsu function isNew (data : bytes) -> yes | no reads seen := if seen == data then no else yes
+tsu function unreadable (why : reason) -> ok (text : text) := ok s!".log.conf cannot be read: {why.text}\n"
+tsu function lineOf (why : text) -> ok (text : text) := ok (why ++ "\n")
+
+/-- takes the settings from `.log.conf`. Without such a file all stays as it is: lines of text from `info` on, and at most 8 MB that wait. `bad`: `text` is a line that says what is wrong, and nothing has changed -/
+tsu part load -> ok | bad (text : text)
+  loadFile name=".log.conf"
+    | missing => return ok
+    | err => unreadable; return bad
+  configure
+    | bad => lineOf; return bad
+  return ok
+
+/-- other levels while the program runs, such as `info, shop.order=debug`. If `.log.conf` changes after that, what is in it counts -/
+tsu function setLevels (levels : text) -> ok | bad (why : text) writes state := match state.settings.withLevels levels with
+  | .ok settings => ok { state with settings }
+  | .error why => bad why state
+
+tsu log renewed info "there are new settings in .log.conf, which are used from now on"
+tsu log notRenewed error "there is a mistake in .log.conf, so the settings from before stay" (why : text)
+
+/-- looks every ten seconds whether `.log.conf` has changed. If there is a mistake in it, or no file any more, all stays as it is. It is for a task of its own -/
+tsu part renew -> never
+  repeat
+    after seconds=10
+    sleepUntil
+    loadFile name=".log.conf"
+      | missing | err => continue
+    isNew
+      | no => continue
+    configure
+      | bad => notRenewed; continue
+    renewed
+
+end Tsunagi.log
