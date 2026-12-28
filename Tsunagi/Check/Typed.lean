@@ -40,9 +40,25 @@ def takeIn (args : List (String × Arg)) : (Γ needs : Ctx) → Try (Sigma (Take
       return ⟨_, .lit l more⟩
     | _, _ => throw s!"'{a}' cannot be a value"
 
-def fitsIn : (Γ needs : Ctx) → Try (Fits Γ needs)
+/-- What needs no change is not taken apart. -/
+def Fits.kept {x : String} {t : Ty} : {Γ needs : Ctx} → Fits Γ needs → Fits ((x, t) :: Γ) ((x, t) :: needs)
+  | _, _, .same => .same
+  | _, _, f => .keep f
+
+/-- The nearest one with a name counts. So of two with the same name, the second is never kept. -/
+def fitsIn (Γ needs : Ctx) : Try (Fits Γ needs) :=
+  match Γ, needs with
+  | [], [] => return .same
   | Γ, [] => if h : Γ.noRes = true then return .done h else throw "something is left open"
-  | Γ, (x, t) :: needs => do let ⟨_, g⟩ ← getIn Γ x t; return .more g (← fitsIn _ needs)
+  | [], (x, _) :: _ => throw s!"there is no '{x}'"
+  | (y, .val v) :: Γ, (x, t) :: needs =>
+    if h : y = x ∧ .val v = t ∧ needs.all (·.1 != x) then return h.1 ▸ h.2.1 ▸ Fits.kept (← fitsIn Γ needs)
+    else if y != x && needs.all (·.1 != y) then return .drop (← fitsIn Γ ((x, t) :: needs))
+    else do let ⟨_, g⟩ ← getIn ((y, .val v) :: Γ) x t; return .more g (← fitsIn _ needs)
+  | (y, s) :: Γ, (x, t) :: needs =>
+    if h : y = x ∧ s = t ∧ needs.all (·.1 != x) then return h.1 ▸ h.2.1 ▸ Fits.kept (← fitsIn Γ needs)
+    else do let ⟨_, g⟩ ← getIn ((y, s) :: Γ) x t; return .more g (← fitsIn _ needs)
+termination_by (needs.length, Γ.length)
 
 def slotIn : (all : Ctx) → (x : String) → (t : Ty) → Try (Slot all t)
   | [], x, _ => throw s!"there is no cell '{x}'"

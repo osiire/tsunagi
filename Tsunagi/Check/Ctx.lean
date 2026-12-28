@@ -330,10 +330,19 @@ def Take.run : {Γ needs rest : Ctx} → Take Γ needs rest → Env T Γ → Env
 inductive Fits : (Γ needs : Ctx) → Type
   | done {Γ} (closed : Γ.noRes = true) : Fits Γ []
   | more {Γ Γ' needs x t} (g : Get Γ x t Γ') (fits : Fits Γ' needs) : Fits Γ ((x, t) :: needs)
+  /-- All of it is wanted, in this order. This and the next two are only there to be fast: most edges need nothing else. -/
+  | same {Γ} : Fits Γ Γ
+  /-- The first thing is the next one that is wanted. -/
+  | keep {Γ needs x t} (fits : Fits Γ needs) : Fits ((x, t) :: Γ) ((x, t) :: needs)
+  /-- Nobody wants this value any more. -/
+  | drop {Γ needs x v} (fits : Fits Γ needs) : Fits ((x, .val v) :: Γ) needs
 
 def Fits.run : {Γ needs : Ctx} → Fits Γ needs → Env T Γ → Env T needs
   | _, _, .done _, _ => ()
   | _, _, .more g fits, e => let (a, e) := g.run e; (a, fits.run e)
+  | _, _, .same, e => e
+  | _, _, .keep fits, (a, e) => (a, fits.run e)
+  | _, _, .drop fits, (_, e) => fits.run e
 
 def Ctx.join (Γ Δ : Ctx) : Ctx := Γ ++ Δ
 def Env.join : {Γ Δ : Ctx} → Env T Γ → Env T Δ → Env T (Γ ++ Δ)
@@ -390,6 +399,11 @@ theorem Fits.handles : {Γ needs : Ctx} → (f : Fits Γ needs) → (e : Env T �
     have b := fits.handles (g.run e).2
     simp only [Fits.run, Env.handles_cons]
     exact (b.append_left _).trans a
+  | _, _, .same, _ => .refl _
+  | _, _, .keep fits, (a, e) => by
+    simp only [Fits.run, Env.handles_cons]
+    exact (fits.handles e).append_left _
+  | _, _, .drop fits, (_, e) => fits.handles e
 
 theorem Env.handles_join : {Γ Δ : Ctx} → (a : Env T Γ) → (b : Env T Δ) →
     (a.join b).handles = a.handles ++ b.handles

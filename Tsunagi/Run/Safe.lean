@@ -71,6 +71,9 @@ theorem Fits.all : {Γ needs : Ctx} → (f : Fits Γ needs) → (e : Env T Γ) �
   | _, _, .more g fits, e, h => by
     have a := g.all mono e h
     exact (Env.all_cons _ _).2 ⟨a.1, fits.all _ a.2⟩
+  | _, _, .same, _, h => h
+  | _, _, .keep fits, (a, e), h => (Env.all_cons _ _).2 ⟨((Env.all_cons a e).1 h).1, fits.all e ((Env.all_cons a e).1 h).2⟩
+  | _, _, .drop fits, (_, e), h => fits.all e h
 
 theorem Env.all_join : {Γ Δ : Ctx} → (a : Env T Γ) → (b : Env T Δ) → a.all φ → b.all φ → (a.join b).all φ
   | [], _, _, _, _, h => h
