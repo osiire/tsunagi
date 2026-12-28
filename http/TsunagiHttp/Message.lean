@@ -96,8 +96,10 @@ def Request.unpacks (r : Request) : Bool :=
 def isPort (s : String) : Bool := s.length ≤ 5 && s.all isDigit
 /-- A name or an address, and perhaps a port. -/
 def isHost (s : String) : Bool :=
-  let plain (s : String) := s.all fun (c : Char) => c.isAlphanum || "-._~!$&'()*+,;=%".contains c
-  if s.startsWith "[" then match (s.drop 1).toString.splitOn "]" with
+  let plain (s : String) := s.all fun (c : Char) => c.isAlphanum || c == '.' || "-_~!$&'()*+,;=%".contains c
+  -- Without a port.
+  if plain s then true
+  else if s.startsWith "[" then match (s.drop 1).toString.splitOn "]" with
     | [a, p] => !a.isEmpty && a.all (fun c => c.isAlphanum || c == ':' || c == '.' || c == '%') && (p.isEmpty || (p.startsWith ":" && isPort (p.drop 1).toString))
     | _ => false
   else match s.splitOn ":" with | [n] => plain n | [n, p] => !n.isEmpty && plain n && isPort p | _ => false
@@ -124,11 +126,27 @@ def targetOf (method target : String) : Except Refusal (String × Option String)
     if host.isEmpty || !isHost host then bad
     else .ok (if path.startsWith "/" then path else "/" ++ path, some host)
 
-def headerOf (line : String) : Option (String × String) :=
-  let name := (line.takeWhile (· != ':')).toString
+/-- The place of the first byte from `i` on that `p` does not want, or `stop`. -/
+@[specialize] def past (p : UInt8 → Bool) (b : ByteArray) (stop : Nat) : (fuel : Nat) → (i : Nat) → Nat
+  | 0, i => i
+  | fuel + 1, i => if i < stop && p b[i]! then past p b stop fuel (i + 1) else i
+/-- What is there as text. Whoever cuts valid UTF-8 beside an ASCII character gets valid UTF-8. -/
+def textAt (b : ByteArray) (i stop : Nat) : String := (String.fromUTF8? (b.extract i stop)).getD ""
+def isTokenByte (c : UInt8) : Bool :=
+  (97 ≤ c && c ≤ 122) || (65 ≤ c && c ≤ 90) || (48 ≤ c && c ≤ 57) || c == 45 || "!#$%&'*+.^_`|~".contains (Char.ofNat c.toNat)
+/-- The header in this line of `b`. -/
+def headerIn (b : ByteArray) (line : Nat × Nat) : Option (String × String) :=
+  let (start, stop) := line
+  let blank (c : UInt8) := c == 32 || c == 9
+  let colon := past isTokenByte b stop (stop - start) start
   -- A space before the colon, or at the begin of the line, is no part of a name.
-  if name.length == line.length || !isToken name then none
-  else some (name.toLower, trimmed (line.drop (name.length + 1)).toString)
+  if colon == start || colon ≥ stop || b[colon]! != 58 then none else
+  let first := past blank b stop (stop - colon) (colon + 1)
+  let rec last : (fuel : Nat) → (i : Nat) → Nat
+    | 0, i => i
+    | fuel + 1, i => if i > first && blank b[i - 1]! then last fuel (i - 1) else i
+  some ((textAt b start colon).toLower, textAt b first (last (stop - first) stop))
+def headerOf (line : String) : Option (String × String) := let b := line.toUTF8; headerIn b (0, b.size)
 
 /-- How long the body is. -/
 def bodyOf (old : Bool) (headers : List (String × String)) : Except Refusal Body :=
@@ -147,25 +165,41 @@ def bodyOf (old : Bool) (headers : List (String × String)) : Except Refusal Bod
       | l => if l.getLast? == some "chunked" && !l.dropLast.contains "chunked" then .error ⟨501, "Chunks are fine, but nothing else besides.\n"⟩ else bad
   | _, _ => bad
 
-/-- `rest`: what came behind the head. -/
+/-- Where the lines of a head begin and end. `none`: there is a control character other than a tab, or CR and LF do not stand together. -/
+def linesOf (b : ByteArray) : (fuel : Nat) → (i start : Nat) → (lines : Array (Nat × Nat)) → Option (Array (Nat × Nat))
+  | 0, _, _, _ => none
+  | fuel + 1, i, start, lines =>
+    if h : i < b.size then
+      let c := b[i]
+      if (c ≥ 32 && c != 127) || c == 9 then linesOf b fuel (i + 1) start lines
+      else if c == 13 && b[i + 1]? == some 10 then linesOf b fuel (i + 2) (i + 2) (lines.push (start, i))
+      else none
+    else some (lines.push (start, b.size))
+
+/-- `rest`: what came behind the head. Every request comes through here, so it is read in place, and only what stays becomes a text. -/
 def requestOf (head rest : ByteArray) : Except Refusal Exchange := do
+  let bad := Refusal.mk 400 "This is no request.\n"
   -- An old client may have written a header in Latin-1.
-  let text := (String.fromUTF8? head).getD (String.ofList (head.toList.map fun b => Char.ofNat b.toNat))
-  let all := text.splitOn "\r\n"
-  let first :: lines := all | throw ⟨400, "This is no request.\n"⟩
-  if !all.all (·.all fun c => (c.val ≥ 32 && c.val != 127) || c == '\t') then throw ⟨400, "This is no request.\n"⟩
-  let [method, target, version] := first.splitOn " " | throw ⟨400, "This is no request.\n"⟩
-  if !isToken method then throw ⟨400, "This is no request.\n"⟩
-  let old ← match version.toList with
-    | ['H', 'T', 'T', 'P', '/', a, '.', b] =>
-      if !isDigit a || !isDigit b then throw ⟨400, "This is no request.\n"⟩
-      else if a != '1' then throw ⟨505, "Only HTTP/1.0 and HTTP/1.1.\n"⟩
-      else pure (b == '0')
-    | _ => throw ⟨400, "This is no request.\n"⟩
+  let head := if head.validateUTF8 then head else (String.ofList (head.toList.map fun b => Char.ofNat b.toNat)).toUTF8
+  let some all := linesOf head (head.size + 1) 0 0 #[] | throw bad
+  let some (_, stop) := all[0]? | throw bad
+  let lines := (all.toList).drop 1
+  let word (i : Nat) := past (· != 32) head stop (stop - i) i
+  let one := word 0
+  let two := word (one + 1)
+  if two ≥ stop then throw bad
+  let method := textAt head 0 one
+  let target := textAt head (one + 1) two
+  let version := two + 1
+  if !isToken method then throw bad
+  let digit (i : Nat) := 48 ≤ head[i]! && head[i]! ≤ 57
+  if stop - version != 8 || !("HTTP/".toUTF8 == head.extract version (version + 5)) || !digit (version + 5) || head[version + 6]! != 46 || !digit (version + 7) then throw bad
+  if head[version + 5]! != 49 then throw ⟨505, "Only HTTP/1.0 and HTTP/1.1.\n"⟩
+  let old := head[version + 7]! == 48
   if method == "CONNECT" then throw ⟨501, "This is no proxy.\n"⟩
   let (target, inside) ← targetOf method target
   if lines.length > 100 then throw ⟨431, "There are too many headers.\n"⟩
-  let some headers := lines.mapM headerOf | throw ⟨400, "This is no header.\n"⟩
+  let some headers := lines.mapM (headerIn head) | throw ⟨400, "This is no header.\n"⟩
   let values (name : String) := (headers.filter (·.1 == name)).map (·.2)
   let host ← match values "host" with
     | [] => if old then pure "" else throw ⟨400, "There is no Host.\n"⟩
