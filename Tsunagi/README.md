@@ -207,6 +207,38 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 
 For PostgreSQL there is `postgresSettings.Config`, see `postgres/README.md`. `programs/Calendar/Postgres.lean` has all of this.
 
+## Jobs at their times
+
+`public import Tsunagi.Schedule`. One declaration makes a job, with what is to be done below it:
+
+    /-- Removes what nobody needs any more. -/
+    tsu schedule nightly at "0 3 * * * +09:00"
+      shop.tidyUp
+        | failed => shop.notTidy
+
+    tsu logged main
+      split
+        | new => nightly.keep
+      ...
+
+- A plan has the five fields of `cron`: minute, hour, day of the month, month and day of the week. A field is `*`, `5`, `1-5`, `*/15`, `10-50/20`, or several of these with `,` between them. Months and days of the week have names too, `mon-fri`. `L` is the last day of the month. If both kinds of days are given, one of them is enough. `every 10s` (or `m`, `h`, `d`) counts from midnight on 1 January 1970, so `every 15m` is at 0, 15, 30 and 45 past, and not 15 minutes after the start.
+- **From Quartz**: there is no field for seconds, `*` stands in place of `?`, and 1 is Monday and not Sunday. 0 and 7 are Sunday.
+- The times are in UTC, or in what stands at the end, such as `+09:00`. There are no zones with summer time.
+- A mistake in the text, also a day that never comes, is an error at its line. For a plan from the settings take a `schedule.Plan`, and hand the settings on. What stands in the brackets the block can use as well:
+
+      structure Config where
+        nightly : schedule.Plan := plan! "0 3 * * *"
+      tsu schedule nightly (config : Config) at config.nightly
+        ...
+
+- The block is the inside of a part, and goes on after its last line by itself. `return ok` ends it before that. It has to handle what goes wrong, as everywhere. What takes long there and is `apart` holds up nobody else.
+- `nightly.keep` never ends, so it needs a task of its own. This task does the job too, so a job never runs twice at once, and no job waits for another one. If a time comes while the job is still being done, or while the computer sleeps, it is done as soon as that is over, but only once, however many times have passed.
+- `nightly.runNow` has `keep` do it at once, for example when somebody presses a button. If it is being done, it is done once more after that. The other times stay as they are. Without `keep` nothing happens. `nightly.work` is the block as a part, for the task that calls it.
+- `schedule.drain seconds=8` lets no job begin any more, and waits for those that have begun. `late` says how many `jobs` are not over. Say it before `log.exit`, as `http.drain`.
+- In the log are `schedule.planned` at the beginning, with the next time, and `schedule.done` after each run, with how long it took and how many milliseconds `late` it began. For jobs that come often, `level schedule = warn` silences them.
+- If somebody sets the clock, a job notices it within 30 seconds. If the clock goes back by up to a minute, nothing is done twice. If it goes back further, the times that come again count again.
+- Nothing is kept: what was to be done while the program did not run is not done later. `schedule.Plan.next` in Lean says which moment comes next. It is proved that it fits and that none was left out (`Cron.next_fits`).
+
 ## What Linux can do here
 
 `tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:
@@ -254,6 +286,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | `hex.encode bytes`, `hex.decode bytes`, `hex.text bytes` | small letters. `decode` takes no large ones; `hex.value` reads one digit of either kind |
 | `digits.padded 2 n`, `digits.read 2 text` | a number with at least, or with just, so many digits |
 | `proto.fold`, `proto.string.put 1 "Ann" bytes` and others | Protocol Buffers. Better let `protoc` make what reads and writes a message: `grpc/README.md` |
+| `schedule.Plan.read text`, `plan.next milliseconds` | when something is to be done again, `0 3 * * *`, and the next moment after this one |
 | `date.utc seconds`, `date.text year month day` | the `Std.Time.PlainDateTime` in UTC of the seconds since 1970, and `2026-12-27` |
 
 ### `Decimal`
@@ -284,7 +317,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 - A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
 - What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.
-- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, and `tsunagi-grpc` has `grpc`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
+- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, `schedule`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, and `tsunagi-grpc` has `grpc`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
 - **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
 - `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`, and with `Tsunagi.Data` also `Decimal` and `Rounding`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
 - A part or a function stands before those that use it. A name that is a word of Lean needs marks: `http.«end»`.

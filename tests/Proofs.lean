@@ -4,6 +4,7 @@ import TsunagiHttp
 import TsunagiOidc
 import Tsunagi.Data
 import Tsunagi.Log
+import Tsunagi.Schedule
 /-! What the main theorems rest on. `tests/all.sh` allows only the three axioms of Lean. -/
 open Tsunagi Tsunagi.Core
 #print axioms Machine.step_safe
@@ -36,3 +37,7 @@ open Tsunagi Tsunagi.Core
 #print axioms log.State.add_fits
 #print axioms log.State.add_counts
 #print axioms log.take_alone
+#print axioms schedule.Cron.next_fits
+#print axioms schedule.Plan.next_later
+#print axioms schedule.Plan.step_once
+#print axioms schedule.Plan.step_waits

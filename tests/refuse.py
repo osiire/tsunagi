@@ -7,6 +7,7 @@ TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import
 GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
 LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
 CONFIG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log public import Tsunagi.Config\n")
+SCHEDULE = LOG.replace("import Tsunagi.Log\n", "import Tsunagi.Log public import Tsunagi.Schedule\n")
 U = '\ntsu config settings of A file ".a.conf" environment "A"'
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
@@ -20,6 +21,11 @@ BAD = [
  ("a file with settings somewhere else", 'structure A where\n  n : Nat\ntsu config settings of A file "/etc/a.conf" environment "A"', 7, "`settings.loadFrom`"),
  ("a small name in the environment", 'structure A where\n  n : Nat\ntsu config settings of A file ".a.conf" environment "a"', 7, "take capital letters"),
  ("a `check` that is none", 'structure A where\n  n : Nat\ndef c (n : Nat) : List String := []\ntsu config settings of A file ".a.conf" environment "A" check c', 8, "mismatch"),
+ ("a plan with an hour that is none", '\ntsu schedule nightly at "0 24 * * *"\n  now', 6, "24 is no hour"),
+ ("a plan for a day that never comes", 'def p : schedule.Plan :=\n  plan! "0 0 30 2 *"', 6, "there is no such day"),
+ ("a plan with seconds", '\ntsu schedule nightly at "0 0 3 * * *"\n  now', 6, "`every 10s`"),
+ ("a mistake in a job", 'tsu log accepted info "accepted" (id : nat)\ntsu schedule nightly at "0 3 * * *"\n  accepted', 7, "needs id: nat"),
+ ("something open after a job", '\ntsu schedule nightly at "0 3 * * *"\n  net.listenOn port=1\n    | failed => return ok', 7, "open"),
  ("a port that is none", "def p : Port := 65536", 5, "OfNat Port 65536"),
  ("a secret in the log", 'tsu log accepted info "accepted" (key : Secret)', 5, "Shown Secret"),
  ("a secret in a text", 'def f (s : Secret) : String := s!"{s}"', 5, "ToString Secret"),
@@ -228,7 +234,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else LOG if "tsu log " in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
