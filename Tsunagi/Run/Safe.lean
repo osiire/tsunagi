@@ -955,15 +955,15 @@ theorem Machine.hear_safe {m : Machine P} {k : Kernel} {r : Report P} (h : m.Res
     unfold Machine.Good; rw [g.2, none_]; exact g.1
   · exact broken_safe _ _
 
-theorem Machine.run_safe (m : Machine P) (t : At P × Bool) {k : Kernel}
-    (h : Machine.Good { m with current := some t } k) : (Machine.run m t).safe k fun n k' => n.good k' := by
+theorem Machine.take_safe (m : Machine P) (t : At P × Bool) {k : Kernel} (h : Machine.Good { m with current := some t } k) :
+    (t.1.turn m.all m.epoll m.id m.server.isSome).safe k fun out k' => (Machine.take { m with all := out.1, current := none } t.2 out.2).safe k' fun n k' => n.good k' := by
   obtain ⟨epoll, role, ⟨cells, pools⟩, loop, id, server, cur, todo, knock, ears, told, futures, came⟩ := m
   obtain ⟨a, counts⟩ := t
   obtain ⟨h, all⟩ := h
   replace h : Machine.Rest ⟨epoll, role, ⟨cells, pools⟩, loop, id, server, none, todo, knock, ears, told, futures, came⟩ k a.fds := h.keep fun _ _ _ p => p
   obtain ⟨e, he, ep⟩ := h.kind
   have fresh : futures[id]? = none := Classical.byContradiction fun f => Nat.lt_irrefl _ (h.early f)
-  simp only [Machine.run, Talk.safe_bind]
+  simp only [Machine.take]
   refine Talk.safe_mono (At.turn_safe he ep ⟨cells, pools⟩ id server.isSome a all h.once h.pools) fun out k' g => ?_
   obtain ⟨⟨cells', pools'⟩, turn⟩ := out
   rcases g with ⟨e, g⟩ | ⟨b, e, e', all, hp, p⟩
@@ -1160,6 +1160,28 @@ theorem Machine.run_safe (m : Machine P) (t : At P × Bool) {k : Kernel}
       · exact p
     | _ => exact p
   | .exit _, _ => cases role <;> trivial
+
+/-- After each node all is as it should be, so the next one can follow at once. -/
+theorem Machine.turns_safe (counts : Bool) (n : Nat) (m : Machine P) (a : At P) {k : Kernel} (h : Machine.Good { m with current := some (a, counts) } k) :
+    (At.turns m.epoll m.id m.server.isSome n m.all a).safe k fun out k' => (Machine.take { m with all := out.1, current := none } counts out.2).safe k' fun n k' => n.good k' := by
+  induction n generalizing m a k with
+  | zero => exact Machine.take_safe m (a, counts) h
+  | succ n ih =>
+    simp only [At.turns, Talk.safe_bind]
+    refine Talk.safe_mono (Machine.take_safe m (a, counts) h) fun out k' g => ?_
+    obtain ⟨all, turn⟩ := out
+    cases turn with
+    | go b =>
+      refine ih { m with all } b ?_
+      obtain ⟨epoll, role, _, loop, id, server, cur, todo, knock, ears, told, futures, came⟩ := m
+      cases role <;> exact g
+    | _ => exact g
+
+theorem Machine.run_safe (m : Machine P) (t : At P × Bool) {k : Kernel}
+    (h : Machine.Good { m with current := some t } k) : (Machine.run m t).safe k fun n k' => n.good k' := by
+  obtain ⟨epoll, role, all, loop, id, server, cur, todo, knock, ears, told, futures, came⟩ := m
+  simp only [Machine.run, Talk.safe_bind]
+  exact Machine.turns_safe t.2 1000 ⟨epoll, role, all, loop, id, server, cur, todo, knock, ears, told, futures, came⟩ t.1 h
 
 /-- To say again to epoll what it knows already changes nothing here. -/
 theorem same_watch {k : Kernel} {fd : UInt32} {o : Open} (h : k fd = some o) (w : o.watched = true) :

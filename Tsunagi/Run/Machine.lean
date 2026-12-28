@@ -163,6 +163,13 @@ where
       let (d, pools) := Pool.take _ seat e all.pools
       .done ({ all with pools }, .go ((same ▸ d : Did T block.sig).go block rest stack))
 
+/-- Goes on until the task waits or ends, or for `n` more nodes. So the machine need not be put together again after each node. -/
+def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At P → Talk (Shared P × Turn P)
+  | 0, all, a => a.turn all epoll id busy
+  | n + 1, all, a => (a.turn all epoll id busy).bind fun
+    | (all, .go a) => At.turns epoll id busy n all a
+    | out => .done out
+
 /-! ## The event loop. Whom it wakes, and how long it sleeps, is in `Tsunagi/Run/Loop.lean`. -/
 
 /-- So many connections are taken at most before the others have their turn again. With only one, many that come at once would wait for as many rounds. -/
@@ -280,9 +287,9 @@ def Machine.hear (m : Machine P) (r : Report P) : Talk (Next P) := match m.settl
   | some m => .done (.go m)
   | none => broken "there is an answer that nobody has asked for"
 
-def Machine.run : Machine P → At P × Bool → Talk (Next P)
-  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, (a, counts) =>
-    (a.turn all epoll id server.isSome).bind fun (all, turn) => match role, turn with
+/-- What becomes of the machine after what its task did. `counts`: the task began with a connection of the server. -/
+def Machine.take : Machine P → Bool → Turn P → Talk (Next P)
+  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, counts, turn => match role, turn with
     | .first crew _, .apart job back _ =>
       giveAway epoll job.env.handles (.hand crew job)
         (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, back, none, counts⟩, id + 1, server, none, todo, knock, ears, told, futures.insert id (.awaited id), came⟩)
@@ -334,6 +341,12 @@ def Machine.run : Machine P → At P × Bool → Talk (Next P)
         .go ⟨epoll, role, all, loop, id, if counts then server.map fun s => { s with live := s.live - 1, paused := false } else server,
           none, todo, knock, ears, told, futures, came⟩
       | .exit status => .done (.exit status)
+
+/-- One node after the other, but not without end: a task that only calculates comes back here. -/
+def Machine.run : Machine P → At P × Bool → Talk (Next P)
+  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, (a, counts) =>
+    (At.turns epoll id server.isSome 1000 all a).bind fun (all, turn) =>
+      Machine.take ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ counts turn
 
 /-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
 def Machine.stop (m : Machine P) (s : Server P) (how : Ending) : Talk (Next P) :=
