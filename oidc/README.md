@@ -2,6 +2,15 @@
 
 People log in with the account of their company (OpenID Connect, authorization code with PKCE). Entra ID says who somebody is. **Whether they may come in is for your program to decide**, for example with a table of object IDs.
 
+There are two ways, and **the platform of the redirect URI in Entra ID says which one you need**:
+
+| Platform in Entra ID | Client secret | Who fetches the token | In the program |
+|---|---|---|---|
+| "Web" | yes | the program | `oidc.back`, as in the example here and in `../programs/Staff/Main.lean` |
+| "Single-page application" | no | the browser | `login.spa = true`, with `oidc.page` and `oidc.accept`: see [below](#for-single-page-application), and `../programs/Spa/Main.lean` |
+
+After the login both are the same: the browser has a cookie, and `oidc.who` says whose it is. So the `fetch` of a page works with both, as long as the page and what it asks are on the same server. When the login is over, it gets a 401: load the page again then, which goes to Entra ID. An API that takes access tokens (`Authorization: Bearer`) cannot be made with this package.
+
 ```toml
 [[require]]
 name = "tsunagi-oidc"
@@ -11,6 +20,8 @@ rev = "v0.4.0"
 ```
 
 This brings `tsunagi` and `tsunagi-http` along.
+
+This is a whole program for the platform **"Web"**:
 
 ```lean
 module
@@ -72,16 +83,16 @@ tsu logged main (outside : outside)
 | `oidc.setUp` | once, before `confine`: takes the settings and reads the certificates of those who are trusted |
 | `oidc.who` | who has sent this request, an `oidc.User`, or `unknown`. It asks nobody, and only looks at the cookie |
 | `oidc.enter` | the answer for `unknown`. A page goes to Entra ID and comes back to where it was. Pictures, scripts and all but `GET` and `HEAD` get a 401 |
-| `oidc.back` | the answer for `GET /login/back`. It asks Entra ID, so it takes a while. `no` has `why` for the log |
+| `oidc.back` | only for "Web": the answer for `GET /login/back`. It asks Entra ID, so it takes a while. `no` has `why` for the log |
 | `oidc.leave` | the answer that logs out, here and at Entra ID. Only for `POST` |
 
 An `oidc.User` has `oid`, `name` and `account`. **Know people by `oid` alone**: it stays the same for ever and is a `uuid` for PostgreSQL. `name` and `account` are only for people to read, since they can change, and an account can go to somebody else.
 
 `../programs/Staff/Main.lean` lets in only who is in a table of PostgreSQL. It asks at every request, so who is taken out is out at once. Who is not in it sees their own object ID, to pass it on to whoever looks after the table.
 
-## Redirect URI under "Single-page application"
+## For "Single-page application"
 
-Entra ID then gives the token only to a script in a browser, and there is no client secret. Set `login.spa = true`. The browser fetches the token with PKCE and sends it to the program, which checks its signature against the keys of Entra ID. `oidc.who`, `oidc.enter` and `oidc.leave` are as above; in place of `oidc.back` there are two:
+Entra ID gives the token only to a script in a browser, and there is no client secret. Set `login.spa = true`. The browser fetches the token with PKCE and sends it to the program, which checks its signature against the keys of Entra ID. `oidc.who`, `oidc.enter` and `oidc.leave` are as above; in place of `oidc.back` there are two:
 
 | Words | For |
 |---|---|
@@ -95,23 +106,26 @@ Entra ID then gives the token only to a script in a browser, and there is no cli
 
 `login.callback` is the path of the redirect URI, `/login/back` if nothing is said. With `callback = /` the redirect URI is `home` as it stands, such as `https://localhost:3000`. The whole program is `../programs/Spa/Main.lean`.
 
-Use the usual way ("Web") if you can. Without a secret, Entra ID cannot tell your program from another that uses its client ID, and the check of the signature is one more thing that must be right.
+If you can choose the platform, take "Web". Without a secret, Entra ID cannot tell your program from another that uses its client ID, and the check of the signature is one more thing that must be right.
 
 ## In Entra ID
 
 1. Register an application, for accounts in this organizational directory only.
-2. Add the platform "Web" with the redirect URI `https://app.example.com/login/back`: the `home` of the settings with `/login/back` behind it. Entra ID also takes `http://localhost`, to try it.
-3. Make a client secret, and note when it ends. After that day nobody can log in, and the log says `AADSTS7000222`.
-4. Take the directory (tenant) ID, the application (client) ID and the value of the secret into the settings.
+2. Add the platform "Web" or "Single-page application" with the redirect URI `https://app.example.com/login/back`: the `home` of the settings with `login.callback` behind it, which is `/login/back` if nothing is said. Entra ID also takes `http://localhost`, to try it.
+3. Only for "Web": make a client secret, and note when it ends. After that day nobody can log in, and the log says `AADSTS7000222`. For "Single-page application" there is none to make.
+4. Take the directory (tenant) ID and the application (client) ID into the settings, and for "Web" the value of the secret.
 
 ## Settings
 
     login.tenant = 8a1f5c1e-0d3b-4c5e-9f57-2b1f0c9d7e11
     login.client = 11111111-2222-3333-4444-555555555555
-    login.secret = ...
     login.home = https://app.example.com
     login.key = ...
     login.lasts = 8h
+    # Only for "Web":
+    login.secret = ...
+    # Only for "Single-page application", in place of the secret:
+    login.spa = true
 
 - `key` is what the cookies are signed with: `openssl rand -base64 32`. **Whoever has it can be anybody**, so treat it like a password. Several servers behind one address need the same one. With a new one, all have to log in again.
 - `home` must be HTTPS, except for `localhost`. The program itself can speak plain HTTP if a proxy or a load balancer before it does the TLS.

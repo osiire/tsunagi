@@ -8,7 +8,7 @@
 |---|---|
 | [`http/`](http/README.md) | The package `tsunagi-http`: HTTP/1.1 for servers, also over TLS. A request must be answered, and once |
 | [`grpc/`](grpc/README.md) | The package `tsunagi-grpc`: gRPC for servers and clients, also over TLS, and what makes Lean of a `.proto` file. A call must be ended, and once |
-| [`oidc/`](oidc/README.md) | The package `tsunagi-oidc`: login with Microsoft Entra ID (OpenID Connect) for web servers |
+| [`oidc/`](oidc/README.md) | The package `tsunagi-oidc`: login with Microsoft Entra ID (OpenID Connect) for web servers, for applications registered as "Web" or as "Single-page application" |
 | [`postgres/`](postgres/README.md) | The package `tsunagi-postgres`: PostgreSQL, also over TLS, with a pool of connections. A transaction that was begun must be ended |
 | `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns`, `tls`, `log` and `config` (settings), and in `Tsunagi/Data/` calculations that many programs need, such as JSON and SHA-256. **How to write a program: `Tsunagi/README.md`** |
 | `Tsunagi/Linux/` | A table of what one may ask the kernel and what it can answer, and the calls themselves. It can be used alone from Lean: `Tsunagi/Linux/README.md` |

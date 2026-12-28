@@ -5,7 +5,7 @@ public import Tsunagi.Config
 public import TsunagiHttp
 public import TsunagiPostgres
 public import TsunagiOidc
-/-! A web page for those who log in with Microsoft Entra ID and are in a table of PostgreSQL. Entra ID says who somebody is, and the table says who may come in:
+/-! A web page for those who log in with Microsoft Entra ID and are in a table of PostgreSQL. It is for the platform "Web", with a client secret; `../Spa/Main.lean` has the login for "Single-page application". Entra ID says who somebody is, and the table says who may come in:
 
     create table staff (oid uuid primary key, name text not null)
 
