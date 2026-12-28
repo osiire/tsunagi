@@ -7,6 +7,8 @@ namespace Tsunagi.net
 
 tsu function tooSlow -> ok (why : reason) := ok .timeout
 
+/-! `queue` is for those who have come and whom nobody has taken yet. With 128, some of 500 who came at once had to try again, and that took long. -/
+
 /-- a listening port on this computer, for IPv4. With `listenAt` it can be at another address -/
 tsu part listenOn (port : nat) -> ok (socket : listener) | failed (why : reason)
   socket
@@ -15,7 +17,7 @@ tsu part listenOn (port : nat) -> ok (socket : listener) | failed (why : reason)
     | err => close it=socket; return failed
   bind
     | err => close it=socket; return failed
-  listen queue=128
+  listen queue=1024
     | err => close it=socket; return failed
   return ok
 
@@ -23,7 +25,7 @@ tsu part listenOn (port : nat) -> ok (socket : listener) | failed (why : reason)
 tsu part listenAt (address : address) -> ok (socket : listener) | failed (why : reason)
   bindTo
     | err => return failed
-  listen queue=128
+  listen queue=1024
     | err => close it=socket; return failed
   return ok
 
@@ -31,7 +33,7 @@ tsu part listenAt (address : address) -> ok (socket : listener) | failed (why : 
 tsu part listenShared (address : address) -> ok (socket : listener) | failed (why : reason)
   bindShared
     | err => return failed
-  listen queue=128
+  listen queue=1024
     | err => close it=socket; return failed
   return ok
 

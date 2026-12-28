@@ -135,6 +135,8 @@ def shared(d):
     for host in ("127.0.0.1", "[::1]"):
         l = [start(n, "shared", host) for n in "ab"]
         try:
+            # All who come at once have a place, also if the program is slow to take them.
+            o = [x.split() for x in subprocess.run(["ss", "-Hltn", f"sport = :{PORT}"], capture_output=True, text=True).stdout.splitlines()]; most = min(1024, int(open("/proc/sys/net/core/somaxconn").read())); check("many may come at once", [x[2] for x in o] == [str(most)] * 2, o)
             got = [ask(host) for _ in range(200)]; check(f"two programs share a port at {host}", set(got) == {"a", "b"} and min(got.count("a"), got.count("b")) > 40, (got.count("a"), got.count("b"), [p.poll() for p in l]))
             c = start("c", "alone", host); check("nobody gets it who does not say so", c.poll() == 1, c.poll()); c.kill(); c.wait()
             l[0].kill(); l[0].wait(); got = {ask(host) for _ in range(50)}; check("when one has gone, the other has all", got == {"b"}, got)
