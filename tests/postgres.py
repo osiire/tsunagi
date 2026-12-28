@@ -90,7 +90,7 @@ def good(sql):
     return BOUND + names("a", "b") + row(b"1", None) + row("ü".encode(), b"") + done("SELECT 2")
 def ask(d, port, *steps, seconds=5, password=PASSWORD, database=None, limit=20):
     t = time.time()
-    try: r = subprocess.run([f"{d}/ask", *steps], env={**({"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1"} if TLS else {}), "SECONDS": str(seconds), "PASSWORD": password, "DATABASE": database or f"127.0.0.1:{port}"}, capture_output=True, text=True, timeout=limit)
+    try: r = subprocess.run([f"{d}/ask", *steps], env={**({"TRUST": trust["pem"], **build.names("127.0.0.1:1")} if TLS else {}), "SECONDS": str(seconds), "PASSWORD": password, "DATABASE": database or f"127.0.0.1:{port}"}, capture_output=True, text=True, timeout=limit)
     except subprocess.TimeoutExpired: return "it hangs", -1, time.time() - t
     return r.stdout + r.stderr, r.returncode, time.time() - t
 def once(d, *steps, port=PORT, seconds=5, password=PASSWORD, **how):
@@ -387,7 +387,7 @@ tsu part both -> done | not
             if not sql.startswith("LISTEN"): return NONE + done("SELECT 1")
             s.t2 = threading.Thread(target=lambda: (time.sleep(.2), script and script(s)), daemon=True); s.t2.start(); return NONE + done("LISTEN")
         s.answer = answer or talk; t = time.time()
-        r = subprocess.run([f"{d}/listen", *(channels or ["a"])], env={**({"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1"} if TLS else {}), **({"POOL": "1"} if pool else {}), "SECONDS": str(seconds), "ROUNDS": str(rounds), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30)
+        r = subprocess.run([f"{d}/listen", *(channels or ["a"])], env={**({"TRUST": trust["pem"], **build.names("127.0.0.1:1")} if TLS else {}), **({"POOL": "1"} if pool else {}), "SECONDS": str(seconds), "ROUNDS": str(rounds), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30)
         s.end(); return r.stdout + r.stderr, s, time.time() - t
     out, s, t = hears(lambda s: s.put(say_(b"one") + say_("ü|日本".encode(), b"b") + say_(b""))); check("three at once", out == "listening\na|one\nb|ü|日本\na|\n= 3\nnone\nthere\ndone\n", out)
     check("it says goodbye", s.got.endswith(b"X\0\0\0\4"), s.got[-20:]); out, s, t = hears(lambda s: s.put(say_(b"x")), rounds=1); check("at once", t < .9 and "a|x\n= 1\ndone" in out, (out, t))
@@ -569,5 +569,5 @@ tsu part both -> done | not
                 except OSError: pass
             (out, code, t), _ = door(b"S", then); check(n, code == 4 and words in out and not any(seen), (out, code, seen))
         c = shows(d, "leaf"); c.maximum_version = ssl.TLSVersion.TLSv1_2; good_ = trust["context"]; trust["context"] = c; (out, code, _), s = once(d, *ALL, login=Server.scram); check("TLS 1.2", (out, code) == (WANT, 0), out); trust["context"] = good_
-        r = subprocess.run([f"{d}/ask", q("select")], env={"TRUST": trust["pem"], "DNS_SERVER": "127.0.0.1:1", "SECONDS": "1", "PASSWORD": "", "DATABASE": "name.invalid:5432"}, capture_output=True, text=True, timeout=20); check("a name that nobody knows", r.returncode == 4 and "no answer" in r.stderr, r)
+        r = subprocess.run([f"{d}/ask", q("select")], env={"TRUST": trust["pem"], **build.names("127.0.0.1:1"), "SECONDS": "1", "PASSWORD": "", "DATABASE": "name.invalid:5432"}, capture_output=True, text=True, timeout=20); check("a name that nobody knows", r.returncode == 4 and "no answer" in r.stderr, r)
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

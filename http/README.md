@@ -307,7 +307,6 @@ tsu function numberIn (reply : httpsClient.Reply) -> ok (number : nat) | refused
 `tls.agree` looks at the name, the time and who has signed. That a certificate was called back since, for example because its key was stolen, it cannot know. So whoever connects goes on with this, before anything is sent:
 
     dns.server
-      | bad => tls.close; exit status=3
     revocation.check seconds=20
       | revoked => close it=conn; exit status=3
       | unknown => tls.close; exit status=3

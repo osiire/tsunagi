@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as d:
     cert("office"); open(d + "/trust.pem", "w").write(open(d + "/office.pem").read()); plain = leaf("plain", "office"); clear = serve(None)
     ok, out = build.build(d, "app", PROGRAM, HEAD); check("it is built", ok, out[-3000:])
     if not ok: sys.exit(1)
-    p = subprocess.Popen([d + "/app"], cwd=d, env={**os.environ, "DNS_SERVER": "127.0.0.1:1"})
+    p = subprocess.Popen([d + "/app"], cwd=d, env={**os.environ, **build.names("127.0.0.1:1")})
     try:
         for _ in range(200):
             if socket.socket().connect_ex(("127.0.0.1", PORT)) == 0: break

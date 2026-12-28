@@ -1,6 +1,7 @@
 module
 public import Tsunagi.Net
-/-! Asks a DNS server for the addresses of a name. Messages can get lost, so it asks three times. Anybody can send an
+/-! The addresses of a name, found as libc finds them: first in `/etc/hosts`, then from the servers and with the settings in `/etc/resolv.conf`. It is not libc that does it, since
+that would open files and sockets which the table does not know, and hold up all tasks. Messages can get lost, so it asks three times. Anybody can send an
 answer: only one with the right number, from the server, to our question counts. Still, who is on the way can lie. TLS notices that. -/
 
 public section
@@ -37,24 +38,77 @@ tsu function ask (host : text, kind : nat, number : bytes) -> ok (data : bytes) 
   match question host kind with
   | some q => ok (number ++ two 0x100 ++ two 1 ++ two 0 ++ two 0 ++ two 0 ++ q)
   | none => bad
-tsu function answer (host : text, kind : nat, asked : bytes, data : bytes, server : address, address : address) -> ok (addresses : texts) | none (text : text) | other :=
+tsu function answer (host : text, kind : nat, asked : bytes, data : bytes, server : address, address : address) -> ok (addresses : texts) | none (text : text) | refused (text : text) | cut (addresses : texts) | other :=
   -- Its number, that it is an answer, and the question again.
   if server != address || data.size < 12 || data.extract 0 2 != asked.extract 0 2 || (data.data.getD 2 0) &&& 128 == 0
       || data.extract 12 asked.size != asked.extract 12 asked.size then other else
-  match twoAt data 2 % 16, records data kind (twoAt data 6) asked.size [] with
+  let found := records data kind (twoAt data 6) asked.size []
+  -- It was too long for UDP.
+  if (data.data.getD 2 0) &&& 2 != 0 then cut found else
+  match twoAt data 2 % 16, found with
   | 3, _ => none s!"{host}: there is no such name\n"
   | 0, [] => none s!"{host}: it has no {if kind == six then "IPv6" else "IPv4"} address\n"
   | 0, l => ok l
-  | e, _ => none s!"{host}: the server has problem {e}\n"
+  | e, _ => refused s!"{host}: the server has problem {e}\n"
 tsu function noAnswer (host : text) -> ok (text : text) := ok s!"{host}: no answer\n"
 
-tsu function usual -> ok (where_ : text) := ok "127.0.0.53:53"
-tsu function attempts -> ok (left : nat) := ok 3
-tsu function another (left : nat) -> yes (left : nat) | no := if left == 0 then no else yes (left - 1)
+tsu function usual -> ok (server : address) := ok ⟨.four 0x7f000035, 53⟩
 
-/-- waits a second for the answer. All else that comes is thrown away. -/
-tsu part waitAnswer (udp : udp, host : text, kind : nat, asked : bytes, server : address) -> late (udp : udp) | failed (udp : udp) | found (udp : udp, addresses : texts) | missing (udp : udp, text : text)
-  after seconds=1
+/-- What `/etc/resolv.conf` says. Names with fewer than `dots` points are first looked for in the domains of `search`. Each server is asked `tries` times and has `seconds` each time. -/
+structure Settings where
+  servers : List Address := []
+  search : List String := []
+  dots : Nat := 1
+  tries : Nat := 3
+  seconds : Nat := 1
+@[expose] def words (line : String) : List String := line.split (fun c => c == ' ' || c == '\t' || c == '\r') |>.toList.map (·.toString) |>.filter (!·.isEmpty)
+@[expose] def linesOf (data : ByteArray) : List String := ((String.fromUTF8? data).getD "").splitOn "\n"
+@[expose] def Settings.option (s : Settings) (o : String) : Settings :=
+  match o.splitOn ":" with
+  | [name, n] => match name, n.toNat? with
+    | "ndots", some n => { s with dots := min 15 n }
+    | "attempts", some n => { s with tries := max 1 (min 5 n) }
+    | "timeout", some n => { s with seconds := max 1 (min 30 n) }
+    | _, _ => s
+  | _ => s
+@[expose] def Settings.read (data : ByteArray) : Settings :=
+  linesOf data |>.foldl (init := {}) fun s line => match words line with
+    -- Three at most, as with libc.
+    | "nameserver" :: ip :: _ => match Linux.Ip.read ip with | some ip => { s with servers := List.take 3 (s.servers ++ [(⟨ip, 53⟩ : Address)]) } | none => s
+    -- The last one counts. A point alone is the root, where the name itself is looked for anyway.
+    | "search" :: l => { s with search := (l.filter (· != ".")).take 32 }
+    | "domain" :: name :: _ => { s with search := [name].filter (· != ".") }
+    | "options" :: l => l.foldl (·.option ·) s
+    | _ => s
+/-- To begin with this server. The others in the file come after it if it is one of them. If not, neither they nor the domains have to do with it. -/
+@[expose] def Settings.from_ (s : Settings) (server : Address) : Settings :=
+  if s.servers.contains server then { s with servers := server :: s.servers.filter (· != server) } else { s with servers := [server], search := [] }
+/-- What to ask for, one after the other. A name with a point at its end is whole. -/
+@[expose] def Settings.names (s : Settings) (host : String) : List String :=
+  if host.endsWith "." then [host] else
+  let longer := s.search.map fun d => s!"{host}.{d}"
+  if (host.splitOn ".").length > s.dots then host :: longer else longer ++ [host]
+
+/-- What is known of a name without asking anybody: it is an address, or `/etc/hosts` has it. `localhost` is always this computer. -/
+@[expose] def known (hosts : ByteArray) (host : String) (kinds : List Nat) : List String :=
+  if (Linux.Ip.read host).isSome then [host] else
+  let host := host.toLower
+  let all := linesOf hosts |>.filterMap fun line => match words (line.takeWhile (· != '#')).toString with
+    | ip :: names => if names.any (·.toLower == host) then Linux.Ip.read ip else none
+    | [] => none
+  let of (l : List Linux.Ip) := kinds.flatMap fun k => l.filter fun ip => ip.isSix == (k == six)
+  let here := if host == "localhost" || host.endsWith ".localhost" then of [.four 0x7f000001, .six 0 1 0] else []
+  ((if (of all).isEmpty then here else of all).map (·.text)).eraseDups
+tsu function knownOf (host : text, hosts : bytes, kind : nat) -> yes (addresses : texts) | no := match known hosts host [kind] with | [] => no | l => yes l
+tsu function knownAll (host : text, hosts : bytes) -> yes (addresses : texts) | no := match known hosts host [four, six] with | [] => no | l => yes l
+
+tsu function tries (settings : Settings) -> ok (left : nat) := ok settings.tries
+tsu function another (left : nat) -> yes (left : nat) | no := if left == 0 then no else yes (left - 1)
+tsu function patience (settings : Settings) -> ok (seconds : nat) := ok settings.seconds
+
+/-- waits for the answer. All else that comes is thrown away. -/
+tsu part waitAnswer (udp : udp, host : text, kind : nat, asked : bytes, server : address, seconds : nat) -> late (udp : udp) | failed (udp : udp) | found (udp : udp, addresses : texts) | missing (udp : udp, text : text) | refused (udp : udp, text : text) | cut (udp : udp, addresses : texts)
+  after
   repeat
     waitRead conn=udp
       | timeout => return late
@@ -66,66 +120,111 @@ tsu part waitAnswer (udp : udp, host : text, kind : nat, asked : bytes, server :
           | other => continue
           | ok => return found
           | none => return missing
+          | refused => return refused
+          | cut => return cut
+
+/-- Over TCP the length stands before each message. -/
+tsu function framed (asked : bytes) -> ok (data : bytes) := ok (two asked.size ++ asked)
+tsu function nothingYet -> ok (data : bytes) := ok .empty
+tsu function joined (data : bytes, more : bytes) -> whole (data : bytes) | rest (data : bytes) :=
+  let all := data ++ more
+  if all.size ≥ 2 && all.size ≥ 2 + twoAt all 0 then whole (all.extract 2 (2 + twoAt all 0)) else rest all
+/-- the same question once more, for an answer that was too long for UDP -/
+tsu part askLong (host : text, kind : nat, asked : bytes, server : address, seconds : nat) -> found (addresses : texts) | missing (text : text) | refused (text : text) | failed
+  net.connectTo address=server
+    | failed => return failed
+  framed
+  net.sendAll
+    | failed => close it=conn; return failed
+  nothingYet
+  after
+  repeat
+    net.receiveBy most=65536 data=more
+      | eof | late => net.close; return failed
+      | failed => close it=conn; return failed
+    joined
+      | rest => continue
+      | whole => break
+  net.close
+  answer address=server
+    | other | cut => return failed
+    | refused => return refused
+    | none => return missing
+  return found
 
 /-- any port of ours, for a server of this kind -/
 tsu function anyPort (server : address) -> ok (own : address) := ok ⟨if server.ip.isSix then .six 0 0 0 else .four 0, 0⟩
+/-- what was there of a long answer is better than none -/
+tsu function some_ (addresses : texts) -> yes (addresses : texts) | no := if addresses.isEmpty then no else yes addresses
 
-tsu part lookUpKind (host : text, kind : nat, server : address) -> found (addresses : texts) | missing (text : text)
+/-- `other`: this server does not help, so ask the next one -/
+tsu part askServer (host : text, kind : nat, server : address, settings : Settings, asked : bytes) -> found (addresses : texts) | missing (text : text) | other (text : text)
+  anyPort
+  udpAt address=own
+    | err => noAnswer; return other
+  patience
+  tries
+  repeat
+    another
+      | no => close it=udp; noAnswer; return other
+    sendTo address=server data=asked
+      | err => close it=udp; noAnswer; return other
+      | ok | again =>
+        waitAnswer
+          | late => continue
+          | failed => close it=udp; noAnswer; return other
+          | found => close it=udp; return found
+          | missing => close it=udp; return missing
+          | refused => close it=udp; return other
+          | cut =>
+            close it=udp
+            askLong
+              | found => some_
+                  | yes => return found
+                  | no => noAnswer; return other
+              | missing => return missing
+              | refused => return other
+              | failed =>
+                some_
+                  | yes => return found
+                  | no => noAnswer; return other
+
+tsu function nextServer (settings : Settings) -> yes (server : address, rest : Settings) | no := match settings.servers with | [] => no | a :: l => yes a { settings with servers := l }
+/-- without those that did not help -/
+tsu function beginWith (server : address, rest : Settings) -> ok (settings : Settings) := ok { rest with servers := server :: rest.servers }
+
+/-- asks one server after the other. `settings` has in the end only those from the one on that has answered, so that nobody waits for the others again -/
+tsu part lookUpKind (host : text, kind : nat, settings : Settings) -> found (addresses : texts) | missing (text : text, settings : Settings)
   random size=2 data=number
     | err => noAnswer; return missing
   ask data=asked
     | bad => noAnswer; return missing
-  anyPort
-  udpAt address=own
-    | err => noAnswer; return missing
-  attempts
+  noAnswer
+  nextServer
+    | no => return missing
   repeat
-    another
-      | no => close it=udp; noAnswer; return missing
-    sendTo address=server data=asked
-      | err => close it=udp; noAnswer; return missing
-      | ok | again =>
-        waitAnswer
-          | late => continue
-          | failed => close it=udp; noAnswer; return missing
-          | found => close it=udp; return found
-          | missing => close it=udp; return missing
+    askServer settings=rest
+      | found => return found
+      | missing => beginWith; return missing
+      | other =>
+        nextServer settings=rest
+          | no => return missing
+          | yes => continue
 
 tsu function kinds -> ok (four : nat, six : nat) := ok four six
-/-- What `/etc/resolv.conf` says. Names with fewer than `dots` points are first looked for in the domains of `search`. -/
-structure Settings where
-  servers : List Address := []
-  search : List String := []
-  dots : Nat := 1
-@[expose] def Settings.read (data : ByteArray) : Settings :=
-  ((String.fromUTF8? data).getD "").splitOn "\n" |>.foldl (init := {}) fun s line =>
-    match line.split (fun c => c == ' ' || c == '\t' || c == '\r') |>.toList.map (·.toString) |>.filter (!·.isEmpty) with
-    | "nameserver" :: ip :: _ => match Linux.Ip.read ip with | some ip => { s with servers := s.servers ++ [⟨ip, 53⟩] } | none => s
-    -- The last one counts. A point alone is the root, where the name itself is looked for anyway.
-    | "search" :: l => { s with search := (l.filter (· != ".")).take 6 }
-    | "domain" :: name :: _ => { s with search := [name].filter (· != ".") }
-    | "options" :: l => l.foldl (init := s) fun s o => if o.startsWith "ndots:" then { s with dots := min 15 ((o.drop 6).toString.toNat?.getD s.dots) } else s
-    | _ => s
-/-- What to ask for, one after the other. The domains are for the servers in the same file: another one need not know them. A name with a point at its end is whole. -/
-@[expose] def Settings.names (s : Settings) (host : String) (server : Address) : List String :=
-  if host.endsWith "." || !s.servers.contains server then [host] else
-  let longer := s.search.map fun d => s!"{host}.{d}"
-  if (host.splitOn ".").length > s.dots then host :: longer else longer ++ [host]
-
-tsu function names (host : text, server : address, data : bytes) -> ok (names : texts, text : text) :=
-  ok ((Settings.read data).names host server) s!"{host}: there is no such name\n"
+tsu function namesOf (host : text, server : address, settings : bytes) -> ok (names : texts, settings : Settings, text : text) :=
+  let s := (Settings.read settings).from_ server
+  ok (s.names host) s s!"{host}: there is no such name\n"
 tsu function nextName (names : texts) -> yes (name : text, names : texts) | no := match names with | [] => no | name :: names => yes name names
-/-- What to say in the end is what was said of the name itself. A server that is silent is not asked for more. -/
+/-- What to say in the end is what was said of the name itself. If all servers are silent, they are not asked for more. -/
 tsu function said (host : text, name : text, text : text, last : text) -> next (text : text) | silent (text : text) :=
   if last == s!"{name}: no answer\n" then silent s!"{host}: no answer\n" else next (if name == host then last else text)
-/-- like `lookUpKind`, but also in the domains that `/etc/resolv.conf` names -/
+/-- in `/etc/hosts`, and then from the servers, also in the domains that `/etc/resolv.conf` names -/
 tsu part lookUpHere (host : text, kind : nat, server : address) -> found (addresses : texts) | missing (text : text)
   nameSettings
-    | missing =>
-      lookUpKind
-        | missing => return missing
-      return found
-  names
+  knownOf
+    | yes => return found
+  namesOf
   repeat
     nextName
       | no => return missing
@@ -154,6 +253,9 @@ tsu function both (addresses : texts, more : texts) -> ok (addresses : texts) :=
 tsu function neither (host : text, text : text) -> ok (text : text) := ok (if text == s!"{host}: it has no IPv6 address\n" then s!"{host}: it has no address\n" else text)
 /-- all addresses of a name, first the IPv4 ones -/
 tsu part lookUpAll (host : text, server : address) -> found (addresses : texts) | missing (text : text)
+  nameSettings
+  knownAll
+    | yes => return found
   lookUp
     | missing =>
       lookUpSix
@@ -164,8 +266,6 @@ tsu part lookUpAll (host : text, server : address) -> found (addresses : texts) 
   both
   return found
 
-/-- `host` as an address, if it is one -/
-tsu function direct (host : text, port : nat) -> yes (addresses : texts) | no := if (Linux.Ip.read host).isSome then yes [host] else no
 /-- no more than three: who has many addresses that do not answer would take too long -/
 tsu function firstThree (addresses : texts) -> ok (addresses : texts, why : reason) := ok (addresses.take 3) .unreachable
 tsu function next (addresses : texts, port : nat) -> yes (address : address, addresses : texts) | no :=
@@ -187,7 +287,8 @@ tsu part connectToFirst (addresses : texts, port : nat, seconds : nat) -> ok (co
 
 /-- a new connection to a name or an IP address. It tries the IPv4 addresses, and then the IPv6 ones, at most three of each; each has `seconds`. `text` is a line for people -/
 tsu part connectTo (host : text, port : nat, server : address, seconds : nat) -> ok (conn : connection) | failed (text : text)
-  direct
+  nameSettings
+  knownAll
     | yes =>
       connectToFirst
         | failed => reasonLine; return failed
@@ -207,19 +308,12 @@ tsu part connectTo (host : text, port : nat, server : address, seconds : nat) ->
     | failed => reasonLine; return failed
   return ok
 
-tsu function firstServer (data : bytes) -> ok (server : address) | none := match (Settings.read data).servers with | a :: _ => ok a | [] => none
-/-- the server in the variable `DNS_SERVER`, or the first one in `/etc/resolv.conf`, or that of this computer, 127.0.0.53:53 -/
-tsu part server -> ok (server : address) | bad
-  environment name="DNS_SERVER" text=where_
-    | missing =>
-      nameSettings
-        | missing => usual
-        | ok =>
-          firstServer
-            | ok => return ok
-            | none => usual
-  address text=where_ address=server
-    | bad => return bad
+tsu function firstServer (settings : bytes) -> ok (server : address) | none := match (Settings.read settings).servers with | a :: _ => ok a | [] => none
+/-- the first server in `/etc/resolv.conf`, or that of this computer, 127.0.0.53:53, if there is none. Given to the other parts here, it stands for the whole file: the others in it are asked too when this one does not help. Any other address can be given to them as well, and then it alone is asked -/
+tsu part server -> ok (server : address)
+  nameSettings
+  firstServer
+    | none => usual
   return ok
 
 end Tsunagi.dns

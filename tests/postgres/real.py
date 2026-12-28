@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory() as d:
             for x in ("ssl_cert_file = '/var/lib/postgresql/server.pem'", "ssl_key_file = '/var/lib/postgresql/server.key'", "ssl = on"): sql("alter system set " + x)
             sql("select pg_reload_conf()"); time.sleep(.3)
         def safe(*steps, ca="ca", database=f"{there_}:5432", password=PASSWORD):
-            r = subprocess.run([d + "/ask", *steps], env={"SECONDS": "10", "PASSWORD": password, "DATABASE": database, "TRUST": open(f"{d}/{ca}.pem").read(), "DNS_SERVER": "127.0.0.1:1"}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr, r.returncode
+            r = subprocess.run([d + "/ask", *steps], env={"SECONDS": "10", "PASSWORD": password, "DATABASE": database, "TRUST": open(f"{d}/{ca}.pem").read()}, capture_output=True, text=True, timeout=60); return r.stdout + r.stderr, r.returncode
         out, code = safe(q("select 5")); check("TLS: it does none yet", code == 4 and "does not do TLS" in out, out)
         out, code = ask(q("select 5"), database=f"{there_}:5432"); check("the same address without TLS is refused by us", code == 4 and "needs TLS" in out, out)
         show("leaf"); out, code = safe(q("select version, ssl from pg_stat_ssl where pid = pg_backend_pid()"), "begin", q("create table s (a int)"), q("insert into s values (1), (2)"), "commit", q("select count(*) from s"), q("select repeat('x', 9000000)"), q("select generate_series(1, 200000)"))

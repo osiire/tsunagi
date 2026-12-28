@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory() as d:
         threading.Thread(target=loop, daemon=True).start(); return "127.0.0.1:%d" % s.getsockname()[1], asked
     four, six, dead = bytes([127, 0, 0, 1]), bytes(15) + b"\1", bytes([127, 0, 0, 9])
     def named(what, answers, listens, want, kinds):
-        a = serve(answer(page), six=listens); server, asked = dns(answers); r = get(None, "good.test:" + a.rpartition(":")[2], DNS_SERVER=server); check(what, (r == good if want is None else r[0] == 3 and want in r[2]) and asked == kinds, (r, asked))
+        a = serve(answer(page), six=listens); server, asked = dns(answers); r = get(None, "good.test:" + a.rpartition(":")[2], **build.names(server)); check(what, (r == good if want is None else r[0] == 3 and want in r[2]) and asked == kinds, (r, asked))
     test(lambda: named("a name with IPv4", {1: [four], 28: [six]}, False, None, [1])); test(lambda: named("a name with IPv6 only", {28: [six]}, True, None, [1, 28]))
     test(lambda: named("nobody at the first address", {1: [dead, four]}, False, None, [1])); test(lambda: named("nobody at IPv4", {1: [dead, four], 28: [six]}, True, None, [1, 28]))
     test(lambda: named("nobody anywhere", {1: [dead], 28: [six]}, False, "good.test: nobody listens there", [1, 28])); test(lambda: named("no address", {}, False, "good.test: it has no address", [1, 28])); test(lambda: named("only three of them", {1: [dead] * 3 + [four]}, False, "nobody listens", [1, 28]))

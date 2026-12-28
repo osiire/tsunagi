@@ -60,7 +60,6 @@ tsu part reach (host : text, port : nat, where_ : text) -> ok (conn : connection
         | failed => reasonText; line; return failed
       return ok
   dns.server
-    | bad => line text="DNS_SERVER must be like 127.0.0.53:53"; return failed
   dns.connectTo seconds=10
     | failed => return failed
   return ok
@@ -87,7 +86,6 @@ tsu main (outside : outside)
   tls.agree seconds=10
     | failed => reasonText; line; print; exit status=3
   dns.server
-    | bad => tls.close; print text="DNS_SERVER must be like 127.0.0.53:53\n"; exit status=3
   -- Before anything is said to the other side.
   revocation.check seconds=20
     | revoked => close it=conn; calledBack; print; exit status=3

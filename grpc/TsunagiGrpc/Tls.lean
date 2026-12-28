@@ -58,7 +58,6 @@ tsu part reach (server : grpc.Server) -> ok (conn : secure) | failed (why : text
   placeOf
     | no => return failed
   dns.server server=names
-    | bad => grpcDoor.noNames; return failed
   dns.connectTo server=names seconds=10
     | failed => grpcDoor.line; return failed
   grpcDoor.prepare

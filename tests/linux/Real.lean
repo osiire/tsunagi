@@ -327,10 +327,20 @@ def last (broken : Nat) : Test Unit := do
   unless ((← get).log.headD "").startsWith "spawn(after confine) = 13" do fail "confine does not hold for programs"
   ask broken (.openFile (path "/etc/hostname") .anywhere)
   unless ((← get).log.headD "").startsWith "openFileAnywhere() = 13" do fail "confine does not hold for files anywhere"
-  if (← System.FilePath.pathExists "/etc/resolv.conf") then
-    ask broken (.openFile (path "/etc/resolv.conf") .anywhere)
+  for file in ["/etc/resolv.conf", "/etc/hosts"] do if (← System.FilePath.pathExists file) then
+    ask broken (.openFile (path file) .anywhere)
     if ((← get).log.headD "").startsWith "openFileAnywhere() = 13" then fail "after confine nobody knows the servers for names"
   if (← IO.FS.readFile "/etc/hostname" |>.toBaseIO).isOk then fail "confine does not hold for files"
+
+/-- One program from its start to its end, while there is room: later there may be too few descriptors to start any. -/
+def program (broken : Nat) : Test Unit := do
+  ask broken .pipe; ask broken .pipe
+  let ends (p : Phase) : Test (List UInt32) := do let w ← get; return w.mine.toList.filter fun fd => w.k.is fd (·.phase == p)
+  let r ← ends .pipeIn; let w ← ends .pipeOut
+  ask broken (.spawn ("/bin/true".toUTF8.push 0) [] (some []) r[0]! w[0]! w[1]?) "the first"
+  let child := ((← ends .child)[0]?).getD 0
+  for _ in [0:100] do if (← get).k.is child (·.phase == .child) then IO.sleep 10; ask broken (.outcome child) s!"{child}"
+  if (← get).k.is child (·.phase == .child) then fail "the first program does not end"
 
 def one (broken : Nat) (base : Nat) (big : ByteArray) : Test Unit := do
   let w ← get
@@ -385,6 +395,7 @@ def main (args : List String) : IO UInt32 := do
   let test : Test Unit := do
     ask 0 .epollCreate
     modify fun w => { w with epoll := w.mine[0]! }
+    program (arg 2)
     beginThreads (arg 2)
     let mut checks := 0
     for i in List.range (arg 1) do

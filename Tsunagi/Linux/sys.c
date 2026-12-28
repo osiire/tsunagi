@@ -475,7 +475,7 @@ lean_obj_res tsunagi_linux_set_limit(uint32_t what, uint64_t value) {
 #ifndef LANDLOCK_RESTRICT_SELF_TSYNC
 #define LANDLOCK_RESTRICT_SELF_TSYNC (1U << 3)
 #endif
-// Files below the directory where the program runs, and `/etc/resolv.conf`: without that it would find no names any more.
+// Files below the directory where the program runs, and `/etc/resolv.conf` and `/etc/hosts`: without them it would find no names any more.
 lean_obj_res tsunagi_linux_confine(void) {
   int version = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
   if (version >= 0 && version < 8) version = -1, errno = EOPNOTSUPP;
@@ -486,14 +486,20 @@ lean_obj_res tsunagi_linux_confine(void) {
   if (fd < 0) return failed();
   struct landlock_path_beneath_attr here = {.allowed_access = all & ~(uint64_t)LANDLOCK_ACCESS_FS_EXECUTE,
                                             .parent_fd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC)};
-  // It need not be there. If somebody puts a new file in its place later, that one is closed to us.
-  struct landlock_path_beneath_attr names = {.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE,
-                                             .parent_fd = open("/etc/resolv.conf", O_PATH | O_CLOEXEC)};
-  int bad = here.parent_fd < 0 || (names.parent_fd >= 0 && syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &names, 0) < 0) || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0 ||
-            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, fd, LANDLOCK_RESTRICT_SELF_TSYNC) < 0;
+  int bad = here.parent_fd < 0 || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0;
+  // They need not be there. If somebody puts a new file in the place of one later, that one is closed to us.
+  const char *names[] = {"/etc/resolv.conf", "/etc/hosts"};
+  for (int i = 0; i < 2 && !bad; i++) {
+    struct landlock_path_beneath_attr name = {.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE, .parent_fd = open(names[i], O_PATH | O_CLOEXEC)};
+    if (name.parent_fd < 0) continue;
+    bad = syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &name, 0) < 0;
+    int error = errno;
+    close(name.parent_fd);
+    errno = error;
+  }
+  bad = bad || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, fd, LANDLOCK_RESTRICT_SELF_TSYNC) < 0;
   int error = errno;
   if (here.parent_fd >= 0) close(here.parent_fd);
-  if (names.parent_fd >= 0) close(names.parent_fd);
   close(fd);
   errno = error;
   return number(bad ? -1 : 0);

@@ -1,6 +1,6 @@
 """Builds small programs for the tests. Each gets a project of its own, which takes Tsunagi and `http` from this folder, and also
 the libraries in `programs`."""
-import os, shutil, subprocess
+import os, shutil, subprocess, tempfile, threading
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/..")
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp\npublic section\nopen Tsunagi\n"
 ENV = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
@@ -17,3 +17,15 @@ def check(d, name, text, head=HEAD):
     open(f"{d}/{name}.lean", "w").write(head + text)
     r = subprocess.run(["nice", "-n", "19", "lake", "env", "lean", f"{d}/{name}.lean"], cwd=ROOT + "/programs", env=ENV, capture_output=True, text=True)
     return r.returncode == 0, r.stdout + r.stderr
+made = None; lock = threading.Lock()
+def names(server):
+    """The variables with which a program asks the server for names at `server`, such as `127.0.0.1:5300` or `[::1]:5300`, as if `/etc/resolv.conf` said so. See names.c."""
+    global made
+    ip, _, port = server.rpartition(":"); ip = ip.strip("[]")
+    with lock:  # many ask at once
+        if not made:
+            made = tempfile.TemporaryDirectory(); subprocess.run(["cc", "-shared", "-fPIC", "-O1", "-Wall", "-Werror", "-o", made.name + "/names.so", ROOT + "/tests/names.c"], check=True)
+        file = f"{made.name}/{ip}"
+        if not os.path.exists(file):
+            with open(file, "w") as f: f.write(f"nameserver {ip}\n")
+    return {"LD_PRELOAD": made.name + "/names.so", "TEST_NAMES_FILE": file, "TEST_NAMES_PORT": port}

@@ -149,7 +149,6 @@ tsu part connectSafely (outside : outside, file : text, where_ : text, user : te
   trustIn
     | bad => noTrust; return failed
   dns.server
-    | bad => nowhere; return failed
   postgresTls.connect seconds=5
     | refused => because; return failed
     | failed => line; return failed

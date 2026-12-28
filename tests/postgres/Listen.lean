@@ -78,7 +78,6 @@ tsu main
     | bad => exit status=9
   portOf
   dns.server
-    | bad => exit status=9
   postgresTls.connect host="127.0.0.1" user="postgres" database="postgres"
     | refused | failed => exit status=8
   safeHearer.begin_ channels=arguments

@@ -165,7 +165,6 @@ tsu main (outside : outside)
     | bad => print text="no trust\n"; exit status=9
   target text=there
   dns.server
-    | bad => exit status=9
   postgresTls.connect user="postgres" database="postgres"
     | refused => no; print; exit status=3
     | failed => end_; print; exit status=4

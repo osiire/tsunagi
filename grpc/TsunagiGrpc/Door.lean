@@ -24,7 +24,6 @@ namespace Tsunagi.grpcDoor
 tsu function placeOf (server : grpc.Server) -> ok (host : text, port : nat) := ok server.host server.port
 tsu function textOf (why : reason) -> ok (why : text) := ok why.text
 tsu function line (text : text) -> ok (why : text) := ok text.trimAsciiEnd.toString
-tsu function noNames -> ok (why : text) := ok "DNS_SERVER is no address"
 
 tsu function scheme -> ok (scheme : text) := ok "http"
 /-- small pieces go out at once. Whatever is on the way may forget a connection that is silent for long, so Linux asks after a minute, and breaks it if nobody answers -/
@@ -38,7 +37,6 @@ tsu part prepare (conn : connection) -> ok (conn : connection) | failed (why : t
 tsu part reach (server : grpc.Server) -> ok (conn : connection) | failed (why : text)
   placeOf
   dns.server server=names
-    | bad => noNames; return failed
   dns.connectTo server=names seconds=10
     | failed => line; return failed
   prepare

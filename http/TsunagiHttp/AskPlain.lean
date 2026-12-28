@@ -132,7 +132,6 @@ tsu function atEnd (reading : Reading) -> whole (reply : Reply) | bad :=
   | .toEnd reply pieces => whole { reply with body := pieces.together }
   | _ => bad
 
-tsu function noServer -> ok (text : text) := ok "DNS_SERVER must be like 127.0.0.53:53"
 tsu function noAnswer -> ok (text : text) := ok "that is no answer of a web server, or it is too long"
 tsu function cutOff -> ok (text : text) := ok "the answer was cut off"
 tsu function late -> ok (text : text) := ok "the answer took too long"
@@ -167,7 +166,6 @@ tsu part ask (request : Request, most : nat, seconds : nat) -> got (reply : Repl
   written data=asked
     | bad => return notAsked
   dns.server
-    | bad => noServer; return notAsked
   dns.connectTo
     | failed => oneLine; return notAsked
   -- The end of a long body goes out at once, and does not wait until the other side has said that it has the rest.

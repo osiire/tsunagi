@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools.py DIRECTORY-OF-EXECUTABLES NAME PORT: the small programs. NAME is sizes, limited, names, watch, status, meter or mirror."""
-import ctypes, fcntl, os, pty, random, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, threading, time
+import build, ctypes, fcntl, os, pty, random, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, threading, time
 resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))  # a mistake here must not take all memory of the computer
 made, which, PORT = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3]); exe = f"{made}/{which}"; failed = 0
 def check(n, ok, got=""):
@@ -85,8 +85,10 @@ def names():
             if kind == 28 and host in ("both.test", "six.test"): s.sendto(answer([rec(b"\x05cname\x00", kind=5), rec(six, kind=28), rec(b"\x01\x02\x03\x04"), rec(b"1234", kind=28), rec(b"\xff" * 16, kind=28)]), a)
             elif host == "both.test": s.sendto(answer([rec(b"\x01\x02\x03\x04"), rec(six, kind=28)]), a)
             elif host == "six.test": s.sendto(answer([]), a)
-            elif kind == 28 and host not in ("none.test", "junk.test", "silent.test"): s.sendto(answer([]), a)
+            elif kind == 28 and host not in ("none.test", "junk.test", "silent.test", "ill.test"): s.sendto(answer([]), a)
             elif host == "two.test": s.sendto(answer([rec(b"\x01\x02\x03\x04"), rec(b"\x05cname\x00", kind=5), rec(bytes([10, 0, 0, 255]))]), a)
+            elif host in ("long.test", "cut.test"): s.sendto(q[:2] + struct.pack(">HHHHH", 0x8380, 1, 1, 0, 0) + question + rec(b"\x05\x05\x05\x05"), a)  # too long for UDP
+            elif host == "ill.test": s.sendto(answer([], 2), a)
             elif host == "none.test": s.sendto(answer([], 3), a)
             elif host == "empty.test": s.sendto(answer([]), a)
             elif host == "lost.test":
@@ -97,20 +99,33 @@ def names():
                 s.sendto(answer([rec(b"\x08\x08\x08\x08")]), a)
             elif host == "junk.test":
                 for _ in range(300): r = bytearray(answer([rec(b"\x09\x09\x09\x09")] * 3, n=rnd.choice([3, 65535]))); r[rnd.randrange(len(question) + 12, len(r))] = rnd.randrange(256); s.sendto(bytes(r[:rnd.randrange(12 + len(question), len(r) + 1)]), a)
-    threading.Thread(target=serve, daemon=True).start(); env = {"DNS_SERVER": f"127.0.0.1:{PORT}"}
+    def long():
+        # The rest over TCP, in two pieces. For cut.test nothing comes.
+        t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", PORT)); t.listen()
+        while True:
+            c, _ = t.accept(); q = c.recv(999)
+            if b"\x04long" in q:
+                b = q[2:4] + struct.pack(">HHHHH", 0x8180, 1, 60, 0, 0) + q[14:] + b"".join(rec(bytes([5, 5, 5, i])) for i in range(60)); b = struct.pack(">H", len(b)) + b
+                c.sendall(b[:1]); time.sleep(.05); c.sendall(b[1:])
+            c.close()
+    threading.Thread(target=long, daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start(); env = build.names(f"127.0.0.1:{PORT}")
     r = run("two.test", "none.test", "empty.test", env=env); check("answers", r.stdout == b"two.test 1.2.3.4\ntwo.test 10.0.0.255\n" and r.stderr == b"none.test: there is no such name\nempty.test: it has no address\n" and r.returncode == 1, r)
     r = run("both.test", "six.test", env=env); check("IPv6 too", r.stdout == b"both.test 1.2.3.4\nboth.test 2001:db8::1\nboth.test ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\nsix.test 2001:db8::1\nsix.test ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n" and r.returncode == 0, r)
     with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s6:
         s6.bind(("::1", PORT))
         def one(): q, a = s6.recvfrom(9999); s6.sendto(q[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + q[12:] + rec(b"\x05\x05\x05\x05"), a)
-        threading.Thread(target=one, daemon=True).start(); r = run("x.test", env={"DNS_SERVER": f"[::1]:{PORT}"}); check("a DNS server with IPv6", r.stdout == b"x.test 5.5.5.5\n", r)
+        threading.Thread(target=one, daemon=True).start(); r = run("x.test", env=build.names(f"[::1]:{PORT}")); check("a DNS server with IPv6", r.stdout == b"x.test 5.5.5.5\n", r)
     r = run("lost.test", env=env); check("a message was lost", r.stdout == b"lost.test 7.7.7.7\n" and r.returncode == 0, r)
     r = run("false.test", env=env); check("false answers do not count", r.stdout == b"false.test 8.8.8.8\n", r)
     r = run("junk.test", env=env); check("junk does no harm", r.returncode in (0, 1) and all(l.count(b".") == 4 or l.count(b":") >= 2 for l in r.stdout.splitlines()), r)
     b = time.time(); r = run("silent.test", env=env); check("no answer", r.stderr == b"silent.test: no answer\n" and 5.8 < time.time() - b < 8, (r, time.time() - b))
     for bad in ("x" * 64 + ".test", ".", ""): check(f"no name {bad[:5]!r}", run(bad, env=env).returncode == 1)
     check("other numbers and ports", len({n for _, n, _ in seen}) == len({h for h, *_ in seen}) and len({a for *_, a in seen}) > 5, seen)
-    check("a bad server", run("x", env={"DNS_SERVER": "x"}).returncode == 2)
+    r = run("long.test", env=env); check("too long for UDP, so over TCP", r.stdout.split() == b" ".join(b"long.test 5.5.5.%d" % i for i in range(60)).split(), r)
+    r = run("cut.test", env=env); check("no TCP: what is there", r.stdout == b"cut.test 5.5.5.5\n", r)
+    n = len(seen); r = run("ill.test", env=env); check("a server with a problem", r.returncode == 1 and b"problem 2" in r.stderr, r)
+    n = len(seen); r = run("localhost", "10.1.2.3", "::1", env=env); check("nobody is asked for these", len(seen) == n and b"localhost 127.0.0.1\n" in r.stdout and b"10.1.2.3 10.1.2.3\n::1 ::1\n" in r.stdout, r)
 
 def watch():
     log = open(f"{t.name}.log", "wb+")

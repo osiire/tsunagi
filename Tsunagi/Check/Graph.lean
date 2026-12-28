@@ -206,8 +206,8 @@ inductive Act : Sig → Type
   /-- What the program was started with, without its own name. -/
   | arguments : Act ⟨[], [("ok", [v "arguments" .texts]), ("err", [v "why" .reason])]⟩
   | environment : Act ⟨[v "name" .text], [("ok", [v "text" .text]), ("missing", [])]⟩
-  /-- What `/etc/resolv.conf` says: which servers know the names of computers. This one file outside needs no `outside`, and can be read after `confine` too. -/
-  | nameSettings : Act ⟨[], [("ok", [v "data" .bytes]), ("missing", [])]⟩
+  /-- `/etc/resolv.conf` and `/etc/hosts`, empty if they are not there: which servers know the names of computers, and which names are known already. These two files outside need no `outside`, and can be read after `confine` too. -/
+  | nameSettings : Act ⟨[], [("ok", [v "settings" .bytes, v "hosts" .bytes])]⟩
   /-- Bytes that nobody can guess, at most 256. -/
   | random : Act ⟨[v "size" .nat], [("ok", [v "data" .bytes]), ("err", [v "why" .reason])]⟩
   /-- From now on Ctrl-C, SIGTERM and SIGHUP do not end the program, but wake whoever waits here. -/
@@ -313,7 +313,7 @@ inductive Act : Sig → Type
   gone. Then look for yourself. -/
   | nextNotices : Act ⟨[b "notices" .notices], [("got", [b "notices" .notices, v "names" .texts]), ("lost", [b "notices" .notices]),
       ("again", [b "notices" .notices]), ("err", [r "notices" .handle, v "why" .reason])]⟩
-  /-- From now on the program can open no file but those below the directory where it runs, and `/etc/resolv.conf` to read it, and can start no other
+  /-- From now on the program can open no file but those below the directory where it runs, and `/etc/resolv.conf` and `/etc/hosts` to read them, and can start no other
   program. What is open already stays open. It cannot be taken back. -/
   | confine : Act ⟨[], [("ok", []), ("err", [v "why" .reason])]⟩
   /-- No program that is started can get more rights than this one, and others of the same user cannot look into our

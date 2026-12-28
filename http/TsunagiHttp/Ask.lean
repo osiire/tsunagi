@@ -52,7 +52,6 @@ tsu part ask (request : Request, trust : trust, most : nat, seconds : nat) -> go
   written data=asked
     | bad => return notAsked
   dns.server
-    | bad => httpClient.noServer; return notAsked
   dns.connectTo
     | failed => httpClient.oneLine; return notAsked
   tls.agree

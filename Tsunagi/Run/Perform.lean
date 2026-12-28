@@ -370,9 +370,9 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .ok (some s) => return .did ⟨0, s, ()⟩
     | .ok none | .error _ => return .did ⟨1, ()⟩
   | _, .nameSettings, _ => do
-    match ← readAll "/etc/resolv.conf".toUTF8 .anywhere with
-    | .ok data => return .did ⟨0, data, ()⟩
-    | .error _ => return .did ⟨1, ()⟩
+    let settings ← readAll "/etc/resolv.conf".toUTF8 .anywhere
+    let hosts ← readAll "/etc/hosts".toUTF8 .anywhere
+    return .did ⟨0, settings.toOption.getD .empty, hosts.toOption.getD .empty, ()⟩
   | _, .random, (size, _) => do
     if size ≤ 256 then
       match ← (Call.random (.ofNat size)).ask with
@@ -1283,8 +1283,10 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case split => exact ⟨⟨rfl, rfl⟩, rfl, rfl, ⟨rfl, trivial⟩, rfl, trivial⟩
   case nameSettings =>
     simp only [perform.eq_def, Talk.safe_bind']
-    refine Talk.safe_mono (readAll_safe _ _) fun r k' h => ?_
-    subst h; cases r <;> exact good_same once rfl trivial
+    refine Talk.safe_mono (readAll_safe _ _) fun _ k' h => ?_
+    subst h
+    refine Talk.safe_mono (readAll_safe _ _) fun _ k' h => ?_
+    subst h; exact good_same once rfl trivial
   case environment =>
     obtain ⟨name, _⟩ := e
     simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, after.eq_def, failed, true_and]
