@@ -33,6 +33,10 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+// glibc has it since 2.36, and Amazon Linux 2023 has 2.34.
+#ifndef P_PIDFD
+#define P_PIDFD 3
+#endif
 
 static lean_obj_res wrap(unsigned tag, lean_obj_arg value) {
   lean_object *r = lean_alloc_ctor(tag, 1, 0);

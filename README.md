@@ -59,12 +59,12 @@ The proofs use only the three usual axioms of Lean.
 
 ## How to build it
 
-It needs Linux 7.0 or later on x86-64, `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
+It needs Linux 7.0 or later on x86-64 (6.18 also does, but [without `confine`](Tsunagi/Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
 
     lake build                          # checks the proofs, and builds the library
     (cd programs && lake build memo)    # makes programs/.lake/build/bin/memo
     ./tests/all.sh                      # all tests, also of the table against the kernel that runs here
-    ./tests/linux/vm.sh                 # the table against newer kernels, in virtual machines; needs KVM and QEMU
+    ./tests/linux/vm.sh                 # the table against other kernels, in virtual machines; needs KVM and QEMU
 
 ## How it began
 

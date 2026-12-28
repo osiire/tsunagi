@@ -320,7 +320,12 @@ def last (broken : Nat) : Test Unit := do
   let data ← one .data
   ask broken (.setLimit .fileSize 3); ask broken (.writeAt data "hello".toUTF8 0 9); ask broken (.resize data 100); ask broken (.setLimit .fileSize 1000000)
   ask broken (.setProcess .noNewPrivileges); ask broken (.setProcess .notDumpable)
-  for _ in [0:20] do ask broken .confine
+  let old := (((← IO.FS.readFile "/proc/sys/kernel/osrelease").takeWhile (· != '.')).toString.toNat?.getD 0) < 7
+  for _ in [0:20] do
+    ask broken .confine
+    -- Before 7.0 it has to say no, always: it must not hold for one thread only.
+    if old && !((← get).log.headD "").startsWith "confine() = 95" then fail "confine does not say no on an old kernel"
+  if old then return
   ask broken (.openFile (path "last")); ask broken (.create (path "new2")); ask broken (.info (← one .dir) (path "last"))
   -- This is what `confine` promises.
   start "/bin/true" "after confine"

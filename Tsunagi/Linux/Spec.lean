@@ -579,7 +579,7 @@ def errors : {α : Type} → Call α → List UInt32
   | _, .create _ => nameErrors ++ scarce ++ [EINTR, 5, 6, EAGAIN, 21, 26, 28, 30, 122]
   | _, .read .. => [EINTR, 5, EAGAIN, 21]  -- EISDIR
   | _, .write .. => [EINTR, 5, 27, 28, 122, EAGAIN, 32]  -- the last two if somebody has put a pipe there
-  | _, .rename .. => nameErrors ++ scarce ++ [5, 16, 21, 22, 28, 30, 39, 122]  -- EINVAL: a directory into itself
+  | _, .rename .. => nameErrors ++ scarce ++ [5, 16, 17, 21, 22, 28, 30, 39, 122]  -- EINVAL: a directory into itself; EEXIST: what others call ENOTEMPTY, on XFS
   | _, .stat _ => [5, 12]
   | _, .output .. => [EINTR, 5, 9, EAGAIN, 27, 28, 32, 122]
   | _, .arguments => 84 :: scarce  -- EILSEQ: not UTF-8

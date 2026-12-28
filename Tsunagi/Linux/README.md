@@ -8,7 +8,7 @@ System calls for Lean 4, together with **a table of how they may be used**. That
 
 ## How to use it
 
-Write this in `lakefile.toml`. It needs Linux 7.0 or later, `cc` and the headers of libc (`libc6-dev`).
+Write this in `lakefile.toml`. It needs Linux 7.0 or later (or 6.18, but [without `confine`](#kernels)), `cc` and the headers of libc (`libc6-dev`).
 
 ```toml
 [[require]]
@@ -110,8 +110,13 @@ The table agreed with these, all on one computer with x86-64:
 | System | Kernel | Last compared | Where | Tests |
 |---|---|---|---|---|
 | Ubuntu 26.04 LTS | 7.0.0-56.56 | 2026-12-26 | the computer itself | all (`tests/all.sh`) |
-| Ubuntu 26.10 | 7.3.0-23.23 | 2026-12-27 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
-| Fedora 45 | 7.3.11-300.fc45 | 2026-12-27 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
+| Ubuntu 26.10 | 7.3.0-23.23 | 2026-12-28 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
+| Fedora 45 | 7.3.11-300.fc45 | 2026-12-28 | virtual machine | only the comparison (`tests/linux/vm.sh`) |
+| Amazon Linux 2023 | 6.18.65-135.196.amzn2023 | 2026-12-28 | virtual machine | the comparison (`tests/linux/vm.sh`), without what `confine` promises; the others once by hand, those with `confine` with it taken out |
+
+**On 6.18 `confine` always fails**, with error 95: only since 7.0 can Linux do it for all threads at once, and for one thread alone it would be no protection. The rest of the table holds. A program that ends when `confine` fails, as `programs/Calendar/` and `programs/Status/` do, does not start there. If you go on without it, let systemd or the container keep the program away from other files.
+
+What a file system answers can differ too: on XFS, `rename` over a directory that is not empty is error 17 and not 39. The comparison in Amazon Linux runs on XFS.
 
 ## Limits
 
@@ -121,7 +126,7 @@ The table agreed with these, all on one computer with x86-64:
 - `spawn` (starting another program) and `confine` (landlock) are one function in `sys.c` that makes several system calls. Their order is not part of the proof.
 - `thread` starts a thread that runs a `Duty`, and `crew` makes the line over which it gets jobs (`hand`, `nextJob`) and gives answers (`report`, `reports`). `reports` never waits: the `bell`, an eventfd, is readable when there is something. That threads which are safe by themselves are safe together, in whatever order their calls come, is proved in `Threads.lean`. Each begins with nothing open, and what it opens is its own, until it goes to another one with a job or an answer. The instance `Carried` says what is open in these. The table lets it go only if it is as `Carried` says and epoll does not watch it any more (`epollCtl` with `.remove`), and whoever gets it has it in just that state. On the way nobody has it. The proof takes one call at a time, as the kernel does with its table of what is open. The line itself is C with a lock, and `tests/linux/races.sh` looks for mistakes in it. Lean's own `Task` makes calls that the table does not know, so it is not used.
 - A signal is written into a pipe by a handler. The end that it writes to is not in the table.
-- **It is for Linux 7.0 and later.** Much of it should work before that, but it was not tried, and the version is not looked at. `confine` is an error on a kernel that cannot do it for all threads, which is any before 7.0.
+- **It is for Linux 7.0 and later, and for 6.18 without `confine`.** Much of it should work on others before 7.0, but that was not tried, and the version is not looked at. `confine` is an error on a kernel that cannot do it for all threads, which is any before 7.0.
 - Only what is opened by the calls here is in the table. Files opened with Lean's own `IO` (such as `IO.FS.Handle`) are not: nothing is checked or proved about them, and `reach` does not limit them.
 - Unless something else is said, the name of a file leads nowhere but below the directory where the program runs. With `(reach := .anywhere)` it can be any. The call says which of the two it is.
 - There is no event loop for many connections here. `import Tsunagi` has one (`Tsunagi/README.md`).

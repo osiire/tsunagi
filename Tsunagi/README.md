@@ -32,7 +32,7 @@ tsu main
   finish
 ```
 
-Take the package in `lakefile.toml`, with an executable whose root is this file. A web server takes `tsunagi-http` instead, which brings this one along: see `http/README.md`, also for clients that ask more than once. It needs Linux 7.0 or later, `cc` and the headers of libc (`libc6-dev`). The version of Lean is in `lean-toolchain`. `programs/` is a project of this kind.
+Take the package in `lakefile.toml`, with an executable whose root is this file. A web server takes `tsunagi-http` instead, which brings this one along: see `http/README.md`, also for clients that ask more than once. It needs Linux 7.0 or later (or 6.18, but [without `confine`](Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). The version of Lean is in `lean-toolchain`. `programs/` is a project of this kind.
 
 ```toml
 [[require]]

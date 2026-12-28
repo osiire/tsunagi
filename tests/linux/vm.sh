@@ -1,12 +1,13 @@
 #!/bin/sh
 # Compares the table with the newest kernels of other systems, in virtual machines: `real.sh` there, then 24 more seeds.
-# `vm.sh SYSTEM...`, by default `ubuntu:stonking fedora:45`; also what is not released yet, such as `fedora:rawhide`.
+# `vm.sh SYSTEM...`, by default `ubuntu:stonking fedora:45 amazon:6.18`; also what is not released yet, such as `fedora:rawhide`.
+# For `amazon`, which is Amazon Linux 2023, the version is that of the kernel. The 24 seeds run on XFS there.
 # Not part of `tests/all.sh`. Needs KVM, ssh, curl, python3 and qemu-system-x86 qemu-utils genisoimage, but not root.
-# Images, about 1 GB each, stay in CACHE (by default ~/.cache/tsunagi-vm). REAL: Real.lean, already compiled.
+# Images, 1 to 2 GB each, stay in CACHE (by default ~/.cache/tsunagi-vm). REAL: Real.lean, already compiled.
 # Each machine has 4 processors and 4 GB, and can only be reached from this computer. It is gone afterwards.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; cache=${CACHE:-$HOME/.cache/tsunagi-vm}; low="nice -n 19 ionice -c3"
-[ $# -gt 0 ] || set -- ubuntu:stonking fedora:45
+[ $# -gt 0 ] || set -- ubuntu:stonking fedora:45 amazon:6.18
 for p in qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen curl python3; do command -v $p > /dev/null || { echo "FAIL no $p"; exit 1; }; done
 [ -w /dev/kvm ] || { echo "FAIL /dev/kvm cannot be used"; exit 1; }
 mkdir -p "$cache" && d=$(mktemp -d "$cache/run.XXXXXX") || exit 1
@@ -36,7 +37,9 @@ image() { # KIND VERSION
       sums=$(get "$u/" 2> /dev/null | grep -o 'Fedora-Cloud[^"<> ]*CHECKSUM' | head -n 1)
       [ -n "$sums" ] && line=$(get "$u/$sums" | grep '^SHA256 (Fedora-Cloud-Base-Generic-.*\.qcow2)') && break
     done; sum=${line##* }; file=${line#*(}; file=${file%%)*} ;;
-  *) echo "FAIL $1 is not known, only ubuntu and fedora"; return 1 ;;
+  amazon) u=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm
+    line=$(get "$u/SHA256SUMS" | grep 'x86_64\.xfs\.gpt\.qcow2$'); sum=${line%% *}; file=${line##* } ;;
+  *) echo "FAIL $1 is not known, only ubuntu, fedora and amazon"; return 1 ;;
   esac
   [ ${#sum} = 64 ] || { echo "FAIL no image of $1 $2"; return 1; }
   image="$cache/$(echo "$sum" | cut -c1-16)-$file"
@@ -52,19 +55,21 @@ machine() { # KIND VERSION, in a directory of its own, `m`
   printf 'instance-id: %s\nlocal-hostname: %s\n' "$1" "$1" > "$m/meta-data"
   printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat "$d/key.pub")" > "$m/user-data"
   genisoimage -quiet -o "$m/seed.iso" -V cidata -J -r "$m/user-data" "$m/meta-data" || return 1
-  qemu-img create -q -f qcow2 -F qcow2 -b "$image" "$m/disk" 20G || return 1
+  qemu-img create -q -f qcow2 -F qcow2 -b "$image" "$m/disk" 40G || return 1
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   $low qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 4096 -display none -monitor none -serial "file:$m/console" \
     -drive "file=$m/disk,if=virtio" -drive "file=$m/seed.iso,if=virtio,format=raw,readonly=on" \
     -netdev "user,id=n,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=n,romfile= < /dev/null > "$m/qemu" 2>&1 &
   echo $! > "$m/pid"
-  in="ssh -q -i $d/key -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=4 $1@127.0.0.1"
+  login=$1; [ "$1" != amazon ] || login=ec2-user
+  in="ssh -q -i $d/key -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=4 $login@127.0.0.1"
   up "" || return 1
   before=$($in 'cat /proc/sys/kernel/random/boot_id')
   # The newest kernel that the system has.
   case $1 in
   ubuntu) $in 'cloud-init status --wait > /dev/null; sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -y -o DPkg::Lock::Timeout=60 install linux-image-virtual' ;;
   fedora) $in 'sudo dnf -q -y upgrade --refresh kernel-core kernel-modules-core && { command -v script || sudo dnf -q -y install util-linux-script; }' ;;
+  amazon) $in "cloud-init status --wait > /dev/null; sudo dnf -q -y install kernel$2 && { command -v script || sudo dnf -q -y install util-linux; } && sudo grubby --set-default \$(ls /boot/vmlinuz-$2.* | sort -V | tail -n 1)" ;;
   esac > "$m/log" 2>&1 < /dev/null || { echo "FAIL the kernel cannot be updated"; tail -n 8 "$m/log"; return 1; }
   # When it goes down, a connection may just go silent. So this and `up` have a limit.
   timeout 10 $in 'sudo systemctl --no-block reboot' < /dev/null; up "$before" || return 1
