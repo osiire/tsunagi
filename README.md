@@ -77,6 +77,19 @@ Each has a directory of its own, which begins at `Main.lean`:
 
 [`LIMITS.md`](LIMITS.md) says what is missing, and what was not tried yet.
 
+## Is it fast enough?
+
+One thread on one efficiency core of an i9-13900KF, with 64 connections that ask again and again:
+
+| Each answer | A second | 99% within |
+|---|---|---|
+| a short text | 38,800 | 2.6 ms |
+| ten objects as JSON | 25,700 | 3.9 ms |
+| one row from PostgreSQL, as JSON | 14,000 | 4.7 ms |
+| one row added to PostgreSQL | 12,100 | 7.2 ms |
+
+The program takes about 14 MB of memory. On the same core, `net/http` of Go gives 73,300 short texts and 61,900 JSON answers a second, so this is about half as fast, or a little less. All connections are served by one thread, and more cores do not make it faster yet. With 512 connections, a few answers still take longer than 0.2 seconds.
+
 ## What is checked, and what is proved
 
 What a program does with the kernel is checked before it runs. What it opens, it must close. Every answer that Linux can give has to be handled. If something is forgotten, Lean says so at that line, and there is no program.
