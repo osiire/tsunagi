@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """real.py [IMAGE]: the same with the real PostgreSQL, in Docker, which must have the image already (`postgres:18` if nothing is said).
 Not part of `tests/all.sh`. The server can only be reached from this computer, and is gone afterwards."""
-import concurrent.futures, os, random, subprocess, sys, tempfile, threading, time
+import concurrent.futures, http.client, os, random, signal, socket, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/.."); import build
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "postgres:18"; NAME = f"tsunagi-postgres-{os.getpid()}"; PASSWORD = "pen cil,=x"; failed = 0
 HEAD = "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.Tls\npublic section\nopen Tsunagi\n"
@@ -17,16 +17,18 @@ def wait():
     return False
 q = lambda sql, *v: "\t".join(["q", sql, *v])
 with tempfile.TemporaryDirectory() as d:
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with socket.socket() as s: s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
         os.mkdir(d + "/socket"); os.chmod(d + "/socket", 0o777); os.chmod(d, 0o755)
         ask_ = pool.submit(build.build, d, "ask", open(os.path.dirname(os.path.abspath(__file__)) + "/Ask.lean").read(), HEAD)
         db_ = pool.submit(build.build, d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/Db.lean").read(), HEAD)
         listen_ = pool.submit(build.build, d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/Listen.lean").read(), HEAD)
+        line_ = pool.submit(build.build, d, "line", open(os.path.dirname(os.path.abspath(__file__)) + "/Line.lean").read().replace("PORT", str(PORT)), HEAD.replace("public section", "public import TsunagiHttp\npublic section"))
         ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger/Main.lean").read(), "")
         r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:
-        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result())]:
+        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result()), ("the program with a line", line_.result())]:
             check(n, ok, out)
         if failed: sys.exit(1)
         check("the server", wait()); there = docker("port", NAME, "5432").stdout.split("\n")[0]; print("    " + sql("select version()"))
@@ -134,6 +136,24 @@ with tempfile.TemporaryDirectory() as d:
             l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
         out = plan("setting statement_timeout", "setting application_name", "setting TimeZone", POOL="1"); check("the settings of the pool", out == "done [50s] 0\ndone [plans] 0\ndone [UTC] 0\n", out)
         out = plan("setting statement_timeout"); check("and none without it", out == "done [0] 0\n", out)
+        # Whoever wants a connection waits in a line. With one connection, all are served as they came, and whoever gives up or finds a broken connection holds nobody up.
+        def lined(most): return subprocess.Popen([d + "/line"], env={"MOST": str(most), "DATABASE": there, "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": PASSWORD})
+        line = lined(1)
+        def sleeps(ms, seconds, after=0):
+            time.sleep(after); c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30); c.request("GET", f"/{ms}/{seconds}"); a = c.getresponse().read().decode(); t = time.time(); c.close(); return a, t
+        with concurrent.futures.ThreadPoolExecutor(40) as pool:
+            time.sleep(.5); sleeps(0, 5)
+            l = [f.result() for f in [pool.submit(sleeps, 400 if i == 0 else 20, 20, i * .05) for i in range(30)]]; check("the pool serves them as they came", {a for a, _ in l} == {"rows"} and l == sorted(l, key=lambda x: x[1]), [sorted(x[1] for x in l).index(t) for _, t in l])
+            l = [f.result() for f in [pool.submit(sleeps, *x) for x in ((1700, 5), (0, 1, .1), (0, 1, .2), (0, 5, .3), (0, 5, .4))]]; check("whoever gives up holds nobody up", [a for a, _ in l] == ["rows", "none", "none", "rows", "rows"] and l[4][1] - l[0][1] < .3, l)
+            sql("select pg_terminate_backend(pid) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()"); time.sleep(.1)
+            l = [f.result() for f in [pool.submit(sleeps, 20, 5, i * .01) for i in range(10)]]; check("nor does a connection that broke", {a for a, _ in l} == {"rows"}, l)
+            f = [pool.submit(sleeps, 1000, 5)] + [pool.submit(sleeps, 0, 5, .2 + i * .01) for i in range(5)]; time.sleep(.6); sql("select pg_terminate_backend(pid) from pg_stat_activity where query like '%pg_sleep%' and pid <> pg_backend_pid()")
+            l = [x.result()[0] for x in f]; check("nor one that breaks while others wait", l[0] in ("lost", "refused") and l[1:] == ["rows"] * 5, l)
+            # Two connections come back in the same moment. Both who wait must hear of it, and not only the first.
+            line.kill(); line.wait(); line = lined(2); time.sleep(.5)
+            f = [pool.submit(sleeps, *x) for x in ((500, 5), (500, 5), (1500, 5, .2), (0, 5, .3))]; time.sleep(.4); os.kill(line.pid, signal.SIGSTOP); os.waitpid(line.pid, os.WUNTRACED); time.sleep(.6); os.kill(line.pid, signal.SIGCONT)
+            l = [x.result() for x in f]; check("two connections at once are for two", {a for a, _ in l} == {"rows"} and l[3][1] < l[2][1] - 1, l)
+        line.kill(); line.wait()
         # What people write is a value, whatever it is.
         evil = "'); drop table purse; --"; out = plan("add " + evil.replace(" ", "\u00a0") + " 1", "all"); check("nobody can write SQL", evil.replace(" ", "\u00a0") in out and "refused" not in out and sql("select count(*) from purse") == "6", out)
         sql("delete from purse where name like '%drop%'")

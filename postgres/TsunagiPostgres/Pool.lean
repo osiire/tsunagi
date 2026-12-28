@@ -2,6 +2,7 @@ module
 public import TsunagiPostgres.Client
 public import TsunagiPostgres.Listen
 public import TsunagiPostgres.Door
+public import Std.Data.TreeSet
 /-! Connections that are used again. To make one takes time, and PostgreSQL allows only some (100, if nothing else is said). So a server with
 many clients calls `setUpPool` once, and then asks with `poolQuery` and `poolBegin`: they take a connection, and give it back themselves. Nobody
 gets one into their hands, so nobody can forget to give it back, also not after an error.
@@ -34,9 +35,24 @@ tsu pool idle of ready most 100
 /-- before all else, and once. It does not connect yet -/
 tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server_)
 
-/-- Who waits for a connection is told with this number. If somebody else takes the same, the one or the other is only woken for nothing. -/
-def bell : Nat := 5432_5432
-tsu function theBell -> ok (key : nat) := ok bell
+/-! Whoever wants a connection takes a ticket, and only the one with the lowest may take a connection or make one. So they are served as they came, and nobody is woken for nothing.
+Whoever gives something back wakes the first, and whoever leaves the line wakes the next, for there may be more. -/
+
+structure Line where
+  next : Nat := 0
+  waiting : Std.TreeSet Nat := ∅
+tsu cell line : Line := {}
+/-- The first in the line is told with this number and the ticket. If somebody else takes the same, the one or the other is only woken for nothing. -/
+def bell : Nat := 5432_5432_0000_0000
+def Line.first (l : Line) : Nat := bell + l.waiting.min?.getD l.next
+tsu function comeIn -> ok (ticket : nat) writes line := ok line.next ⟨line.next + 1, line.waiting.insert line.next⟩
+/-- to the old place -/
+tsu function comeBack (ticket : nat) -> ok writes line := ok { line with waiting := line.waiting.insert ticket }
+tsu function myTurn (ticket : nat) -> yes | no (key : nat) reads line := if line.waiting.min? == some ticket then yes else no (bell + ticket)
+tsu function myBell (ticket : nat) -> ok (key : nat) := ok (bell + ticket)
+tsu function goOut (ticket : nat) -> ok (key : nat) writes line :=
+  let line := { line with waiting := line.waiting.erase ticket }; ok line.first line
+tsu function theBell -> ok (key : nat) reads line := ok line.first
 tsu function oneMore -> ok (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | full | bad (why : text) reads server writes connections :=
   match server with
   | none => bad "postgres.setUpPool was not called" connections
@@ -53,35 +69,50 @@ tsu part poolLess -> done
   tell
   return done
 tsu part poolGive (conn : ready) -> done
-  theBell
-  idle.put it=conn
+  idle.put it=conn key=0
     | full =>
       postgres.close
       poolLess
       return done
+  theBell
   tell
   return done
 
 tsu function usedBefore -> ok (old : Bool) := ok true
 tsu function justMade -> ok (old : Bool) := ok false
 tsu function wasOld (old : Bool) -> yes | no := if old then yes else no
+/-- out of the line, and the next one may look -/
+tsu part leave (ticket : nat) -> done
+  goOut
+  tell
+  return done
 /-- `old`: it was used before, so it may have broken without anybody knowing -/
 tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : text)
   after seconds=wait
-  theBell
+  comeIn
   repeat
-    idle.take it=conn
-      | ok => postgres.look
-          | gone => poolLess; continue
+    myTurn
+      | no =>
+        isOver
+          | yes => leave; noneFree; return none
+        waitTold
+          | told | timeout => continue
+    idle.take it=conn key=0
+      | ok =>
+        leave
+        postgres.look
+          | gone => comeBack; poolLess; continue
           | ok => usedBefore; return ok
       | none =>
         oneMore
-          | bad => return none
+          | bad => leave; return none
           | full =>
             isOver
-              | yes => noneFree; return none
+              | yes => leave; noneFree; return none
+            myBell
             waitTold
               | told | timeout => continue
+        leave
         postgresDoor.go seconds=wait
           | failed => poolLess; return none
         agreeWith seconds=wait

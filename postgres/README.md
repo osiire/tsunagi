@@ -135,7 +135,7 @@ With the settings of the program in a file (`tsu config`, see `../Tsunagi/README
 - `settings := [("statement_timeout", "5000"), ("application_name", "shop")]` in the `Server` are settings of PostgreSQL that every connection of the pool begins with, and those of `poolListen` too. A `set` in a `poolQuery` would change only the one connection that it happens to get. If the server does not know one, there is no connection, and `none` says why. `client_encoding`, `bytea_output`, `DateStyle` and `TimeZone` cannot be set, as the reading of values hangs on them.
 - `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
 - `none`: there was no connection within `seconds`, so nothing was done. `lost` and `unknown` are as above.
-- There are never more than `most` connections, and at most 100. Who wants one more waits. In a transaction, do not ask for a second one: if all do that, all wait for each other until the time is over.
+- There are never more than `most` connections, and at most 100. Who wants one more waits, and all are served in the order in which they came. In a transaction, do not ask for a second one: if all do that, all wait for each other until the time is over.
 - Before one is used again, it is looked whether the server has ended it. So after a new start of PostgreSQL the program simply goes on.
 - What `set` or a temporary table leaves behind in a connection, the next one finds there.
 
