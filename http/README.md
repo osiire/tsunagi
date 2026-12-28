@@ -1,6 +1,6 @@
 # HTTP for Tsunagi
 
-HTTP/1.1 for servers. Clients can stay and ask again, send bodies of any size, also in chunks, and get files, or only what they do not have of them. There is no HTTP/2. `tsunagi` itself knows nothing of HTTP, so another package can do it in another way.
+HTTP/1.1 for servers, and for who asks them. Clients can stay and ask again, send bodies of any size, also in chunks, and get files, or only what they do not have of them. There is no HTTP/2. `tsunagi` itself knows nothing of HTTP, so another package can do it in another way.
 
 ```toml
 [[require]]
@@ -16,7 +16,8 @@ This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/READ
 |---|---|
 | `public import TsunagiHttp` | `http` |
 | `public import TsunagiHttp.Https` | also `https`, the same over TLS, for connections from `tlsServer.agree` |
-| `public import TsunagiHttp.Get` | `httpClient.get`: something small from another server, without TLS |
+| `public import TsunagiHttp.Get` | `httpClient.get`: only a page from another server, without TLS. Most often `httpClient.ask` is better |
+| `public import TsunagiHttp.AskPlain` | `httpClient.ask`: asks another server without TLS, such as one on this computer, and gives its whole answer |
 | `public import TsunagiHttp.Ask` | `httpsClient.ask`: asks another server over TLS, such as an API, and gives its whole answer |
 | `public import TsunagiHttp.Revocation` | `revocation.check`: whether the certificate of the other side was called back |
 
@@ -291,12 +292,14 @@ tsu function numberIn (reply : httpsClient.Reply) -> ok (number : nat) | refused
   numberIn
 ```
 
-- `ask` needs a `trust`: make it once at the beginning, with `trustIn` and the file of this computer, `/etc/ssl/certs/ca-certificates.crt`. The certificate must be good, and it must be known that it was not called back.
-- A `Request` is `{ url := "https://..." }`, with a `method` (`GET` if nothing is said), `headers` and a `body`. `.json url value`, `.form url fields`, `r.with name value` and `r.bearer token` make the usual ones; `.json url value "PUT"` has another method.
+- Without TLS it is `httpClient.ask`, from `TsunagiHttp.AskPlain`. It takes no `trust`, and all else is the same, also the types: `httpClient.Request` and `httpsClient.Request` are one. **Anybody on the way can read and change what goes over it**, also a token, so it is for this computer and for networks that you trust. Each of the two takes only its own kind of address, `http://` or `https://`: with the other kind it is `notAsked`.
+- `httpsClient.ask` needs a `trust`: make it once at the beginning, with `trustIn` and the file of this computer, `/etc/ssl/certs/ca-certificates.crt`. The certificate must be good, and it must be known that it was not called back.
+- A `Request` is `{ url := "https://..." }` (or `http://`), with a `method` (`GET` if nothing is said), `headers` and a `body`. `.json url value`, `.form url fields`, `r.with name value` and `r.bearer token` make the usual ones; `.json url value "PUT"` has another method.
 - What comes from outside goes into an address only through `http.fieldText`, or `http.fieldsText [("q", q)]` for all that stands after the `?`. A header with the end of a line in it, or with letters outside of ASCII, is not sent: then it is `notAsked`, and the text does not show the value.
 - A `Reply` has `status`, `headers` (names in small letters) and `body`, and also `good` (the status begins with 2), `header "location"` and `json`. An answer with a bad status is `got` too. One that names another place is not followed.
 - `notAsked`: nothing was sent, so the program can ask again. `failed`: something was sent and no whole answer came, so **nobody knows whether it was done**. Ask again only for what may be done twice, or with a key that the other side knows it by. Nothing asks again by itself. Both have a `text` for people.
 - `seconds` is for each step: to connect, to agree, for each list, to send, and for all of the answer.
+- If an answer does not say how long it is, it ends with the connection. Over TLS one that was cut off there is `failed`. Without TLS nobody can tell, and it is `got`.
 - Each request has a connection of its own.
 
 ## Was the certificate called back?

@@ -1,6 +1,6 @@
 name = "tsunagi-http"
 version = "0.1.0"
-description = "A web server's side of HTTP/1.1 for Tsunagi, also over TLS"
+description = "HTTP/1.1 for Tsunagi, for servers and for who asks them, also over TLS"
 keywords = ["linux", "http", "networking"]
 license = "Apache-2.0"
 defaultTargets = ["TsunagiHttp"]

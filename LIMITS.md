@@ -52,7 +52,7 @@
 - `http` packs in other threads, from 1000 bytes on. So each program that answers with `http.reply`, `replyFile` or `replyStream` starts these threads, four if nothing is said, even if it packs nothing, and at least one. If all of them are busy, for example with a slow `apart` of the program, whoever wants something packed waits.
 - `http.drain` cannot tell a client in the middle of its answer that the connection will end after it, if the answer had begun before. If that client asks again in this very moment, it gets no answer. The same holds for one that asks again just as it is let go. Browsers then ask once more by themselves, but not for a `POST`. An answer in pieces that waits in `http.waitTold` is cut off, whatever is in it. `serving` counts tasks of `serve`, and not those that they began with `split`.
 - `http.waitTold` notices at once that a client has closed the connection. That a computer has vanished without a word, such as a telephone without a network, is seen only when something is sent to it, and then only after some time. A client that ends its side and still listens (`nc -N`) counts as gone. Each browser that listens holds one of the places of `serve`.
-- HTTP for who asks (`httpClient.get`, `programs/Fetch/Main.lean`) is HTTP/1.0, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy/Main.lean` and `http.relay` also end the connection after each answer.
+- `httpClient.get` and `programs/Fetch/Main.lean` ask with HTTP/1.0, only with `GET`, with one request for each connection, and does not follow an answer that names another place. `programs/Proxy/Main.lean` and `http.relay` also end the connection after each answer.
 - To answer a request from `http.readHead` that was not read to its end, take `http.refuse` and not `http.answer`, or the client may see an error instead. The types do not ask for this. With `http.nextRequest` the library sees to it.
 - `http` knows what Linux took of an answer, not what the client has read. If the client goes in the middle of a piece, `bytes` leaves out that piece as a whole, and an answer from `http.reply` is mostly one piece. The parts for one request to a connection (`http.answer`, `http.sendFile` and so on) do not say it at all.
 - `problem.safeText` in `postgres` goes by the code. A function in the database that raises an error of its own with a code of PostgreSQL's can still put a value into its message.
@@ -76,13 +76,14 @@
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.
 
-## Asking other servers over TLS (`httpsClient.ask`)
+## Asking other servers (`httpClient.ask`, `httpsClient.ask`)
 
 - Each request has a connection of its own, so each pays for the agreement anew. Nothing asks again by itself, not even what was not sent.
 - Requests and answers are in memory as a whole. There is no way to send or take one in pieces, no HTTP/2, no proxy, and what is packed (gzip) is not asked for and not unpacked.
 - An answer that comes before all of a long body has gone out is not read. If the server closes then, it is `failed`, and its status is lost.
 - We cannot show a certificate of our own (mTLS).
-- It was tried with servers that are made in `tests/ask.py`, and not yet with a real API.
+- Without TLS, an answer that does not say how long it is may have been cut off, and nobody notices.
+- Both were tried with servers that are made in `tests/ask.py`, and not yet with a real API.
 
 ## Login with Entra ID
 
