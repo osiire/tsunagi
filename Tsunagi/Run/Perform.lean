@@ -524,8 +524,8 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← remove name.1.toUTF8 false with
     | .ok _ => return .did ⟨0, ()⟩
     | .error e => return .did (if e == 2 then ⟨1, ()⟩ else ⟨2, .of e, ()⟩)
-  | _, .bindTo, (a, _) => do
-    match ← bindTo a.ip a.port sendBuffer with
+  | _, .bindTo share, (a, _) => do
+    match ← bindTo a.ip a.port sendBuffer share with
     | .ok fd => return .did ⟨0, { fd }, ()⟩
     | .error e => return .did ⟨1, .of e, ()⟩
   | _, .udpAt, (a, _) => do
@@ -1600,10 +1600,10 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     cases r
     · cases h; simp only; split <;> exact good_same once rfl trivial
     · obtain ⟨free, rfl⟩ := h; exact good_new _ free rfl ⟨⟨_, Kernel.set_same .., rfl, rfl, nothing⟩, trivial⟩
-  case bindTo =>
+  case bindTo share =>
     obtain ⟨a, _⟩ := e
     simp only [perform.eq_def, Talk.safe_bind']
-    refine Talk.safe_mono (bindTo_safe _ _ _) fun r k' h => ?_
+    refine Talk.safe_mono (bindTo_safe _ _ _ _) fun r k' h => ?_
     cases r
     · cases h; exact good_same once rfl trivial
     · obtain ⟨free, rfl⟩ := h; exact good_new _ free rfl ⟨⟨_, Kernel.set_same .., rfl, rfl, nothing⟩, trivial⟩

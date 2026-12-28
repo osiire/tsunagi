@@ -111,6 +111,8 @@ use that we know has an entry of its own. The numbers are in `sys.c`, or next to
 inductive SocketOption
   /-- SO_REUSEADDR: the port may still have old connections. -/
   | reuse
+  /-- SO_REUSEPORT: other programs of the same user that say so too can have the same port, and Linux gives each new connection to one of them. -/
+  | share
   | sendBuffer (bytes : UInt32)
   | receiveBuffer (bytes : UInt32)
   /-- TCP_NODELAY: small pieces go out at once. -/
@@ -126,7 +128,7 @@ inductive SocketOption
   deriving DecidableEq, Repr
 /-- The level, the option and the value. -/
 def SocketOption.numbers : SocketOption → UInt32 × UInt32 × UInt32
-  | .reuse => (1, 2, 1) | .sendBuffer n => (1, 7, n) | .receiveBuffer n => (1, 8, n) | .noDelay => (6, 1, 1) | .keepAlive => (1, 9, 1)
+  | .reuse => (1, 2, 1) | .share => (1, 15, 1) | .sendBuffer n => (1, 7, n) | .receiveBuffer n => (1, 8, n) | .noDelay => (6, 1, 1) | .keepAlive => (1, 9, 1)
   | .keepIdle n => (6, 4, n) | .keepInterval n => (6, 5, n) | .keepCount n => (6, 6, n)
 
 /-- prctl. None of these can be taken back but the name. -/

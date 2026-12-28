@@ -360,9 +360,12 @@ def one (broken : Nat) (base : Nat) (big : ByteArray) : Test Unit := do
   if kind < 2 then other broken else if kind == 2 then more broken port else
   match ← IO.rand 0 38 with
   | 0 | 1 => ask broken (.socket ((← IO.rand 0 1) == 0) ((← IO.rand 0 1) == 0))
-  | 2 => ask broken (.setOption fd (← pick #[.reuse, .sendBuffer 4096, .receiveBuffer 1])) s!"{fd}"
+  | 2 => ask broken (.setOption fd (← pick #[.reuse, .share, .sendBuffer 4096, .receiveBuffer 1])) s!"{fd}"
   -- SO_REUSEADDR, or old connections keep the port for a minute, and there would soon be no new ones.
-  | 3 | 4 => let f ← inState (·.phase == .fresh); ask broken (.setOption f .reuse); let a ← somewhere w f; ask broken (.bind f a port) s!"{a.text}, {port}"
+  | 3 | 4 =>
+    let f ← inState (·.phase == .fresh); ask broken (.setOption f .reuse)
+    if (← IO.rand 0 3) == 0 then ask broken (.setOption f .share)
+    let a ← somewhere w f; ask broken (.bind f a port) s!"{a.text}, {port}"
   | 5 | 6 => ask broken (.listen (← inState (·.phase == .bound)) (.ofNat (← IO.rand 0 4)))
   | 7 => ask broken (.setNonblocking fd) s!"{fd}"
   | 8 | 9 | 10 => let l ← inState (·.phase == .listening); ask broken (.accept l) s!"{l}"

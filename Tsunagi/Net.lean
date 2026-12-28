@@ -27,6 +27,14 @@ tsu part listenAt (address : address) -> ok (socket : listener) | failed (why : 
     | err => close it=socket; return failed
   return ok
 
+/-- the same as `listenAt`, but other programs of the same user that call this too can listen at the same address. Linux gives each new connection to one of them, and it stays there -/
+tsu part listenShared (address : address) -> ok (socket : listener) | failed (why : reason)
+  bindShared
+    | err => return failed
+  listen queue=128
+    | err => close it=socket; return failed
+  return ok
+
 tsu function everyAddress (port : nat) -> ok (all : address, four : address) | bad (why : reason) :=
   if port ≥ 65536 then bad .impossible else ok ⟨.six 0 0 0, .ofNat port⟩ ⟨.four 0, .ofNat port⟩
 /-- `yes`: this computer runs without IPv6 (EAFNOSUPPORT) -/

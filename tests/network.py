@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""network.py PORT: IPv6, options of connections, who the other side is, UDP as a server, and tasks that only wait."""
+"""network.py PORT: IPv6, a port that programs share, options of connections, who the other side is, UDP as a server, and tasks that only wait."""
 import build, os, shutil, socket, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); failed = 0
 PROGRAM = '''tsu cell ticks : nat := 0
@@ -102,6 +102,44 @@ tsu main
   close it=conn
   finish
 '''.replace("PORT", str(PORT))
+# Its arguments are its name, which everybody hears who connects, how to listen, and where.
+SHARED = '''tsu function place (arguments : texts) -> shared (name : text, text : text) | alone (name : text, text : text) | bad := match arguments with | [name, "shared", a] => shared name a | [name, _, a] => alone name a | _ => bad
+tsu function bytesOf (name : text) -> ok (data : bytes) := ok name.toUTF8
+tsu main
+  arguments
+    | err => exit status=2
+  place
+    | bad => exit status=2
+    | shared =>
+      address
+        | bad => exit status=2
+      net.listenShared
+        | failed => exit status=1
+    | alone =>
+      address
+        | bad => exit status=2
+      net.listenAt
+        | failed => exit status=1
+  serve most=99
+    | err => close it=socket; exit status=1
+  bytesOf
+  net.sendAll seconds=5
+    | failed => close it=conn; finish
+  close it=conn
+  finish
+'''
+def shared(d):
+    def start(name, how, host): p = subprocess.Popen([d + "/shared", name, how, f"{host}:{PORT}"]); time.sleep(.3); return p
+    def ask(host):
+        with socket.create_connection((host.strip("[]"), PORT), 3) as s: return s.recv(9).decode()
+    for host in ("127.0.0.1", "[::1]"):
+        l = [start(n, "shared", host) for n in "ab"]
+        try:
+            got = [ask(host) for _ in range(200)]; check(f"two programs share a port at {host}", set(got) == {"a", "b"} and min(got.count("a"), got.count("b")) > 40, (got.count("a"), got.count("b"), [p.poll() for p in l]))
+            c = start("c", "alone", host); check("nobody gets it who does not say so", c.poll() == 1, c.poll()); c.kill(); c.wait()
+            l[0].kill(); l[0].wait(); got = {ask(host) for _ in range(50)}; check("when one has gone, the other has all", got == {"b"}, got)
+        finally: [p.kill() for p in l]; [p.wait() for p in l]
+        p = start("a", "alone", host); c = start("b", "shared", host); check("nor from one who does not share", p.poll() is None and c.poll() == 1, (p.poll(), c.poll())); [(x.kill(), x.wait()) for x in (p, c)]
 def six(d):
     def run(place, talk, front=()):
         p = subprocess.Popen([*front, d + "/six", place], stderr=subprocess.PIPE, start_new_session=True)
@@ -161,4 +199,6 @@ with tempfile.TemporaryDirectory() as d:
     finally: p.kill(); p.wait()
     ok, out = build.build(d, "six", SIX); check("builds", ok, out)
     if ok: six(d)
+    ok, out = build.build(d, "shared", SHARED); check("builds", ok, out)
+    if ok: shared(d)
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

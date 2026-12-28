@@ -57,7 +57,7 @@ A call is here if there is a use for it in the table, and not with all that it c
 |  | `getdents64 mkdirat unlinkat rename renameat2 fstatfs` | `list makeDir remove rename move space` |  |
 | Network | `socket bind listen accept4 connect shutdown` | `socket udp localSocket bind bindUdp bindLocal listen accept connect connectLocal endSending` | TCP and UDP over IPv4 and IPv6, and streams inside of the computer (`AF_UNIX`). `shutdown` only for sending |
 |  | `sendto recvfrom getpeername` | `send recv sendTo receiveFrom peer peerAddress` |  |
-|  | `setsockopt getsockopt` | `setOption problem peerUser` | `SO_REUSEADDR SO_SNDBUF SO_RCVBUF TCP_NODELAY SO_KEEPALIVE` and the times for it, `IPV6_V6ONLY`; to read, `SO_ERROR SO_PEERCRED` |
+|  | `setsockopt getsockopt` | `setOption problem peerUser` | `SO_REUSEADDR SO_REUSEPORT SO_SNDBUF SO_RCVBUF TCP_NODELAY SO_KEEPALIVE` and the times for it, `IPV6_V6ONLY`; to read, `SO_ERROR SO_PEERCRED` |
 | Waiting | `epoll_create1 epoll_ctl epoll_wait` | `epollCreate epollCtl epollWait` |  |
 |  | `inotify_init1 inotify_add_watch` | `notices watchDir` | Directories only |
 | Programs and signals | `clone execve dup2 pipe2` | `spawn pipe` | `clone` and not `clone3`, which the filters of Docker and Kubernetes forbid |

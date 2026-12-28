@@ -226,6 +226,25 @@ When a program is replaced by a new one, nobody should lose an answer:
 
 `../programs/Staff/Main.lean` does this, and so do the memos and the calendars.
 
+## More than one process
+
+A program does all in one thread, so it uses one core. For more, start it several times. Behind a balancer nothing is needed for that, as each has a port or a container of its own. On one computer they can also have the same port, if they listen with `net.listenShared`:
+
+    address text="0.0.0.0:80"
+      | bad => exit status=1
+    net.listenShared
+      | failed => exit status=1
+
+Linux then gives each new connection to one of them, and it stays there. They must run as the same user. Nobody starts them or watches over them but you, for example systemd. They know nothing of each other:
+
+- A cell is in one process only. What all should know belongs into a database. A program that keeps its data in memory and in a file of its own, such as `../programs/Memo/Main.lean`, must run once.
+- Each has a pool of its own, so PostgreSQL sees `most` connections for each process. Take less.
+- Each has threads of its own. `tsu threads 1` is enough for many programs then.
+- What `tsu schedule` does, each of them does. So give it to a program of its own.
+- Linux looks at the addresses and not at who has much to do. With few connections, one process may have most of them.
+- When one ends, a connection that Linux has given to it and that it has not taken yet is broken off. `http.drain` cannot help there.
+- If you start it twice by mistake, nothing says that the port is taken. So do not take `net.listenShared` where the program must run once.
+
 ## What it does without being asked
 
 - It refuses what two servers could read in two ways, since a request could be hidden in it: two lengths, a length and chunks, a space before the colon, folded lines, lines that end without CR, two `Host`. It is more strict there than nginx.

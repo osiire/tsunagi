@@ -23,17 +23,23 @@ def listenLocal (name : ByteArray) (queue : UInt32) : Talk (Except UInt32 UInt32
       | .error e => giveUp fd e
       | .ok _ => .done (.ok fd)
 
-/-- A TCP socket of the right kind at this address, where it can listen. -/
-def bindTo (ip : Ip) (port : UInt16) (buffer : UInt32) : Talk (Except UInt32 UInt32) :=
+/-- A TCP socket of the right kind at this address, where it can listen. `share`: other programs can have the same port. -/
+def bindTo (ip : Ip) (port : UInt16) (buffer : UInt32) (share : Bool := false) : Talk (Except UInt32 UInt32) :=
   .call (.socket false ip.isSix) fun
   | .error e => .done (.error e)
   | .ok fd => .call (.setOption fd .reuse) fun
     | .error e => giveUp fd e
-    | .ok _ => .call (.setOption fd (.sendBuffer buffer)) fun
-      | .error e => giveUp fd e
-      | .ok _ => .call (.bind fd ip port) fun
+    | .ok _ => if share then .call (.setOption fd .share) fun
         | .error e => giveUp fd e
-        | .ok _ => .done (.ok fd)
+        | .ok _ => rest fd
+      else rest fd
+where
+  rest (fd : UInt32) : Talk (Except UInt32 UInt32) :=
+    .call (.setOption fd (.sendBuffer buffer)) fun
+    | .error e => giveUp fd e
+    | .ok _ => .call (.bind fd ip port) fun
+      | .error e => giveUp fd e
+      | .ok _ => .done (.ok fd)
 
 /-- The same for UDP. -/
 def udpAt (ip : Ip) (port : UInt16) : Talk (Except UInt32 UInt32) :=
@@ -129,18 +135,23 @@ theorem listenLocal_safe (name : ByteArray) (queue : UInt32) :
     · exact Talk.safe_mono (giveUp_safe free rfl) fun r _ h => by obtain ⟨rfl, rfl⟩ := h; rfl
   · exact Talk.safe_mono (giveUp_safe free rfl) fun r _ h => by obtain ⟨rfl, rfl⟩ := h; rfl
 
-theorem bindTo_safe (ip : Ip) (port : UInt16) (buffer : UInt32) :
-    (bindTo ip port buffer).safe k (Opened k { phase := .bound, six := ip.isSix }) := by
+theorem bindTo_safe (ip : Ip) (port : UInt16) (buffer : UInt32) (share : Bool) :
+    (bindTo ip port buffer share).safe k (Opened k { phase := .bound, six := ip.isSix }) := by
   refine ⟨rfl, fun fd k₁ h => ?_, fun _ => rfl⟩
   obtain ⟨free, rfl⟩ := give_some h
   have at_ (o : Open) := Kernel.set_same k fd (some o)
   have up (e : UInt32) (o : Open) (c : o.phase.closable = true) :
       (giveUp fd e : Talk (Except UInt32 UInt32)).safe (k.set fd (some o)) (Opened k { phase := .bound, six := ip.isSix }) :=
     Talk.safe_mono (giveUp_safe free c) fun r _ h => by obtain ⟨rfl, rfl⟩ := h; rfl
+  have rest : (bindTo.rest ip port buffer fd).safe (k.set fd (some { phase := .fresh, six := ip.isSix })) (Opened k { phase := .bound, six := ip.isSix }) := by
+    refine ⟨by simp [may.eq_def, Kernel.is, at_, Phase.isSocket], fun _ k₁ h => ?_, fun e => up e _ rfl⟩; cases h
+    refine ⟨by simp [may.eq_def, Kernel.is, at_], fun _ k₁ h => ?_, fun e => up e _ rfl⟩
+    simp only [after.eq_def, change_at (at_ _), set_twice] at h; cases h; exact ⟨free, rfl⟩
   refine ⟨by simp [may.eq_def, Kernel.is, at_, Phase.isSocket], fun _ k₁ h => ?_, fun e => up e _ rfl⟩; cases h
-  refine ⟨by simp [may.eq_def, Kernel.is, at_, Phase.isSocket], fun _ k₁ h => ?_, fun e => up e _ rfl⟩; cases h
-  refine ⟨by simp [may.eq_def, Kernel.is, at_], fun _ k₁ h => ?_, fun e => up e _ rfl⟩
-  simp only [after.eq_def, change_at (at_ _), set_twice] at h; cases h; exact ⟨free, rfl⟩
+  dsimp only; split
+  · refine ⟨by simp [may.eq_def, Kernel.is, at_, Phase.isSocket], fun _ k₁ h => ?_, fun e => up e _ rfl⟩; cases h
+    exact rest
+  · exact rest
 
 theorem udpAt_safe (ip : Ip) (port : UInt16) :
     (udpAt ip port).safe k (Opened k { phase := .udp, nonblocking := true }) := by

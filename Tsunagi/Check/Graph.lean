@@ -272,8 +272,8 @@ inductive Act : Sig → Type
   /-- The number of the user on the other side of a connection inside of this computer. Linux vouches for it. -/
   | peerUser : Act ⟨[b "conn" .connection], [("ok", [b "conn" .connection, v "user" .nat]), ("err", [b "conn" .connection, v "why" .reason])]⟩
   /-- `socket`, `reuse` and `bind` in one, for an address of either kind: `[::1]:80` or `127.0.0.1:80` is for this computer only,
-  `[::]:80` for all, also over IPv4. -/
-  | bindTo : Act ⟨[v "address" .address], [("ok", [b "socket" .bound]), ("err", [v "why" .reason])]⟩
+  `[::]:80` for all, also over IPv4. With `share` (`bindShared`), other programs of the same user that do the same can have the port too. -/
+  | bindTo (share : Bool) : Act ⟨[v "address" .address], [("ok", [b "socket" .bound]), ("err", [v "why" .reason])]⟩
   /-- Like `socket`, `bind` and `listen`, but for this computer only and with a file instead of a port. The file stays
   when the program ends. Then it is `taken`, until somebody removes it with `removeOwnFile`. -/
   | listenLocal : Act ⟨[v "name" .ownFile], [("ok", [b "socket" .listener]), ("taken", []), ("err", [v "why" .reason])]⟩
@@ -348,7 +348,7 @@ def waits (name : String) (d : Direction) : List (String × Sigma Act) :=
 
 /-- Operations by name. If a name is there more than once, the first that fits counts. -/
 def acts : List (String × Sigma Act) :=
-  [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo⟩), ("listen", ⟨_, .listen⟩),
+  [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo false⟩), ("bindShared", ⟨_, .bindTo true⟩), ("listen", ⟨_, .listen⟩),
    ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("serveOrTold", ⟨_, .serveOrTold⟩), ("serving", ⟨_, .serving⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
    ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("offer", ⟨_, .offer .known⟩), ("offer", ⟨_, .offer .anybody⟩), ("agreed", ⟨_, .agreed .known⟩), ("agreed", ⟨_, .agreed .anybody⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
