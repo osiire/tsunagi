@@ -140,4 +140,4 @@ If you can choose the platform, take "Web". Without a secret, Entra ID cannot te
 - After the login the browser goes only to a page of this server (`backTo_ours`, proved).
 - `SameSite=Lax` keeps the cookie away from forms on other sites, but not from those on other computers of the same domain. So refuse what is `request.foreign` (see `../http/README.md`), and change nothing at a `GET`, since links from other sites do have the cookie.
 
-What is missing is in `../LIMITS.md`. The tests are `tests/oidc.py`, `tests/oidcspa.py` (`spa`), and `tests/postgres/staff.py` with a real PostgreSQL.
+With a real tenant, only one successful login with `spa` was tried so far, and the "Web" way not at all. All else was tried with an Entra ID of our own making (`tests/entra.py`). What else is missing is in `../LIMITS.md`. The tests are `tests/oidc.py`, `tests/oidcspa.py` (`spa`), and `tests/postgres/staff.py` with a real PostgreSQL.
