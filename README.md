@@ -2,18 +2,80 @@
 
 **Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
-## What is here
+## What one can do with it
 
-| Place | |
-|---|---|
-| [`http/`](http/README.md) | The package `tsunagi-http`: HTTP/1.1 for servers, also over TLS. A request must be answered, and once |
-| [`grpc/`](grpc/README.md) | The package `tsunagi-grpc`: gRPC for servers and clients, also over TLS, and what makes Lean of a `.proto` file. A call must be ended, and once |
-| [`oidc/`](oidc/README.md) | The package `tsunagi-oidc`: login with Microsoft Entra ID (OpenID Connect) for web servers, for applications registered as "Web" or as "Single-page application" |
-| [`postgres/`](postgres/README.md) | The package `tsunagi-postgres`: PostgreSQL, also over TLS, with a pool of connections. A transaction that was begun must be ended |
-| `Tsunagi/` | The words of `tsu`, the checks, what runs a program, and the proof that every program that passes the checks keeps to the table. Also `net` (TCP), `dns`, `tls`, `log`, `config` (settings), `schedule` (jobs at their times, as with cron) and `command` (other programs, and what they write), and in `Tsunagi/Data/` calculations that many programs need, such as JSON and SHA-256. **How to write a program: `Tsunagi/README.md`** |
-| `Tsunagi/Linux/` | A table of what one may ask the kernel and what it can answer, and the calls themselves. It can be used alone from Lean: `Tsunagi/Linux/README.md` |
-| `programs/` | Examples, each in a directory of its own, which begins at `Main.lean`: a web app for memos (`Memo/`, and `Memo/Postgres.lean` with a database), calendars that several people share, where each sees at once what another writes (`Calendar/`, and `Calendar/Postgres.lean`, of which several can share a database), a page for those who log in with Entra ID and are in a table (`Staff/`), a small database (`Store/`), a copy of a directory (`Mirror/`), `https` pages (`Fetch/`), load in the terminal (`Meter/`), accounts in PostgreSQL (`Ledger/`), and more. `Shared/` is what several of them use |
-| `tests/` | The tests |
+A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL and login are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
+
+### HTTP: [`http/`](http/README.md)
+
+- **Servers**, in the clear or over TLS: connections that stay, bodies of any size, answers in pieces, files with ranges, `ETag` and gzip, cookies, JSON, and pages in which what people wrote is escaped.
+- **Uploads and downloads**: files go to the disk while they come, so they can be larger than the memory. A download that was broken off goes on where it was.
+- **Browsers that listen** (server-sent events): a page hears at once what is new.
+- **Forms from other sites** (CSRF) are noticed with one question, `request.foreign`, and no form needs a token.
+- **To ask other servers**, such as the API of somebody else, with any method, headers and JSON. Over TLS it is also looked at whether the certificate was called back.
+- **To end well**: at SIGTERM nobody new comes in, and requests that are being answered get their answer.
+
+Two answers to one request, or none, do not build.
+
+### gRPC: [`grpc/`](grpc/README.md)
+
+- **From `.proto` to Lean**: a plugin for `protoc` makes the types, the servers and the clients.
+- **All four kinds of calls**, with streams in both directions, metadata, status and deadlines, in the clear or over TLS.
+- **For operation**: health checks for a balancer or Kubernetes, limits, `drain` before the end, and clients that connect again by themselves.
+- **HTTP/2 is written here too**, in Lean and `tsu`. All 146 cases of h2spec pass, and it was tried with grpc-go in both directions.
+
+A call that is never ended, or ended twice, does not build.
+
+### PostgreSQL: [`postgres/`](postgres/README.md)
+
+- **No `libpq`**: the protocol is written here, with SCRAM for passwords, and TLS that always checks the certificate.
+- **A pool of connections** that lends none to the program, so none can be forgotten.
+- **Types on both sides**: exact decimals, dates and times, arrays, JSON, and `Option` for NULL.
+- **`LISTEN` and `NOTIFY`**: several servers hear at once what one of them has changed.
+- **Transactions in plain Lean**, with `do`, `if` and `for`:
+
+```lean
+def move (a b : String) (n : Nat) : postgres.Db Nat := do
+  if (← cents a) < n then .failed s!"{a} has not so much"
+  for (name, change) in [(a, -(n : Int)), (b, (n : Int))] do
+    let _ ← postgres.Db.change sql!"update purse set cents = cents + {change}::bigint where name = {name}"
+  cents a
+```
+
+This is one transaction, and nothing of it is kept if it fails. What stands in `{}` goes to the server beside the SQL text and never in it, so nobody can write SQL with it. That the text is the same for all values is proved.
+
+### Login: [`oidc/`](oidc/README.md)
+
+- **With the account of the company** (Microsoft Entra ID, one tenant), for applications registered as "Web" or as "Single-page application", with PKCE.
+- **Who may come in is for the program to say.** `programs/Staff` asks a table at each request, so who is taken out of it is out at once.
+
+### What every program needs: [`Tsunagi/`](Tsunagi/README.md)
+
+- **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs.
+- **`config`**: the settings are a `structure`, read from a file and the environment. All mistakes are said at once, and a `Secret` in a line of the log does not build.
+- **`schedule`**: jobs at their times, as with cron. A mistake in `"0 3 * * *"` is an error when the program is built, and it is proved that no time is left out when the next one is looked for.
+- **`tls`**: certificates can be changed while the server runs, and one server can have several.
+- **Other threads** for what takes long, with one word, `apart`. What is open can go there and come back, and it is proved that two threads never have it at once.
+- **The rest of Linux**: files, directories and changes in them, other programs, signals, UDP, the terminal, and `confine`, after which a program reaches only the files below its own directory.
+- **Calculations** in plain Lean, such as JSON, SHA-256 and exact decimals, in `Tsunagi/Data/`.
+
+### The system calls alone: [`Tsunagi/Linux/`](Tsunagi/Linux/README.md)
+
+A table of what one may ask the kernel and what it can answer, and the calls themselves. All of the above stands on it, and it can be used from Lean without the rest.
+
+### Examples: [`programs/`](programs)
+
+Each has a directory of its own, which begins at `Main.lean`:
+
+- `Memo/`: a web app for memos, with its data in a file or in PostgreSQL.
+- `Calendar/`: calendars that several people share, where each sees at once what another writes. With PostgreSQL, several servers can share them.
+- `Staff/`: a page for those who log in with Entra ID and are in a table.
+- `Shelf/`: files that one uploads in the browser and gets back.
+- `Talk/`: a server of gRPC with each kind of call, also over TLS.
+- `Ledger/`: accounts in PostgreSQL. `Store/`: a small database of its own.
+- `Mirror/`: a copy of a directory. `Meter/`: load in the terminal. `Fetch/`: `https` pages. And more.
+
+[`LIMITS.md`](LIMITS.md) says what is missing, and what was not tried yet.
 
 ## What is checked, and what is proved
 
