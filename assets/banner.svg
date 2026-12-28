@@ -24,7 +24,7 @@
   <g font-size="34" stroke-width="3">
     <rect x="640.5" y="96.5" width="554" height="105" rx="13" fill="#E2492F" stroke="#E2492F"/><text x="676" y="162" fill="#FFFFFF">Your application</text>
     <rect x="640.5" y="220.5" width="554" height="105" rx="13" fill="#263449" stroke="#56657D"/><text x="676" y="286" fill="#F3F0E9">HTTP, gRPC, OIDC, PostgreSQL</text>
-    <rect x="640.5" y="344.5" width="554" height="105" rx="13" fill="#263449" stroke="#56657D"/><text x="676" y="410" fill="#F3F0E9">TCP, TLS, logging, config</text>
+    <rect x="640.5" y="344.5" width="554" height="105" rx="13" fill="#263449" stroke="#56657D"/><text x="676" y="410" fill="#F3F0E9">TCP, TLS, log, config, schedule</text>
     <rect x="640.5" y="468.5" width="554" height="105" rx="13" fill="#F3F0E9" stroke="#F3F0E9"/><text x="676" y="534" fill="#1C2738">Linux system calls</text>
   </g>
 </svg>
