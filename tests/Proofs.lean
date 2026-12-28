@@ -20,6 +20,7 @@ open Tsunagi Tsunagi.Core
 #print axioms oidc.backTo_ours
 #print axioms json.read_line
 #print axioms json.line_fast
+#print axioms json.read_fast
 #print axioms Decimal.add_rat
 #print axioms Decimal.sub_rat
 #print axioms Decimal.neg_rat
