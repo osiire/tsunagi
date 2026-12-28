@@ -82,7 +82,7 @@
 
 ## Login with Entra ID
 
-- The real Entra ID was asked only without a client of ours, and it answered as expected (an error). All else was tried with one that is made in `tests/entra.py`. **No login with a real tenant was tried yet.**
+- The real Entra ID was asked only without a client of ours, and it answered as expected (an error). All else was tried with one that is made in `tests/entra.py`. With a real tenant, only one successful login with `spa` was tried, on 2026-12-28. **The "Web" way was not tried with a real tenant.**
 - Only Microsoft Entra ID, with one tenant. A "Web" application needs a client secret, not a certificate. A "Single-page application" (`spa`) has neither.
 - The signature of the ID token is not looked at. That is allowed since we fetch the token ourselves over TLS, so all rests on the certificate of the server. A token that comes with a request to an API cannot be checked here.
 - With `spa`, the token comes through the browser, and its signature is checked. The RS256 check is our own (`oidc/TsunagiOidc/Signature.lean`): it was tried against signatures of OpenSSL, nothing is proved of it, and nobody else has looked at it.
