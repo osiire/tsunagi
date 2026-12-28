@@ -197,8 +197,10 @@ def other (broken : Nat) : Test Unit := do
       let (program, arguments) ← pick #[("/bin/true", []), ("/bin/false", []), ("/bin/cat", []), ("/bin/sleep", ["100"]), ("/bin/echo", ["hello"]), ("/missing", []), ("/etc/passwd", []), ("/", [])]
       let unwatched (p : Phase) : IO UInt32 := inState fun o => o.phase == p && !o.watched
       let input ← unwatched .pipeIn; let output ← unwatched .pipeOut
-      ask broken (.spawn (program.toUTF8.push 0) (arguments.map (·.toUTF8.push 0)) input output) program
-      modify fun w => { w with lent := input :: output :: w.lent }
+      let variables ← pick #[none, some [], some ["A=b".toUTF8.push 0, "PATH=/usr/bin".toUTF8.push 0]]
+      let errors ← pick #[none, some output, some (← unwatched .pipeOut)]
+      ask broken (.spawn (program.toUTF8.push 0) (arguments.map (·.toUTF8.push 0)) variables input output errors) program
+      modify fun w => { w with lent := input :: output :: errors.toList ++ w.lent }
   | 28 | 29 | 38 => ask broken (.outcome child) s!"{child}"
   | 30 => ask broken (.signal child (← pick #[9, 15])) s!"{child}"
   | 31 => ask broken .signals
@@ -313,7 +315,7 @@ def last (broken : Nat) : Test Unit := do
   for fd in w.mine do if fd != w.epoll then ask broken (.close fd)
   for fd in w.mine do if w.k.is fd (·.phase == .bell) then if may w.k (.close fd) then fail "the bell can be closed"
   ask broken .pipe; ask broken (.openDir (path ".")); ask broken (.openData (path "last"))
-  let start (name : String) (note := "") : Test Unit := do ask broken (.spawn (path name) [] (← one .pipeIn) (← one .pipeOut)) note
+  let start (name : String) (note := "") : Test Unit := do ask broken (.spawn (path name) [] none (← one .pipeIn) (← one .pipeOut) none) note
   start "/missing"; start "/bin/true"
   let data ← one .data
   ask broken (.setLimit .fileSize 3); ask broken (.writeAt data "hello".toUTF8 0 9); ask broken (.resize data 100); ask broken (.setLimit .fileSize 1000000)
@@ -325,6 +327,9 @@ def last (broken : Nat) : Test Unit := do
   unless ((← get).log.headD "").startsWith "spawn(after confine) = 13" do fail "confine does not hold for programs"
   ask broken (.openFile (path "/etc/hostname") .anywhere)
   unless ((← get).log.headD "").startsWith "openFileAnywhere() = 13" do fail "confine does not hold for files anywhere"
+  if (← System.FilePath.pathExists "/etc/resolv.conf") then
+    ask broken (.openFile (path "/etc/resolv.conf") .anywhere)
+    if ((← get).log.headD "").startsWith "openFileAnywhere() = 13" then fail "after confine nobody knows the servers for names"
   if (← IO.FS.readFile "/etc/hostname" |>.toBaseIO).isOk then fail "confine does not hold for files"
 
 def one (broken : Nat) (base : Nat) (big : ByteArray) : Test Unit := do

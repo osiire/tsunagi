@@ -366,7 +366,7 @@ macro_rules
       | none => pure #[]
       | some n => match n with
         | `(Core.tsuCtx| ($vs,*)) => vs.getElems.mapM fun v => match v with
-          | `(Core.tsuVar| $y:ident : $t:ident) => pure (y, t)
+          | `(Core.tsuVar| $y:ident : $t:term) => pure (y, t)
           | _ => Macro.throwUnsupported
         | _ => Macro.throwUnsupported
     for ((y, _), i) in fields.zipIdx do

@@ -63,7 +63,7 @@ A `secure` connection is one whose other side has shown a certificate for the na
 
 A server is on the other end: it shows a certificate, its `identity`, and anybody can call. So what it gets is not `secure` but `served`: nobody else can read or change it, but we do not know who it is.
 
-In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : ByteArray // Tsunagi.Core.safe b.data.toList }`, `ownFile` a `String` with a proof, `place` is `Place` (`bytes`, `text`, `child name`; `Place.of outside bytes` makes one), `outside` is `Outside`, `time` a structure with `ms : Nat`, `address` is `Address` (`ip`, `port`, `text`; `Address.read "[::1]:80"` makes one; an `ip` is `.four n` or `.six high low zone`), `texts` `List String`, `entries` `List Tsunagi.Linux.Entry` (`name : ByteArray` and `kind`, which is `.file .directory .link .other`), and `reason` is `Tsunagi.Linux.Reason` (`.reset .refused .silent .unreachable .inUse .denied .scarce .timeout .impossible`, `.other n`). A `time` counts from the start of the computer and never jumps; `after seconds=0` is now.
+In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : ByteArray // Tsunagi.Core.safe b.data.toList }`, `ownFile` a `String` with a proof, `place` is `Place` (`bytes`, `text`, `child name`; `Place.of outside bytes` makes one), `outside` is `Outside`, `time` a structure with `ms : Nat`, `address` is `Address` (`ip`, `port`, `text`; `Address.read "[::1]:80"` makes one; an `ip` is `.four n` or `.six high low zone`), `texts` `List String` (a type in `tsu` is one word: for others of your own write `abbrev Marks := List Nat` first), `entries` `List Tsunagi.Linux.Entry` (`name : ByteArray` and `kind`, which is `.file .directory .link .other`), and `reason` is `Tsunagi.Linux.Reason` (`.reset .refused .silent .unreachable .inUse .denied .scarce .timeout .impossible`, `.other n`). A `time` counts from the start of the computer and never jumps; `after seconds=0` is now.
 
 ## A part, and `main`
 
@@ -245,7 +245,7 @@ For PostgreSQL there is `postgresSettings.Config`, see `postgres/README.md`. `pr
 
 - `path`: below the directory where the program runs, and no part of it begins with a dot. So whatever a client asks for, it gets nothing else. Links that lead out are not followed. `pathOf` makes one of a text, and `openFile path="index.html"` is one.
 - `ownFile`: a file of the program itself, `.data`. Nobody else can read it.
-- `place`: any file anywhere, as in other languages. `placeOf text="/etc/hosts"` makes one, but only for who has `outside`, and only `main` can get that. Hand it, or a `place`, to the parts that need it. A program whose `main` does not say `(outside : outside)` touches no file outside, starts no program, and asks no other server of this computer; what it does over the network is another matter. Links are followed. Who has the `place` of a directory can also reach what is in it: `placeIn path=directory name="x"`, in Lean `directory.child name`.
+- `place`: any file anywhere, as in other languages. `placeOf text="/etc/hosts"` makes one, but only for who has `outside`, and only `main` can get that. Hand it, or a `place`, to the parts that need it. A program whose `main` does not say `(outside : outside)` touches no file outside (but `dns` reads `/etc/resolv.conf`), starts no program, and asks no other server of this computer; what it does over the network is another matter. Links are followed. Who has the `place` of a directory can also reach what is in it: `placeIn path=directory name="x"`, in Lean `directory.child name`.
 
 An `address` is of either kind, `address text="1.2.3.4:80"` or `"[2001:db8::1]:80"`, and `addressText` shows it. `net.listenOn port=80` is for this computer only, over IPv4. `net.listenForAll port=80` is for everybody, over both kinds. For all else there is `net.listenAt`: `[::1]:80` is this computer over IPv6. Whoever comes over IPv4 has an IPv4 address in `peerAddress`, however you listen.
 
@@ -257,14 +257,15 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation`. `tls.agreeOn protocols=protocols` also agrees on what is spoken over it (ALPN), such as `h2`, by way of `offer agreed`; `tlsServer.agreeOn` does the same for a server | `Fetch/` |
 | TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. What has become of that is in the log, as `tlsFiles.renewed` or `tlsFiles.notRenewed`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo/App.lean` |
 | gzip | `public import Tsunagi.Gzip`. `gzip.pack data=text` packs all at once, and `gzip.begin piece finish` piece by piece. Written in Lean, about 16 MB a second, and the other tasks wait meanwhile. `gzip.unpack most=1000000` unpacks what is there as a whole, and stops at `most` bytes. `packApart pieceApart unpackApart` do the same in another thread, and only the task that asks waits | `tests/pack.py` |
-| names of computers | `dns.server dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names/`, `Fetch/` |
+| names of computers | `dns.server`, which is `DNS_SERVER` or the first one in `/etc/resolv.conf`, `dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names/`, `Fetch/` |
 | the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status/` |
 | UDP | `udpAt` or `openUdp bindUdp bindUdpAll`, then `sendTo receiveFrom` | `Names/` |
 | files as a whole | `openFile fileSize readFile loadFile saveFile saveToDisk` | `Files/`, `Memo/File.lean` |
 | files anywhere | `placeOf placeIn placeText` | `Mirror/`, `Sizes/` |
 | a file at any place | `openData lock dataSize readAt writeAt resize setMode dataToDisk` | `Store/` |
 | directories | `listDirectory fileInfo makeDirectory removeFile removeDirectory moveFile moveOver diskSpace`, `watchDirectory nextNotices` | `Sizes/`, `Watch/` |
-| other programs | `findProgram start childEnded stopChild killChild`. What we send to `toChild` it reads, and what it writes comes from `fromChild` | `Limited/`, `Watch/` |
+| other programs, to the end | `public import Tsunagi.Command`. `command.run` gives `status output errors`, with limits for the time and the size. `command.keep` says which variables of the environment it gets | see below |
+| other programs | `findProgram start startWith childEnded stopChild killChild`. What we send to `toChild` it reads, and what it writes comes from `fromChild`. With `start` its errors go where ours go, and it gets our whole environment, with all passwords in it. `startWith` gives the errors as `fromErrors`, and it gets only `variables` | `Limited/`, `Watch/` |
 | whoever started us | `arguments environment openInput write print exit` | `Limited/`, `Sizes/` |
 | Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store/` |
 | the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter/` |
@@ -272,6 +273,21 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | the rest | `random clock clockMilliseconds after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
+
+To run a program and take what it writes:
+
+    tsu function wanted -> ok (names : texts, arguments : texts, input : bytes) := ok ["PATH", "HOME"] ["-l"] .empty
+
+      findProgram name="ls"
+        | missing => ...
+      wanted
+      command.keep
+      command.run most=1000000 seconds=10
+        | missing => ...
+        | late | tooMuch => ...
+        | failed => ...
+
+After it there are `status`, `output` and `errors`. That it ended does not say that all went well: look at `status`, which is 0 then. It is `apart`, so other tasks go on, but each program that runs keeps one of the threads busy: with four, the fifth waits for its turn. `tsu threads 8` makes more.
 
 ## Calculations: `Tsunagi.Data`
 

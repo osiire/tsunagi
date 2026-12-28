@@ -369,6 +369,10 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← (Call.environment name).ask with
     | .ok (some s) => return .did ⟨0, s, ()⟩
     | .ok none | .error _ => return .did ⟨1, ()⟩
+  | _, .nameSettings, _ => do
+    match ← readAll "/etc/resolv.conf".toUTF8 .anywhere with
+    | .ok data => return .did ⟨0, data, ()⟩
+    | .error _ => return .did ⟨1, ()⟩
   | _, .random, (size, _) => do
     if size ≤ 256 then
       match ← (Call.random (.ofNat size)).ask with
@@ -474,6 +478,11 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     if arguments.any (·.contains '\x00') then return .did ⟨2, .impossible, ()⟩ else
     match ← startChild program.bytes (arguments.map (·.toUTF8)) with
     | .ok s => return .did ⟨0, { fd := s.child }, { fd := s.input }, { fd := s.output }, ()⟩
+    | .error e => return .did (if e == 2 then ⟨1, ()⟩ else ⟨2, .of e, ()⟩)
+  | _, .startWith, (program, arguments, variables, _) => do
+    if arguments.any (·.contains '\x00') || variables.any (fun v => v.contains '\x00' || !v.contains '=' || v.startsWith "=") then return .did ⟨2, .impossible, ()⟩ else
+    match ← startWith program.bytes (arguments.map (·.toUTF8)) (variables.map (·.toUTF8)) with
+    | .ok (s, errors) => return .did ⟨0, { fd := s.child }, { fd := s.input }, { fd := s.output }, { fd := errors }, ()⟩
     | .error e => return .did (if e == 2 then ⟨1, ()⟩ else ⟨2, .of e, ()⟩)
   | _, .childEnded, (h, _) => do
     match ← (Call.outcome h.fd).ask with
@@ -1272,6 +1281,10 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case waitTold => exact ⟨good_same once rfl trivial, good_same once rfl trivial, good_same once rfl trivial⟩
   case sleepUntil => exact ⟨good_same once rfl trivial, good_same once rfl trivial⟩
   case split => exact ⟨⟨rfl, rfl⟩, rfl, rfl, ⟨rfl, trivial⟩, rfl, trivial⟩
+  case nameSettings =>
+    simp only [perform.eq_def, Talk.safe_bind']
+    refine Talk.safe_mono (readAll_safe _ _) fun r k' h => ?_
+    subst h; cases r <;> exact good_same once rfl trivial
   case environment =>
     obtain ⟨name, _⟩ := e
     simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, after.eq_def, failed, true_and]
@@ -1428,7 +1441,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     simp only [perform.eq_def]; split
     · exact good_same once rfl trivial
     simp only [Talk.safe_bind']
-    refine Talk.safe_mono (startChild_safe _ _) fun r k' h => ?_
+    refine Talk.safe_mono (startChild_safe _ _ none none (by simp)) fun r k' h => ?_
     cases r with
     | error e => simp only at h; subst h; simp only; split <;> exact good_same once rfl trivial
     | ok s =>
@@ -1438,6 +1451,23 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
         ⟨_, Kernel.set_same .., rfl, rfl, nothing⟩, trivial⟩, ?_⟩
       show Changed k [] _ [s.child, s.input, s.output]
       exact ⟨by simp [ci, co, io], by simp, by simp [fc, fi, fo], fun x _ a => by simp at a; simp [Kernel.set, a]⟩
+  case startWith =>
+    obtain ⟨program, arguments, variables, _⟩ := e
+    simp only [perform.eq_def]; split
+    · exact good_same once rfl trivial
+    simp only [Talk.safe_bind']
+    refine Talk.safe_mono (startWith_safe _ _ _) fun r k' h => ?_
+    cases r with
+    | error e => simp only at h; subst h; simp only; split <;> exact good_same once rfl trivial
+    | ok s =>
+      obtain ⟨s, errors⟩ := s
+      obtain ⟨⟨⟨fc, fi, fo⟩, ⟨ci, co, io⟩, rfl⟩, fe, ec, ei, eo⟩ := h
+      refine ⟨⟨⟨{ phase := .child }, by simp [Kernel.set, ci, co, Ne.symm ec, Res.thing], rfl, rfl, nothing⟩,
+        ⟨{ phase := .pipeOut, nonblocking := true }, by simp [Kernel.set, io, Ne.symm ei, Res.thing], rfl, rfl, nothing⟩,
+        ⟨{ phase := .pipeIn, nonblocking := true }, by simp [Kernel.set, Ne.symm eo, Res.thing], rfl, rfl, nothing⟩,
+        ⟨_, Kernel.set_same .., rfl, rfl, nothing⟩, trivial⟩, ?_⟩
+      show Changed k [] _ [s.child, s.input, s.output, errors]
+      exact ⟨by simp [ci, co, io, Ne.symm ec, Ne.symm ei, Ne.symm eo], by simp, by simp [fc, fi, fo, fe], fun x _ a => by simp at a; simp [Kernel.set, a]⟩
   case childEnded =>
     obtain ⟨h, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho

@@ -15,7 +15,8 @@ structure Started where
   input : UInt32
   output : UInt32
 
-def startChild (program : ByteArray) (arguments : List ByteArray) : Talk (Except UInt32 Started) :=
+/-- `variables` and `errors` are as in `Call.spawn`. -/
+def startChild (program : ByteArray) (arguments : List ByteArray) (variables : Option (List ByteArray) := none) (errors : Option UInt32 := none) : Talk (Except UInt32 Started) :=
   .call .pipe fun
   | .error e => .done (.error e)
   | .ok (r, input) => .call .pipe fun
@@ -26,10 +27,22 @@ def startChild (program : ByteArray) (arguments : List ByteArray) : Talk (Except
       | .error e => undo e
       | .ok _ => .call (.setNonblocking output) fun
         | .error e => undo e
-        | .ok _ => .call (.spawn (program.push 0) (arguments.map (·.push 0)) r w) fun
+        | .ok _ => .call (.spawn (program.push 0) (arguments.map (·.push 0)) (variables.map (·.map (·.push 0))) r w errors) fun
           | .error e => undo e
           -- Its ends are of no use here. As long as they are open, we would never see that it has ended.
           | .ok child => (closeAll [r, w]).bind fun _ => .done (.ok { child, input, output })
+
+/-- With a third pipe for its errors, of which we get our end too, and with these variables alone. -/
+def startWith (program : ByteArray) (arguments variables : List ByteArray) : Talk (Except UInt32 (Started × UInt32)) :=
+  .call .pipe fun
+  | .error e => .done (.error e)
+  | .ok (errors, w) =>
+    let undo (e : UInt32) : Talk (Except UInt32 (Started × UInt32)) := (closeAll [errors, w]).bind fun _ => .done (.error e)
+    .call (.setNonblocking errors) fun
+    | .error e => undo e
+    | .ok _ => (startChild program arguments (some variables) (some w)).bind fun
+      | .error e => undo e
+      | .ok s => (closeAll [w]).bind fun _ => .done (.ok (s, errors))
 
 /-! ## The proof -/
 set_option linter.unusedSimpArgs false
@@ -57,8 +70,9 @@ def Started.good (k : Kernel) (s : Started) (k' : Kernel) : Prop :=
   k' = ((k.set s.child (some { phase := .child })).set s.input (some { phase := .pipeOut, nonblocking := true })).set s.output
     (some { phase := .pipeIn, nonblocking := true })
 
-theorem startChild_safe (program : ByteArray) (arguments : List ByteArray) :
-    (startChild program arguments).safe k fun r k' => match r with | .ok s => s.good k k' | .error _ => k' = k := by
+theorem startChild_safe (program : ByteArray) (arguments : List ByteArray) (variables : Option (List ByteArray)) (errors : Option UInt32)
+    (there : ∀ fd ∈ errors, k.is fd (·.phase == .pipeOut) = true) :
+    (startChild program arguments variables errors).safe k fun r k' => match r with | .ok s => s.good k k' | .error _ => k' = k := by
   refine ⟨rfl, fun ⟨r, i⟩ k₁ e => ?_, fun _ => rfl⟩
   obtain ⟨_, e₁, e₂⟩ := Option.bind_eq_some_iff.1 e
   obtain ⟨fr, rfl⟩ := give_some e₁; obtain ⟨fi, rfl⟩ := give_some e₂
@@ -103,7 +117,20 @@ theorem startChild_safe (program : ByteArray) (arguments : List ByteArray) :
     (by simp [Kernel.is, failed, Kernel.change, Kernel.set, Phase.closable, ir, Ne.symm ir, oi, Ne.symm oi, or_, Ne.symm or_, wo, Ne.symm wo, wi, Ne.symm wi, wr, Ne.symm wr])
     (fun x a b c d => by simp [failed, Kernel.change, Kernel.set, a, b, c, d])⟩
   cases e
-  refine ⟨by simp [may.eq_def, Kernel.is, Kernel.change, Kernel.set, isName_push, ir, Ne.symm ir, oi, Ne.symm oi, or_, Ne.symm or_, wo, Ne.symm wo, wi, Ne.symm wi, wr, Ne.symm wr],
+  -- It was open before, so it is none of the four.
+  have there : (errors.all fun fd => ((((((k.set r (some { phase := .pipeIn })).set i (some { phase := .pipeOut })).set o (some { phase := .pipeIn })).set w (some { phase := .pipeOut })).change i
+      ({ · with nonblocking := true })).change o ({ · with nonblocking := true })).is fd (·.phase == .pipeOut)) = true := by
+    cases errors with
+    | none => rfl
+    | some e =>
+      have h := there e rfl
+      have ne (x : UInt32) (f : k x = none) : e ≠ x := by rintro rfl; simp [Kernel.is, f] at h
+      simpa [Kernel.is, Kernel.change, Kernel.set, ne r fr, ne i fi, ne o fo, ne w fw] using h
+  have names : ((variables.map (·.map (·.push 0))).all (·.all isName)) = true := by cases variables <;> simp [isName_push]
+  refine ⟨by
+      simp only [may.eq_def, Bool.and_eq_true]
+      refine ⟨⟨⟨⟨⟨isName_push _, by simp [isName_push]⟩, names⟩, ?_⟩, ?_⟩, there⟩ <;>
+      simp [Kernel.is, Kernel.change, Kernel.set, isName_push, ir, Ne.symm ir, oi, Ne.symm oi, or_, Ne.symm or_, wo, Ne.symm wo, wi, Ne.symm wi, wr, Ne.symm wr],
     fun c k₁ e => ?_, fun _ => undo _ _
     (by simp [Kernel.is, failed, Kernel.change, Kernel.set, Phase.closable, ir, Ne.symm ir, oi, Ne.symm oi, or_, Ne.symm or_, wo, Ne.symm wo, wi, Ne.symm wi, wr, Ne.symm wr])
     (fun x a b c d => by simp [failed, Kernel.change, Kernel.set, a, b, c, d])⟩
@@ -130,5 +157,61 @@ theorem startChild_safe (program : ByteArray) (arguments : List ByteArray) :
   by_cases b'' : x = c
   · subst b''; simp [Kernel.set, Kernel.change, all]
   simp [Kernel.set, Kernel.change, a, b, b', b'', d]
+
+/-- With the third pipe four things are new, and nothing else has changed. -/
+theorem startWith_safe (program : ByteArray) (arguments variables : List ByteArray) :
+    (startWith program arguments variables).safe k fun r k' => match r with
+      | .ok (s, e) => ((k s.child = none ∧ k s.input = none ∧ k s.output = none) ∧ (s.child ≠ s.input ∧ s.child ≠ s.output ∧ s.input ≠ s.output) ∧
+          k' = (((k.set s.child (some { phase := .child })).set s.input (some { phase := .pipeOut, nonblocking := true })).set s.output
+            (some { phase := .pipeIn, nonblocking := true })).set e (some { phase := .pipeIn, nonblocking := true })) ∧
+          k e = none ∧ e ≠ s.child ∧ e ≠ s.input ∧ e ≠ s.output
+      | .error _ => k' = k := by
+  refine ⟨rfl, fun ⟨e, w⟩ k₁ h => ?_, fun _ => rfl⟩
+  obtain ⟨_, e₁, e₂⟩ := Option.bind_eq_some_iff.1 h
+  obtain ⟨fe, rfl⟩ := give_some e₁; obtain ⟨fw, rfl⟩ := give_some e₂
+  have we : w ≠ e := by rintro rfl; simp [Kernel.set] at fw
+  have fw : k w = none := by simpa [Kernel.set, we] using fw
+  -- After each step, the two are open and all else is as it was.
+  have undo (n : UInt32) (k₁ : Kernel) (there : ∀ fd ∈ [e, w], k₁.is fd (·.phase.closable) = true) (rest : ∀ x, x ≠ e → x ≠ w → k₁ x = k x) :
+      ((closeAll [e, w]).bind fun _ => (.done (.error n) : Talk (Except UInt32 (Started × UInt32)))).safe k₁ fun r k' => match r with
+        | .ok (s, e) => ((k s.child = none ∧ k s.input = none ∧ k s.output = none) ∧ (s.child ≠ s.input ∧ s.child ≠ s.output ∧ s.input ≠ s.output) ∧
+            k' = (((k.set s.child (some { phase := .child })).set s.input (some { phase := .pipeOut, nonblocking := true })).set s.output
+              (some { phase := .pipeIn, nonblocking := true })).set e (some { phase := .pipeIn, nonblocking := true })) ∧
+            k e = none ∧ e ≠ s.child ∧ e ≠ s.input ∧ e ≠ s.output
+        | .error _ => k' = k := by
+    refine Talk.safe_bind.2 (Talk.safe_mono (closeAll_safe _ _ (by simp [Ne.symm we]) there) fun _ k' h => ?_)
+    subst h; funext x
+    by_cases a : x = e
+    · simp [a, fe]
+    by_cases b : x = w
+    · simp [b, fw]
+    simp [a, b, rest x a b]
+  refine ⟨by simp [may.eq_def, Kernel.is, Kernel.set, Ne.symm we], fun _ _ h => ?_, fun _ => undo _ _
+    (by simp [Kernel.is, failed, Kernel.set, Phase.closable, we, Ne.symm we]) (fun x a b => by simp [failed, Kernel.set, a, b])⟩
+  cases h
+  refine Talk.safe_bind.2 (Talk.safe_mono (startChild_safe _ _ _ _ (by simp [Kernel.is, Kernel.change, Kernel.set, we])) fun r k' h => ?_)
+  cases r with
+  | error n =>
+    simp only at h; subst h
+    exact undo _ _ (by simp [Kernel.is, Kernel.change, Kernel.set, Phase.closable, we, Ne.symm we]) (fun x a b => by simp [Kernel.change, Kernel.set, a, b])
+  | ok s =>
+    obtain ⟨⟨fc, fi, fo⟩, ⟨ci, co, io⟩, rfl⟩ := h
+    -- What was free after the third pipe is none of its ends.
+    have free (x : UInt32) (f : (((k.set e (some { phase := .pipeIn })).set w (some { phase := .pipeOut })).change e ({ · with nonblocking := true })) x = none) :
+        x ≠ e ∧ x ≠ w ∧ k x = none := by
+      have a : x ≠ e := by rintro rfl; simp [Kernel.change, Kernel.set, Ne.symm we] at f
+      have b : x ≠ w := by rintro rfl; simp [Kernel.change, Kernel.set, we] at f
+      exact ⟨a, b, by simpa [Kernel.change, Kernel.set, a, b] using f⟩
+    obtain ⟨ce, cw, fc⟩ := free _ fc; obtain ⟨ie, iw, fi⟩ := free _ fi; obtain ⟨oe, ow, fo⟩ := free _ fo
+    refine Talk.safe_bind.2 (Talk.safe_mono (closeAll_safe _ _ (by simp)
+      (by simp [Kernel.is, Kernel.change, Kernel.set, Phase.closable, Ne.symm cw, Ne.symm iw, Ne.symm ow, we])) fun _ k' h => ?_)
+    subst h
+    refine ⟨⟨⟨fc, fi, fo⟩, ⟨ci, co, io⟩, ?_⟩, fe, Ne.symm ce, Ne.symm ie, Ne.symm oe⟩
+    funext x
+    by_cases b : x = w
+    · subst b; simp [Kernel.set, we, Ne.symm cw, Ne.symm iw, Ne.symm ow, fw]
+    by_cases a : x = e
+    · subst a; simp [Kernel.set, Kernel.change, Ne.symm we, Ne.symm ce, Ne.symm ie, Ne.symm oe]
+    simp [Kernel.set, Kernel.change, a, b]
 end
 end Tsunagi.Linux

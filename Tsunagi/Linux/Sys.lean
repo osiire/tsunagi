@@ -59,7 +59,8 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_resize"] opaque resize (fd : UInt32) (size : UInt64) : Out UInt32
 @[extern "tsunagi_linux_lock"] opaque lock (fd : UInt32) : Out UInt32
 @[extern "tsunagi_linux_pipe"] opaque pipe : Out (UInt32 × UInt32)
-@[extern "tsunagi_linux_spawn"] opaque spawn (program : @& ByteArray) (arguments : @& Array ByteArray) (input output : UInt32) : Out UInt32
+/-- `own`: with our environment, and not with `variables`. No `errors` is 0xffffffff. -/
+@[extern "tsunagi_linux_spawn"] opaque spawn (program : @& ByteArray) (arguments variables : @& Array ByteArray) (own : Bool) (input output errors : UInt32) : Out UInt32
 /-- A million, if it runs still. -/
 @[extern "tsunagi_linux_outcome"] opaque outcome (child : UInt32) : Out UInt32
 @[extern "tsunagi_linux_signal"] opaque signal (child number : UInt32) : Out UInt32
@@ -168,7 +169,7 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .resize fd size => Sys.resize fd size
   | _, .lock fd => Sys.lock fd
   | _, .pipe => Sys.pipe
-  | _, .spawn program args from_ to => Sys.spawn program args.toArray from_ to
+  | _, .spawn program args variables from_ to errors => Sys.spawn program args.toArray (variables.getD []).toArray variables.isNone from_ to (errors.getD 0xffffffff)
   | _, .outcome child => do return (← Sys.outcome child).map fun n => if n == 1000000 then none else some n.toNat
   | _, .signal child number => Sys.signal child number
   | _, .signals => Sys.signals

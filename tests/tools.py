@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools.py DIRECTORY-OF-EXECUTABLES NAME PORT: the small programs. NAME is sizes, limited, names, watch, status, meter or mirror."""
-import fcntl, os, pty, random, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, threading, time
+import ctypes, fcntl, os, pty, random, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, threading, time
 resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))  # a mistake here must not take all memory of the computer
 made, which, PORT = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3]); exe = f"{made}/{which}"; failed = 0
 def check(n, ok, got=""):
@@ -36,7 +36,14 @@ def sizes():
     s = time.time(); r = run("many"); check("4000 files", b"in 4000 files" in r.stdout and b"20000" in r.stdout.replace(b"19.5 K", b"20000"), r); print(f"     {time.time() - s:.2f} s")
     p = subprocess.Popen([exe], cwd=d, stdout=subprocess.PIPE); p.stdout.close(); check("nobody reads", p.wait(10) == 1, p.returncode)
 
+def no_clone3():
+    """As in Docker and Kubernetes: a filter that answers clone3 (435) with ENOSYS and lets all else through."""
+    code = b"".join(struct.pack("HBBI", *x) for x in [(0x20, 0, 0, 0), (0x15, 0, 1, 435), (6, 0, 0, 0x50000 | 38), (6, 0, 0, 0x7fff0000)]); b = ctypes.create_string_buffer(code, len(code))
+    prog = ctypes.create_string_buffer(struct.pack("HxxxxxxQ", 4, ctypes.addressof(b)), 16); libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, prog, 0, 0): raise OSError(ctypes.get_errno(), "seccomp")
+
 def limited():
+    r = run("5", "/bin/echo", "hi", preexec_fn=no_clone3); check("in a container, where there is no clone3", (r.returncode, r.stdout) == (0, b"hi\n"), r)
     r = run("5", "/usr/bin/sort", input=b"b\na\n"); check("a filter", (r.returncode, r.stdout) == (0, b"a\nb\n"), r)
     big = os.urandom(5000000); r = run("15", "/bin/cat", input=big); check("5 MB through it", r.stdout == big and r.returncode == 0, (r.returncode, len(r.stdout), r.stderr))
     # Short names. What lies where we run, or cannot be run, is not taken.

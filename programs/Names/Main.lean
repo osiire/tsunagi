@@ -1,7 +1,7 @@
 module
 public import Tsunagi
 /-! `names HOST...` asks a DNS server for the addresses, IPv4 and IPv6. The server is in the variable `DNS_SERVER`, such as
-`127.0.0.53:53`, which is also what counts without it. -/
+`127.0.0.53:53`. Without it, it is the first one in `/etc/resolv.conf`. -/
 
 public section
 open Tsunagi

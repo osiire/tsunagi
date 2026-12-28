@@ -49,6 +49,10 @@ theorem fits_within (h : k.within g) {l : List (UInt32 × Open)} (m : k.fitsAll 
 theorem may_within {α : Type} (c : Call α) (h : k.within g) (m : may k c = true) : may g c = true := by
   cases c <;> first
     | (simp only [may.eq_def] at m ⊢; exact fits_within h m)
+    -- Starting a program: its errors can go to a pipe of ours, or not.
+    | (rename_i errors; cases errors <;> simp only [may.eq_def, Bool.and_eq_true, Option.all_none, Option.all_some] at m ⊢
+       · exact ⟨⟨⟨m.1.1.1, is_within h m.1.1.2⟩, is_within h m.1.2⟩, m.2⟩
+       · exact ⟨⟨⟨m.1.1.1, is_within h m.1.1.2⟩, is_within h m.1.2⟩, is_within h m.2⟩)
     | (simp only [may.eq_def]; done)
     | (simp only [may.eq_def] at m ⊢; first
         | exact m

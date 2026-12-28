@@ -60,25 +60,25 @@ A call is here if there is a use for it in the table, and not with all that it c
 |  | `setsockopt getsockopt` | `setOption problem peerUser` | `SO_REUSEADDR SO_SNDBUF SO_RCVBUF TCP_NODELAY SO_KEEPALIVE` and the times for it, `IPV6_V6ONLY`; to read, `SO_ERROR SO_PEERCRED` |
 | Waiting | `epoll_create1 epoll_ctl epoll_wait` | `epollCreate epollCtl epollWait` |  |
 |  | `inotify_init1 inotify_add_watch` | `notices watchDir` | Directories only |
-| Programs and signals | `clone3 execve dup2 pipe2` | `spawn pipe` | `clone3` also begins threads, see below |
+| Programs and signals | `clone execve dup2 pipe2` | `spawn pipe` | `clone` and not `clone3`, which the filters of Docker and Kubernetes forbid |
 |  | `waitid pidfd_send_signal` | `outcome signal` | For programs that we have started, by a descriptor and not by a number |
 |  | `rt_sigaction rt_sigprocmask dup3` | `signals` | SIGINT, SIGTERM and SIGHUP |
 | Threads | `eventfd2 futex` | `crew thread hand nextJob report reports` | `futex` by way of libc |
 | The program itself | `prctl prlimit64 getrusage` | `setProcess setLimit usage` | `PR_SET_NAME PR_SET_NO_NEW_PRIVS PR_SET_DUMPABLE`; limits for memory, open files, processes, size of a file and processor time |
-|  | `landlock_create_ruleset landlock_add_rule landlock_restrict_self` | `confine` | One fixed set of rules, for files |
+|  | `landlock_create_ruleset landlock_add_rule landlock_restrict_self` | `confine` | One fixed set of rules, for files: what is below the directory of the program, and `/etc/resolv.conf` to read it |
 | The rest | `clock_gettime getrandom sysinfo ioctl` | `clock now random system windowSize rawOn rawOff` | `clock` is in milliseconds since 1970, `now` since the start of the computer. `ioctl` only for the terminal: `TIOCGWINSZ TCGETS TCSETS` |
 
 `arguments` and `environment` are not calls of their own: the first reads `/proc/self/cmdline`, the second asks libc. TLS is OpenSSL, which never touches what is open.
 
-libc and the runtime of Lean make 22 more by themselves, for memory, threads, signals and their start. They are not in the table: `mmap munmap mprotect madvise brk exit exit_group rseq set_robust_list set_tid_address arch_prctl sigaltstack gettid getcpu access open statx epoll_pwait io_uring_setup io_uring_enter rt_sigreturn tgkill`.
+libc and the runtime of Lean make 23 more by themselves, for memory, threads, signals and their start. They are not in the table: `clone3 mmap munmap mprotect madvise brk exit exit_group rseq set_robust_list set_tid_address arch_prctl sigaltstack gettid getcpu access open statx epoll_pwait io_uring_setup io_uring_enter rt_sigreturn tgkill`.
 
 ### Not supported
 
-These 304 have no entry in the table, so nothing here makes them. Lean's own `IO` can still make some, and the table does not know of it.
+These 303 have no entry in the table, so nothing here makes them. Lean's own `IO` can still make some, and the table does not know of it.
 
 | For | System calls |
 |---|---|
-| Older or other forms of calls above | `creat lstat poll select pselect6 ppoll epoll_create epoll_pwait2 accept pipe eventfd inotify_init dup fork vfork clone wait4 getdents mkdir rmdir unlink renameat chmod fchmodat fchmodat2 faccessat truncate statfs fdatasync getrlimit setrlimit time gettimeofday` |
+| Older or other forms of calls above | `creat lstat poll select pselect6 ppoll epoll_create epoll_pwait2 accept pipe eventfd inotify_init dup fork vfork wait4 getdents mkdir rmdir unlink renameat chmod fchmodat fchmodat2 faccessat truncate statfs fdatasync getrlimit setrlimit time gettimeofday` |
 | Position in a file, and several pieces at once | `lseek readv writev preadv pwritev preadv2 pwritev2` |
 | From one descriptor to another without copying | `sendfile splice tee vmsplice copy_file_range` |
 | Space and cache of files | `fallocate fadvise64 readahead sync_file_range sync syncfs cachestat` |

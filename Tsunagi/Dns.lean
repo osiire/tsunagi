@@ -92,16 +92,60 @@ tsu part lookUpKind (host : text, kind : nat, server : address) -> found (addres
           | missing => close it=udp; return missing
 
 tsu function kinds -> ok (four : nat, six : nat) := ok four six
+/-- What `/etc/resolv.conf` says. Names with fewer than `dots` points are first looked for in the domains of `search`. -/
+structure Settings where
+  servers : List Address := []
+  search : List String := []
+  dots : Nat := 1
+@[expose] def Settings.read (data : ByteArray) : Settings :=
+  ((String.fromUTF8? data).getD "").splitOn "\n" |>.foldl (init := {}) fun s line =>
+    match line.split (fun c => c == ' ' || c == '\t' || c == '\r') |>.toList.map (·.toString) |>.filter (!·.isEmpty) with
+    | "nameserver" :: ip :: _ => match Linux.Ip.read ip with | some ip => { s with servers := s.servers ++ [⟨ip, 53⟩] } | none => s
+    -- The last one counts. A point alone is the root, where the name itself is looked for anyway.
+    | "search" :: l => { s with search := (l.filter (· != ".")).take 6 }
+    | "domain" :: name :: _ => { s with search := [name].filter (· != ".") }
+    | "options" :: l => l.foldl (init := s) fun s o => if o.startsWith "ndots:" then { s with dots := min 15 ((o.drop 6).toString.toNat?.getD s.dots) } else s
+    | _ => s
+/-- What to ask for, one after the other. The domains are for the servers in the same file: another one need not know them. A name with a point at its end is whole. -/
+@[expose] def Settings.names (s : Settings) (host : String) (server : Address) : List String :=
+  if host.endsWith "." || !s.servers.contains server then [host] else
+  let longer := s.search.map fun d => s!"{host}.{d}"
+  if (host.splitOn ".").length > s.dots then host :: longer else longer ++ [host]
+
+tsu function names (host : text, server : address, data : bytes) -> ok (names : texts, text : text) :=
+  ok ((Settings.read data).names host server) s!"{host}: there is no such name\n"
+tsu function nextName (names : texts) -> yes (name : text, names : texts) | no := match names with | [] => no | name :: names => yes name names
+/-- What to say in the end is what was said of the name itself. A server that is silent is not asked for more. -/
+tsu function said (host : text, name : text, text : text, last : text) -> next (text : text) | silent (text : text) :=
+  if last == s!"{name}: no answer\n" then silent s!"{host}: no answer\n" else next (if name == host then last else text)
+/-- like `lookUpKind`, but also in the domains that `/etc/resolv.conf` names -/
+tsu part lookUpHere (host : text, kind : nat, server : address) -> found (addresses : texts) | missing (text : text)
+  nameSettings
+    | missing =>
+      lookUpKind
+        | missing => return missing
+      return found
+  names
+  repeat
+    nextName
+      | no => return missing
+    lookUpKind host=name text=last
+      | found => return found
+      | missing =>
+        said
+          | silent => return missing
+          | next => continue
+
 /-- the IPv4 addresses of a name, such as `10.0.0.1`. `text` is a line for people that says why there is none -/
 tsu part lookUp (host : text, server : address) -> found (addresses : texts) | missing (text : text)
   kinds
-  lookUpKind kind=four
+  lookUpHere kind=four
     | missing => return missing
   return found
 /-- the IPv6 addresses of a name, such as `2001:db8::1` -/
 tsu part lookUpSix (host : text, server : address) -> found (addresses : texts) | missing (text : text)
   kinds
-  lookUpKind kind=six
+  lookUpHere kind=six
     | missing => return missing
   return found
 
@@ -163,10 +207,17 @@ tsu part connectTo (host : text, port : nat, server : address, seconds : nat) ->
     | failed => reasonLine; return failed
   return ok
 
-/-- the server in the variable `DNS_SERVER`, or that of this computer, 127.0.0.53:53 -/
+tsu function firstServer (data : bytes) -> ok (server : address) | none := match (Settings.read data).servers with | a :: _ => ok a | [] => none
+/-- the server in the variable `DNS_SERVER`, or the first one in `/etc/resolv.conf`, or that of this computer, 127.0.0.53:53 -/
 tsu part server -> ok (server : address) | bad
   environment name="DNS_SERVER" text=where_
-    | missing => usual
+    | missing =>
+      nameSettings
+        | missing => usual
+        | ok =>
+          firstServer
+            | ok => return ok
+            | none => usual
   address text=where_ address=server
     | bad => return bad
   return ok

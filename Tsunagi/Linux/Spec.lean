@@ -285,8 +285,9 @@ inductive Call : Type → Type 1
   -- Other programs.
   /-- Two ends: first the one to read from. -/
   | pipe : Call (UInt32 × UInt32)
-  /-- Starts a program with these ends as its input and output. All else that we have open it does not get. -/
-  | spawn (program : ByteArray) (arguments : List ByteArray) (input output : UInt32) : Call UInt32
+  /-- Starts a program with these ends as its input and output. All else that we have open it does not get, but for where our errors go, unless `errors` is another end for that.
+  It gets our environment, unless `variables` says another one, each like `NAME=value`. -/
+  | spawn (program : ByteArray) (arguments : List ByteArray) (variables : Option (List ByteArray)) (input output : UInt32) (errors : Option UInt32) : Call UInt32
   /-- How it ended, or none if it runs still. 256 and more: a signal ended it. -/
   | outcome (child : UInt32) : Call (Option Nat)
   /-- 15 asks it to end (SIGTERM), and 9 ends it (SIGKILL). -/
@@ -436,8 +437,8 @@ def may (k : Kernel) : {α : Type} → Call α → Bool
   | _, .move dir name toDir new _ => k.is dir (·.phase == .dir) && isLeaf name && k.is toDir (·.phase == .dir) && isLeaf new
   | _, .readAt fd most _ => k.is fd (·.phase == .data) && most != 0
   | _, .writeAt fd _ _ _ | _, .resize fd _ | _, .lock fd => k.is fd (·.phase == .data)
-  | _, .spawn program arguments input output => isName program && arguments.all isName &&
-      k.is input (·.phase == .pipeIn) && k.is output (·.phase == .pipeOut)
+  | _, .spawn program arguments variables input output errors => isName program && arguments.all isName && variables.all (·.all isName) &&
+      k.is input (·.phase == .pipeIn) && k.is output (·.phase == .pipeOut) && errors.all fun fd => k.is fd (·.phase == .pipeOut)
   | _, .outcome child => k.is child (·.phase == .child)
   | _, .signal child number => k.is child (·.phase == .child) && (number == 9 || number == 15)
   | _, .peerAddress fd | _, .peerUser fd => k.is fd fun o => o.phase == .connected || o.phase == .receiving
@@ -668,6 +669,7 @@ def Reason.text : Reason → String
   | .reset => "the other side broke off" | .refused => "nobody listens there" | .silent => "the other side is silent"
   | .unreachable => "no way to that computer" | .inUse => "the port is in use" | .denied => "not allowed"
   | .other 97 => "this computer runs without IPv6"
+  | .other 38 => "Linux does not have this call, or a filter (seccomp, as in containers) forbids it"
   | .scarce => "this computer has no more of something" | .timeout => "it took too long"
   | .untrusted 62 | .untrusted 64 => "the certificate is for another name"
   | .untrusted 10 => "the certificate is too old" | .untrusted 9 => "the certificate is not valid yet"

@@ -31,6 +31,8 @@
 - That the job begins in time is not proved, only which moment is next and that no wait goes past it. If the computer sleeps or the clock is set, it can be up to 30 seconds late. This was tried only as a calculation, and not by setting the clock of a computer.
 - That a `Secret` stays secret is seen to only as far as that there is no `Shown`, `ToString` or `Repr` for it. If a line of the file is a piece of a secret that looks like `name = value`, the message about it repeats the name.
 - `killChild` ends the program that was started, not those that it has started in turn. They do not end by themselves when this program ends.
+- `command.run` keeps all that the program writes in memory, says nothing of it if the program is `late` or writes `tooMuch`, and needs a thread for as long as the program runs. If the program has begun others that still hold its output, `command.run` waits for them too, until the time is over.
+- What was tried in a container is little: `tests/docker.py` starts programs and asks for names there, with the usual filter of Docker. It was not tried in Kubernetes itself.
 - After `kill -9` the terminal stays as it was changed.
 - All tasks run in one thread. A long calculation delays the others, unless it is `apart`. So does each agreement of a TLS connection with `agree`: with an RSA key of 2048 bits about half a millisecond, of 4096 bits 2.5. `tlsServer.agreeApart` leaves that to other threads. For who connects (`tls.agree`) there is no such part. A `listener`, a `handle`, signals and the terminal cannot go to another thread.
 - What is `apart` cannot be stopped. `await` has no time limit, and one can wait for one future at a time, not for the first of some. How many jobs wait for a thread is not limited: whoever uses `forget` again and again can fill the memory. If all threads wait for slow clients, all other jobs wait too, and what is open in them stays open.
@@ -39,6 +41,8 @@
 ## Network
 
 - `dns.connectTo` tries one address after the other, IPv4 first, and not at the same time. IPv6 was tried only within one computer and its own network.
+- Of `/etc/resolv.conf`, `dns` takes the first `nameserver`, `search` or `domain` (six domains at most) and `ndots`, and nothing else: the other servers are not asked if the first is silent. A server with a zone (`fe80::1%eth0`) is left out. The domains are not used if `DNS_SERVER` names another server. `/etc/hosts` is not read, and an answer that is too long for UDP is not asked for again over TCP.
+- After `confine`, `/etc/resolv.conf` can be read only as long as it is the same file. If something puts a new one in its place, as a DHCP client does, `dns.server` is 127.0.0.53 from then on.
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
 - HTTP for servers is HTTP/1.1 and 1.0. HTTP/2 is there for gRPC alone. There is no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.

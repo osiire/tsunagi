@@ -106,13 +106,14 @@ syntax (name := tsuBreak) "break" : tsuStmt
 syntax (name := tsuContinue) "continue" : tsuStmt
 syntax (name := tsuRepeat) "repeat " tsuBlock : tsuStmt
 
-syntax tsuVar := ident " : " ident
+/-- A type is one word. More is read as well, so that `typeOf` can say so at its place. -/
+syntax tsuVar := ident " : " term
 syntax tsuCtx := "(" tsuVar,* ")"
 syntax tsuExit := ident (ppSpace tsuCtx)?
 syntax tsuSig := ident (ppSpace tsuCtx)? " -> " sepBy1(tsuExit, " | ")
 syntax (name := tsuState) (docComment)? "tsu " &"state " ident &" of " ident (" with " tsuVar)? : command
 syntax (name := tsuPool) (docComment)? "tsu " &"pool " ident &" of " ident &" most " num : command
-syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " ident " := " term : command
+syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " term " := " term : command
 syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
 /-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
 kinds of things take the place of those that it uses: `tsu use http as https with net as tlsServer, connection as served`. -/
@@ -200,8 +201,19 @@ def typeName (x : Ident) : CommandElabM String := do
   let some n := builtIn | throwErrorAt x "there is no type '{short}'. Built in are {", ".intercalate (tyNames.map (·.1))}"
   return n
 
+/-- What stands where a type belongs. -/
+def typeOf (t : Term) : CommandElabM String := do
+  if t.raw.isIdent then
+    let x : Ident := ⟨t.raw⟩
+    let n ← typeName x
+    -- Such as `List`, which is no type without another one.
+    if let some i := (← getEnv).find? n.toName then if i.type.isForall then
+      throwErrorAt t "'{x.getId}' needs more to be a type, and a type is one word here. Give the whole a name, such as `abbrev Names := List String`, and write that"
+    return n
+  throwErrorAt t "a type is one word here. Give this one a name before, `abbrev Name := {((t.raw.getSubstring? false false).map (·.toString)).getD "..."}`, and write that"
+
 def readVar (s : TSyntax ``tsuVar) : CommandElabM (String × String) := match s with
-  | `(tsuVar| $x:ident : $t:ident) => return (x.getId.toString, ← typeName t)
+  | `(tsuVar| $x:ident : $t:term) => return (x.getId.toString, ← typeOf t)
   | _ => throwUnsupportedSyntax
 def showVars (l : Named') : String := ", ".intercalate (l.map fun (x, t) => s!"{x}: {t}")
 def readVars (s : Option (TSyntax ``tsuCtx)) : CommandElabM String := match s with
@@ -377,8 +389,8 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
   checked x ((← getCurrNamespace) ++ x.getId ++ `run)
 
 @[command_elab tsuCell] def elabCell : CommandElab := fun stx => do
-  let `($[$_:docComment]? tsu cell $x:ident : $t:ident := $init:term) := stx | throwUnsupportedSyntax
-  let name ← newName x; let type ← typeName t
+  let `($[$_:docComment]? tsu cell $x:ident : $t:term := $init:term) := stx | throwUnsupportedSyntax
+  let name ← newName x; let type ← typeOf t
   let names ← say t (namesOf (← known))
   let lean ← say t (do valText names (← readTy names type))
   add (.cell name (written name) type)

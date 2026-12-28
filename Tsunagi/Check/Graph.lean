@@ -206,6 +206,8 @@ inductive Act : Sig → Type
   /-- What the program was started with, without its own name. -/
   | arguments : Act ⟨[], [("ok", [v "arguments" .texts]), ("err", [v "why" .reason])]⟩
   | environment : Act ⟨[v "name" .text], [("ok", [v "text" .text]), ("missing", [])]⟩
+  /-- What `/etc/resolv.conf` says: which servers know the names of computers. This one file outside needs no `outside`, and can be read after `confine` too. -/
+  | nameSettings : Act ⟨[], [("ok", [v "data" .bytes]), ("missing", [])]⟩
   /-- Bytes that nobody can guess, at most 256. -/
   | random : Act ⟨[v "size" .nat], [("ok", [v "data" .bytes]), ("err", [v "why" .reason])]⟩
   /-- From now on Ctrl-C, SIGTERM and SIGHUP do not end the program, but wake whoever waits here. -/
@@ -246,9 +248,13 @@ inductive Act : Sig → Type
   A name with a `/` in it is taken as it is, and then only `start` tells whether something is there. -/
   | findProgram : Act ⟨[v "outside" .outside, v "name" .text], [("ok", [v "program" .place]), ("missing", [])]⟩
   /-- Starts another program. `program` is a place like `/usr/bin/sort`: it can do all that you can. What we send to `toChild` it reads as its input,
-  and what it writes comes from `fromChild`. Its errors go to where ours go. -/
+  and what it writes comes from `fromChild`. Its errors go to where ours go, and it gets all of our environment, also the passwords in it: see `startWith`. -/
   | start : Act ⟨[v "program" .place, v "arguments" .texts], [("ok", [b "child" .child, b "toChild" .output, b "fromChild" .input]),
       ("missing", []), ("err", [v "why" .reason])]⟩
+  /-- The same, but what it writes as errors (stderr) comes from `fromErrors`, and of the environment it gets only `variables`, each like `HOME=/root`.
+  Read both: a program that writes to one waits as soon as 64 KB are there that nobody has read. -/
+  | startWith : Act ⟨[v "program" .place, v "arguments" .texts, v "variables" .texts], [("ok", [b "child" .child, b "toChild" .output,
+      b "fromChild" .input, b "fromErrors" .input]), ("missing", []), ("err", [v "why" .reason])]⟩
   /-- Whether it is over. First wait until it is readable. `status` is 0 to 255, or 256 and the number of the signal
   that ended it. -/
   | childEnded : Act ⟨[b "child" .child], [("ended", [v "status" .nat]), ("running", [b "child" .child]), ("err", [v "why" .reason])]⟩
@@ -307,7 +313,7 @@ inductive Act : Sig → Type
   gone. Then look for yourself. -/
   | nextNotices : Act ⟨[b "notices" .notices], [("got", [b "notices" .notices, v "names" .texts]), ("lost", [b "notices" .notices]),
       ("again", [b "notices" .notices]), ("err", [r "notices" .handle, v "why" .reason])]⟩
-  /-- From now on the program can open no file but those below the directory where it runs, and can start no other
+  /-- From now on the program can open no file but those below the directory where it runs, and `/etc/resolv.conf` to read it, and can start no other
   program. What is open already stays open. It cannot be taken back. -/
   | confine : Act ⟨[], [("ok", []), ("err", [v "why" .reason])]⟩
   /-- No program that is started can get more rights than this one, and others of the same user cannot look into our
@@ -354,13 +360,13 @@ def acts : List (String × Sigma Act) :=
    ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
    ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("split", ⟨_, .split⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
    ("now", ⟨_, .now⟩), ("elapsed", ⟨_, .elapsed⟩), ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
-   ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("random", ⟨_, .random⟩),
+   ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("nameSettings", ⟨_, .nameSettings⟩), ("random", ⟨_, .random⟩),
    ("openSignals", ⟨_, .openSignals⟩), ("nextSignal", ⟨_, .nextSignal⟩), ("listDirectory", ⟨_, .listDirectory .below⟩), ("listDirectory", ⟨_, .listDirectory .anywhere⟩),
    ("fileInfo", ⟨_, .fileInfo .below⟩), ("fileInfo", ⟨_, .fileInfo .anywhere⟩), ("makeDirectory", ⟨_, .makeDirectory .below⟩), ("makeDirectory", ⟨_, .makeDirectory .anywhere⟩), ("removeFile", ⟨_, .removeFile .below⟩), ("removeFile", ⟨_, .removeFile .anywhere⟩),
    ("removeDirectory", ⟨_, .removeDirectory .below⟩), ("removeDirectory", ⟨_, .removeDirectory .anywhere⟩), ("moveFile", ⟨_, .moveFile .below⟩), ("moveFile", ⟨_, .moveFile .anywhere⟩), ("moveOver", ⟨_, .moveOver .below⟩), ("moveOver", ⟨_, .moveOver .anywhere⟩),
    ("setMode", ⟨_, .setMode⟩), ("openData", ⟨_, .openData⟩), ("openData", ⟨_, .openDataAt⟩), ("lock", ⟨_, .lock⟩),
    ("dataSize", ⟨_, .dataSize⟩), ("readAt", ⟨_, .readAt⟩), ("writeAt", ⟨_, .writeAt⟩), ("resize", ⟨_, .resize⟩),
-   ("dataToDisk", ⟨_, .dataToDisk⟩), ("findProgram", ⟨_, .findProgram⟩), ("start", ⟨_, .start⟩), ("childEnded", ⟨_, .childEnded⟩), ("stopChild", ⟨_, .stopChild⟩),
+   ("dataToDisk", ⟨_, .dataToDisk⟩), ("findProgram", ⟨_, .findProgram⟩), ("start", ⟨_, .start⟩), ("startWith", ⟨_, .startWith⟩), ("childEnded", ⟨_, .childEnded⟩), ("stopChild", ⟨_, .stopChild⟩),
    ("killChild", ⟨_, .killChild⟩), ("noDelay", ⟨_, .noDelay⟩), ("keepAlive", ⟨_, .keepAlive⟩), ("peerAddress", ⟨_, .peerAddress⟩),
    ("peerUser", ⟨_, .peerUser⟩), ("listenLocal", ⟨_, .listenLocal⟩), ("connectLocal", ⟨_, .connectOwn⟩), ("connectLocal", ⟨_, .connectLocal⟩), ("removeOwnFile", ⟨_, .removeOwnFile⟩),
    ("openUdp", ⟨_, .openUdp⟩), ("bindUdp", ⟨_, .bindUdp false⟩), ("bindUdpAll", ⟨_, .bindUdp true⟩), ("udpAt", ⟨_, .udpAt⟩), ("sendTo", ⟨_, .sendTo⟩),

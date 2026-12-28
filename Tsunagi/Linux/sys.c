@@ -257,35 +257,40 @@ lean_obj_res tsunagi_linux_pipe(void) {
 extern char **environ;
 // The signals that a program gets if a thread starts it: a thread has none itself.
 static __thread const sigset_t *mine;
-// Starts a program: clone3, and in the new process dup2 and execve. If that does not work, the new process tells the
-// error through a pipe, which closes by itself if it works.
-lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg arguments, uint32_t input, uint32_t output) {
-  size_t n = lean_array_size(arguments);
-  char **argv = malloc((n + 2) * sizeof *argv);
+// Starts a program: clone, and in the new process dup2 and execve. If that does not work, the new process tells the
+// error through a pipe, which closes by itself if it works. It is not clone3: Docker and Kubernetes answer that with
+// ENOSYS, since their filters cannot look into its arguments.
+lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg arguments, b_lean_obj_arg variables, uint8_t own,
+                                 uint32_t input, uint32_t output, uint32_t errors) {
+  size_t n = lean_array_size(arguments), m = lean_array_size(variables);
+  char **argv = malloc((n + 2 + m + 1) * sizeof *argv), **envp = argv + n + 2;
   int tell[2], error = 0, child = -1;
   if (!argv) lean_internal_panic_out_of_memory();
   argv[0] = (char *)text(program);
   for (size_t i = 0; i < n; i++) argv[i + 1] = (char *)text(lean_array_get_core(arguments, i));
   argv[n + 1] = NULL;
+  for (size_t i = 0; i < m; i++) envp[i] = (char *)text(lean_array_get_core(variables, i));
+  envp[m] = NULL;
   if (pipe2(tell, O_CLOEXEC) < 0) {
     free(argv);
     return failed();
   }
-  struct clone_args how = {.flags = CLONE_PIDFD, .pidfd = (uint64_t)(uintptr_t)&child, .exit_signal = SIGCHLD};
   // No signal may come between: our handler would run in the new process.
   sigset_t all, before;
   sigfillset(&all);
   pthread_sigmask(SIG_SETMASK, &all, &before);
-  long pid = syscall(SYS_clone3, &how, sizeof how);
+  long pid = syscall(SYS_clone, CLONE_PIDFD | SIGCHLD, NULL, &child, NULL, 0);
   if (pid == 0) {
     for (int s = 1; s < 32; s++) signal(s, SIG_DFL);
     // If a number is already the right one, dup2 would leave it to be closed.
     int in = fcntl(input, F_DUPFD, 3), out = fcntl(output, F_DUPFD, 3);
-    if (in >= 0 && out >= 0 && dup2(in, 0) >= 0 && dup2(out, 1) >= 0) {
+    int err = errors == UINT32_MAX ? 2 : fcntl(errors, F_DUPFD, 3);
+    if (in >= 0 && out >= 0 && err >= 0 && dup2(in, 0) >= 0 && dup2(out, 1) >= 0 && (err == 2 || dup2(err, 2) >= 0)) {
       close(in);
       close(out);
+      if (err != 2) close(err);
       pthread_sigmask(SIG_SETMASK, mine ? mine : &before, NULL);
-      execve(argv[0], argv, environ);
+      execve(argv[0], argv, own ? environ : envp);
     }
     error = errno;
     if (write(tell[1], &error, sizeof error) < 0) _exit(126);
@@ -470,6 +475,7 @@ lean_obj_res tsunagi_linux_set_limit(uint32_t what, uint64_t value) {
 #ifndef LANDLOCK_RESTRICT_SELF_TSYNC
 #define LANDLOCK_RESTRICT_SELF_TSYNC (1U << 3)
 #endif
+// Files below the directory where the program runs, and `/etc/resolv.conf`: without that it would find no names any more.
 lean_obj_res tsunagi_linux_confine(void) {
   int version = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
   if (version >= 0 && version < 8) version = -1, errno = EOPNOTSUPP;
@@ -480,10 +486,14 @@ lean_obj_res tsunagi_linux_confine(void) {
   if (fd < 0) return failed();
   struct landlock_path_beneath_attr here = {.allowed_access = all & ~(uint64_t)LANDLOCK_ACCESS_FS_EXECUTE,
                                             .parent_fd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC)};
-  int bad = here.parent_fd < 0 || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0 ||
+  // It need not be there. If somebody puts a new file in its place later, that one is closed to us.
+  struct landlock_path_beneath_attr names = {.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE,
+                                             .parent_fd = open("/etc/resolv.conf", O_PATH | O_CLOEXEC)};
+  int bad = here.parent_fd < 0 || (names.parent_fd >= 0 && syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &names, 0) < 0) || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0 ||
             prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, fd, LANDLOCK_RESTRICT_SELF_TSYNC) < 0;
   int error = errno;
   if (here.parent_fd >= 0) close(here.parent_fd);
+  if (names.parent_fd >= 0) close(names.parent_fd);
   close(fd);
   errno = error;
   return number(bad ? -1 : 0);
