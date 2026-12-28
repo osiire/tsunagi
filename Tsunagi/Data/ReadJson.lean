@@ -404,16 +404,6 @@ def partsMembers : List (String × Value) → List Token
   | (name, j) :: l => .sign ',' :: .leaf (.text name) :: .sign ':' :: (parts j ++ partsMembers l)
 end
 
-/-- What follows the first member, with its commas. -/
-def commas (l : List String) : List Char := l.flatMap fun s => ',' :: s.toList
-theorem intercalate_commas (s : String) (l : List String) : (",".intercalate (s :: l)).toList = s.toList ++ commas l := by
-  rw [String.toList_intercalate]
-  induction l generalizing s with
-  | nil => simp [commas, List.intercalate]
-  | cons t l ih =>
-    have := ih t
-    simp only [List.map_cons, List.intercalate, List.intersperse, List.flatten_cons, commas, List.flatMap_cons] at this ⊢
-    rw [this]; simp [show ",".toList = [','] by decide]
 theorem ends_commas (l : List String) (c : Char) (h : isSign c = true) (rest : List Char) : ends (commas l ++ c :: rest) := by
   cases l with
   | nil => exact h
