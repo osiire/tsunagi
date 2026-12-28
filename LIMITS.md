@@ -83,8 +83,11 @@
 ## Login with Entra ID
 
 - The real Entra ID was asked only without a client of ours, and it answered as expected (an error). All else was tried with one that is made in `tests/entra.py`. **No login with a real tenant was tried yet.**
-- Only Microsoft Entra ID, with one tenant, and only with a client secret, not with a certificate.
-- The signature of the ID token is not looked at. That is allowed since we fetch the token ourselves over TLS, so all rests on the certificate of the server. A token that came through a browser or with a request to an API cannot be checked here.
+- Only Microsoft Entra ID, with one tenant. A "Web" application needs a client secret, not a certificate. A "Single-page application" (`spa`) has neither.
+- The signature of the ID token is not looked at. That is allowed since we fetch the token ourselves over TLS, so all rests on the certificate of the server. A token that comes with a request to an API cannot be checked here.
+- With `spa`, the token comes through the browser, and its signature is checked. The RS256 check is our own (`oidc/TsunagiOidc/Signature.lean`): it was tried against signatures of OpenSSL, nothing is proved of it, and nobody else has looked at it.
+- With `spa`, the keys of Entra ID are fetched at every login and not kept. Somebody who begins logins and sends rubbish makes the program ask Entra ID each time.
+- With `spa`, if the browser cannot fetch the token, only the page says why, and nothing is in the log.
 - The lists of certificates that were called back come over HTTP on port 80. If there is none from before and none can be had, nobody can log in.
 - A session is a signed cookie. Nothing here ends one before its time: who has copied the cookie can use it until then, also after a logout. A program that asks a table at each request, as `programs/Staff/Main.lean` does, can shut a person out, but not one browser. That Entra ID has shut somebody out is seen at the next login.
 - What is in the cookies is signed and not hidden: the user can read their object ID, name and account there.

@@ -79,6 +79,24 @@ An `oidc.User` has `oid`, `name` and `account`. **Know people by `oid` alone**: 
 
 `../programs/Staff/Main.lean` lets in only who is in a table of PostgreSQL. It asks at every request, so who is taken out is out at once. Who is not in it sees their own object ID, to pass it on to whoever looks after the table.
 
+## Redirect URI under "Single-page application"
+
+Entra ID then gives the token only to a script in a browser, and there is no client secret. Set `login.spa = true`. The browser fetches the token with PKCE and sends it to the program, which checks its signature against the keys of Entra ID. `oidc.who`, `oidc.enter` and `oidc.leave` are as above; in place of `oidc.back` there are two:
+
+| Words | For |
+|---|---|
+| `oidc.page` | the answer for the callback: a page whose script fetches the token. It asks nobody |
+| `oidc.accept` | the answer for `POST /login/token` (`oidc.tokenTo`). It reads the body, so it needs `conn : http.owing`, and can end with `over` |
+
+    tsu function route (request : http.Request) -> back | token | foreign | other :=
+      if request.foreign then foreign else
+      if request.method == "POST" && request.path == oidc.tokenTo then token else
+      if request.method == "GET" && oidc.returns request then back else other
+
+`login.callback` is the path of the redirect URI, `/login/back` if nothing is said. With `callback = /` the redirect URI is `home` as it stands, such as `https://localhost:3000`. The whole program is `../programs/Spa/Main.lean`.
+
+Use the usual way ("Web") if you can. Without a secret, Entra ID cannot tell your program from another that uses its client ID, and the check of the signature is one more thing that must be right.
+
 ## In Entra ID
 
 1. Register an application, for accounts in this organizational directory only.
@@ -104,7 +122,8 @@ An `oidc.User` has `oid`, `name` and `account`. **Know people by `oid` alone**: 
 
 - That it was this browser that began the login (`state`), that the token is for this login (`nonce`), and that the code is of no use for others (PKCE).
 - That the token is from your tenant and for your program, and is not over. It comes from Entra ID itself over TLS, whose certificate must be good and not called back. So its signature is not looked at, which OpenID Connect Core 3.1.3.7 allows. Never give `userIn` a token that came in another way.
+- With `spa`, the token comes through the browser. It must be signed with RS256 by a key that Entra ID shows, with 2048 bits or more, and everything above is looked at too. The `nonce` binds it to the cookie of the browser that began the login.
 - After the login the browser goes only to a page of this server (`backTo_ours`, proved).
 - `SameSite=Lax` keeps the cookie away from forms on other sites, but not from those on other computers of the same domain. So refuse what is `request.foreign` (see `../http/README.md`), and change nothing at a `GET`, since links from other sites do have the cookie.
 
-What is missing is in `../LIMITS.md`. The tests are `tests/oidc.py`, and `tests/postgres/staff.py` with a real PostgreSQL.
+What is missing is in `../LIMITS.md`. The tests are `tests/oidc.py`, `tests/oidcspa.py` (`spa`), and `tests/postgres/staff.py` with a real PostgreSQL.

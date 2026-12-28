@@ -4,9 +4,12 @@ public import TsunagiHttp.Ask
 public import Tsunagi.Config
 public import Tsunagi.Data.Base64
 public import Tsunagi.Data.Sha256
+public import TsunagiOidc.Signature
 /-! What is said between the browser, Entra ID and us, and what of it we believe. All of it is plain Lean.
 
-Two things are looked at here. What we gave to the browser ourselves comes back with a sign (HMAC-SHA-256) that only we can make. What Entra ID says of somebody (the ID token) we fetch ourselves over TLS, and the certificate shows whose words these are: so its signature is not looked at, as OpenID Connect Core 3.1.3.7 allows. **Never give a token to `userIn` that came in any other way**, such as through the browser. -/
+There are two ways to log in. In the usual one the program is a "Web" application for Entra ID, with a client secret, and asks for the token itself. In the other (`spa`) it is a "Single-page application": it has no secret, a script in the browser fetches the token and hands it to us, and only its signature shows that it is from Entra ID.
+
+Two things are looked at here. What we gave to the browser ourselves comes back with a sign (HMAC-SHA-256) that only we can make. What Entra ID says of somebody (the ID token) we fetch ourselves over TLS, and the certificate shows whose words these are: so its signature is not looked at, as OpenID Connect Core 3.1.3.7 allows. **Never give a token to `userIn` that came in any other way**, such as through the browser: for that there is `signedUserIn`. -/
 
 @[expose] public section
 namespace Tsunagi.oidc
@@ -38,10 +41,14 @@ structure Config where
   tenant : Id
   /-- The application (client) ID in Entra ID. -/
   client : Id
-  /-- The value of the client secret in Entra ID. It has an end: note the day. -/
-  secret : Secret
-  /-- Where browsers find this program, such as https://app.example.com. In Entra ID, the redirect URI is this with /login/back behind it. -/
+  /-- The value of the client secret in Entra ID. It has an end: note the day. Not needed with `spa`. -/
+  secret : Secret := ⟨""⟩
+  /-- Where browsers find this program, such as https://app.example.com. In Entra ID, the redirect URI is this with `callback` behind it. -/
   home : Home
+  /-- Say true if the redirect URI is under "Single-page application" in Entra ID. -/
+  spa : Bool := false
+  /-- The path to which Entra ID sends the browser. `/` alone: the redirect URI is `home` as it stands, without a `/`. -/
+  callback : String := "/login/back"
   /-- What the cookies are signed with, at least 32 signs that nobody can guess: openssl rand -base64 32. With another one, all have to log in again. -/
   key : Secret
   /-- How long a login lasts. -/
@@ -57,13 +64,18 @@ def Config.wrong (c : Config) : List String :=
   (if c.key.reveal.length < 32 then ["the key for the cookies must have at least 32 signs"] else [])
   ++ (if 60000 ≤ c.lasts.milliseconds && c.lasts.milliseconds ≤ 2592000000 then [] else ["a login can last from 1m to 30d"])
   ++ (if Linux.isHost c.authority then [] else ["the authority must be the name of a computer, such as login.microsoftonline.com"])
+  ++ (if c.spa || !c.secret.reveal.isEmpty then [] else ["the client secret is needed, unless spa = true"])
+  ++ (if c.callback.startsWith "/" && !c.callback.startsWith "//" && c.callback.all (fun x => x != '?' && x != '#' && x != '\\' && !x.isWhitespace) then [] else ["the callback must be a path such as /login/back"])
 
 /-- `login.microsoftonline.com`, with the port if it is not the usual one. -/
 def Config.at_ (c : Config) : String := if c.port.number == 443 then c.authority else s!"{c.authority}:{c.port.number}"
 def Config.issuer (c : Config) : String := s!"https://{c.at_}/{c.tenant.text}/v2.0"
 /-- Where the browser comes back to. -/
-def backPath : String := "/login/back"
-def Config.back (c : Config) : String := c.home.text ++ backPath
+def Config.back (c : Config) : String := c.home.text ++ (if c.callback == "/" then "" else c.callback)
+/-- Whether this is Entra ID sending the browser back. For a program whose `callback` is also a page of its own, such as `/`. -/
+def returns (r : http.Request) : Bool := match r.fields with
+  | some f => (f.lookup "state").isSome && ((f.lookup "code").isSome || (f.lookup "error").isSome)
+  | none => false
 
 /-! ## Signed texts -/
 
@@ -159,18 +171,23 @@ def isPage (r : http.Request) : Bool :=
 structure Begun where
   seed : ByteArray
   back : String
-/-- `error`: why it cannot go on, for the log. -/
-def Config.returned (c : Config) (r : http.Request) (now : Nat) : Except String (Begun × String) := do
+/-- The login that this browser has begun last, if it is not over. -/
+def Config.begunBy (c : Config) (r : http.Request) (now : Nat) : Except String Begun := do
   let some kept := (r.cookie c.loginName).bind (c.unseal "login") | .error "the browser has begun no login, or keeps no cookies"
   let some ends := natOf kept "until" | .error "the cookie makes no sense"
   if now ≥ ends then .error "the login took too long"
   let some seed := (textOf kept "seed").bind urlBytes | .error "the cookie makes no sense"
+  return ⟨seed, backTo ((textOf kept "back").getD "/")⟩
+/-- `error`: why it cannot go on, for the log. -/
+def Config.returned (c : Config) (r : http.Request) (now : Nat) : Except String (Begun × String) := do
+  let begun ← c.begunBy r now
+  let seed := begun.seed
   let some f := r.fields | .error "the address makes no sense"
   -- Before anything else in the address is believed: anybody can send a browser here.
   if !same ((f.lookup "state").getD "").toUTF8 (c.state seed).toUTF8 then .error "this is not the login that the browser has begun last"
   if let some e := f.lookup "error" then .error s!"Entra ID says {(e.take 100).toString}: {(((f.lookup "error_description").getD "").take 300).toString}"
   let some code := f.lookup "code" | .error "there is no code"
-  return (⟨seed, backTo ((textOf kept "back").getD "/")⟩, code)
+  return (begun, code)
 
 def Config.tokenPath (c : Config) : String := s!"/{c.tenant.text}/oauth2/v2.0/token"
 /-- To get the token for the code. The secret is in it. -/
@@ -198,6 +215,42 @@ def Config.userIn (c : Config) (token nonce : String) (now : Nat) : Except Strin
   let short (name : String) := (((textOf j name).getD "").take 100).toString
   return { oid := oid.text, name := short "name", account := short "preferred_username" }
 
+/-! ## A token that came through the browser (`spa`) -/
+
+/-- Where Entra ID shows the keys with which it signs. They change now and then. -/
+def Config.keysAt (c : Config) : String := s!"https://{c.at_}/{c.tenant.text}/discovery/v2.0/keys"
+/-- The modulus and the exponent of the RSA key with this name. -/
+def keyIn (keys : json.Value) (kid : String) : Option (ByteArray × ByteArray) := do
+  let all ← (keys.field "keys").bind (·.asList)
+  let key ← all.find? fun k => textOf k "kid" == some kid && textOf k "kty" == some "RSA" && textOf k "use" != some "enc"
+  return (← urlBytes (← textOf key "n"), ← urlBytes (← textOf key "e"))
+/-- As `userIn`, but first the signature must be of one of `keys`, so the token may come from anybody. -/
+def Config.signedUserIn (c : Config) (keys : json.Value) (token nonce : String) (now : Nat) : Except String User := do
+  let [head, said, sign] := token.splitOn "." | .error "the token has not three parts"
+  let some h := (urlBytes head).bind json.readBytes | .error "the token makes no sense"
+  -- Only this one: a token must not choose how it is checked.
+  if textOf h "alg" != some "RS256" then .error "the token is not signed with RS256"
+  let some (n, e) := (textOf h "kid").bind (keyIn keys) | .error "the token is signed with a key that Entra ID does not show"
+  let some signature := urlBytes sign | .error "the token makes no sense"
+  if !rs256.verify n e s!"{head}.{said}".toUTF8 signature then .error "the signature of the token is wrong"
+  c.userIn token nonce now
+
+/-- Where the script sends the token. -/
+def tokenTo : String := "/login/token"
+/-- Fetches the token from Entra ID, as only a browser may for a "Single-page application", and sends it to us. All that it needs stands in the form, so the script is always the same. -/
+def script : String := "const f=document.getElementById('login'),d=f.dataset;history.replaceState(null,'',location.pathname);" ++
+  "fetch(d.url,{method:'POST',body:new URLSearchParams({grant_type:'authorization_code',client_id:d.client,code:d.code,redirect_uri:d.redirect,code_verifier:d.verifier,scope:'openid profile'})})" ++
+  ".then(async r=>{const j=await r.json();if(!j.id_token)throw new Error(j.error_description||'Entra ID gave no token');f.elements.id_token.value=j.id_token;f.submit()})" ++
+  ".catch(e=>{document.getElementById('out').textContent='The login did not work. '+e.message})"
+/-- The page at the callback. The login cookie stays, for the token that comes next. -/
+def Config.handOver (c : Config) (seed : ByteArray) (code : String) : http.Answer :=
+  let attr (name value : String) := http.Html.fixed s!" data-{name}=\"" ++ .esc value ++ .fixed "\""
+  let page : http.Html := .fixed "<!doctype html><meta charset=\"utf-8\"><title>Login</title><p id=\"out\">Logging in…</p><form id=\"login\" method=\"post\"" ++
+    .fixed s!" action=\"{tokenTo}\"" ++ attr "url" s!"https://{c.at_}{c.tokenPath}" ++ attr "client" c.client.text ++ attr "redirect" c.back ++
+    attr "code" code ++ attr "verifier" (c.verifier seed) ++ .fixed s!"><input type=\"hidden\" name=\"id_token\"></form><script>{script}</script>"
+  private_ (((http.Answer.html page.raw).with "Content-Security-Policy"
+    s!"default-src 'none'; script-src 'sha256-{base64.encode (sha256.hash script.toUTF8)}'; connect-src https://{c.at_}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'").with "Referrer-Policy" "same-origin")
+
 /-- What Entra ID has answered to `question`. -/
 def Config.identified (c : Config) (r : httpsClient.Reply) (seed : ByteArray) (now : Nat) : Except String User := do
   let j := json.readBytes r.body
@@ -206,6 +259,14 @@ def Config.identified (c : Config) (r : httpsClient.Reply) (seed : ByteArray) (n
     .error s!"Entra ID says {r.status} {says "error" 100}: {says "error_description" 300}"
   let some token := j.bind (textOf · "id_token") | .error "Entra ID gave no token"
   c.userIn token (c.nonce seed) now
+
+/-- The token that the browser has sent, checked against the keys of Entra ID. Also gives where the browser wanted to go. -/
+def Config.accepted (c : Config) (r : http.Request) (body : ByteArray) (keys : httpsClient.Reply) (now : Nat) : Except String (User × String) := do
+  let begun ← c.begunBy r now
+  let some token := (http.formOf body).bind (·.lookup "id_token") | .error "the browser has sent no token"
+  if keys.status != 200 then .error s!"Entra ID shows no keys: {keys.status}"
+  let some j := keys.json | .error "the keys of Entra ID make no sense"
+  return (← c.signedUserIn j token (c.nonce begun.seed) now, begun.back)
 
 /-- Logged in: the browser gets its cookie, and goes to where it wanted to. -/
 def Config.welcome (c : Config) (user : User) (back : String) (now : Nat) : http.Answer :=

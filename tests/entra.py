@@ -7,7 +7,7 @@ def certificate(d, name, says): subprocess.run(["openssl", "req", "-x509", "-new
 
 class Entra:
     """`token` changes what the token says, `reply` what goes out, both for the next one only."""
-    def __init__(self, d, port, tenant, client): self.d, self.port, self.tenant, self.client = d, port, tenant, client; self.asked = []; self.token = self.reply = None; self.shows = "good"; self.l = socket.create_server(("127.0.0.1", port)); threading.Thread(target=self.run, daemon=True).start()
+    def __init__(self, d, port, tenant, client): self.d, self.port, self.tenant, self.client = d, port, tenant, client; self.asked = []; self.keys = None; self.token = self.reply = None; self.shows = "good"; self.l = socket.create_server(("127.0.0.1", port)); threading.Thread(target=self.run, daemon=True).start()
     def run(self):
         while True: c, _ = self.l.accept(); threading.Thread(target=self.one, args=(c,), daemon=True).start()
     def one(self, c):
@@ -15,10 +15,10 @@ class Entra:
         try:
             c = x.wrap_socket(c, server_side=True); b = b""
             while b"\r\n\r\n" not in b: b += c.recv(65536) or 1 / 0
-            head, body = b.split(b"\r\n\r\n", 1); n = int(re.search(rb"Content-Length: (\d+)", head)[1])
+            head, body = b.split(b"\r\n\r\n", 1); m = re.search(rb"Content-Length: (\d+)", head); n = int(m[1]) if m else 0
             while len(body) < n: body += c.recv(65536) or 1 / 0
-            self.asked.append((head.decode(), dict(parse_qsl(body.decode(), strict_parsing=True))))
-            reply, self.reply = self.reply or plain, None; reply(c, json.dumps({"token_type": "Bearer", "id_token": self.make()}).encode())
+            self.asked.append((head.decode(), dict(parse_qsl(body.decode(), strict_parsing=True)) if body else {}))
+            reply, self.reply = self.reply or plain, None; reply(c, json.dumps(self.keys if head.startswith(b"GET ") else {"token_type": "Bearer", "id_token": self.make()}).encode())
         except (OSError, ZeroDivisionError): pass
         finally: c.close()
     def make(self):

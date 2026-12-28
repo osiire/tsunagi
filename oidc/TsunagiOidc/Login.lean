@@ -1,6 +1,6 @@
 module
 public import TsunagiOidc.Token
-/-! The parts for a web server. `setUp` once at the beginning, then `who` for each request, `enter` if nobody is logged in, and `back` for `/login/back`. -/
+/-! The parts for a web server. `setUp` once at the beginning, then `who` for each request and `enter` if nobody is logged in. For the callback `back`, or with `spa` `page`, and `accept` for `POST /login/token`. -/
 
 @[expose] public section
 namespace Tsunagi.oidc
@@ -60,6 +60,7 @@ tsu part enter (request : http.Request) -> ok (answer : http.Answer)
   return ok
 
 tsu function returnedIn (config : Config, request : http.Request, seconds : nat) -> ok (asks : httpsClient.Request, seed : bytes, place : text) | no (why : text, answer : http.Answer) :=
+  if config.spa then no "with `spa`, the callback needs `oidc.page`" (config.failed 500) else
   match config.returned request seconds with
   | .ok (b, code) => ok (config.question b.seed code) b.seed b.back
   | .error why => no why (config.failed 400)
@@ -81,6 +82,45 @@ tsu part back (request : http.Request, seconds : nat) -> ok (user : User, answer
     | notAsked | failed => unreachable; return no
   clock seconds=after_
   identifiedIn seconds=after_
+    | no => return no
+  return ok
+
+tsu function handedIn (config : Config, request : http.Request, seconds : nat) -> ok (answer : http.Answer) | no (why : text, answer : http.Answer) :=
+  if !config.spa then no "`oidc.page` is only for `spa`" (config.failed 500) else
+  match config.returned request seconds with
+  | .ok (b, code) => ok (config.handOver b.seed code)
+  | .error why => no why (config.failed 400)
+/-- with `spa`, the answer for the callback, to which Entra ID sends the browser: a page whose script fetches the token and sends it to `POST /login/token`. It asks nobody. `no` is as for `back` -/
+tsu part page (request : http.Request) -> ok (answer : http.Answer) | no (why : text, answer : http.Answer)
+  settled
+    | no => noSettings; notNow; return no
+  clock
+  handedIn
+    | no => return no
+  return ok
+
+tsu function begunIn (config : Config, request : http.Request, seconds : nat) -> ok (asks : httpsClient.Request) | no (why : text, answer : http.Answer) :=
+  if !config.spa then no "`oidc.accept` is only for `spa`" (config.failed 500) else
+  match config.begunBy request seconds with
+  | .ok _ => ok { url := config.keysAt }
+  | .error why => no why (config.failed 400)
+tsu function acceptedIn (config : Config, request : http.Request, body : bytes, reply : httpsClient.Reply, seconds : nat) -> ok (user : User, answer : http.Answer) | no (why : text, answer : http.Answer) :=
+  match config.accepted request body reply seconds with
+  | .ok (u, place) => ok u (config.welcome u place seconds)
+  | .error why => no why (config.failed 502)
+/-- with `spa`, the answer for `POST /login/token`, where the script of `page` sends the token. It asks Entra ID for its keys, and only if this browser has begun a login. `over`: the body was too long or too late, or the client has gone; and the connection is closed. `seconds` is for each step -/
+tsu part accept (conn : http.owing, request : http.Request, seconds : nat) -> ok (conn : http.owing, user : User, answer : http.Answer) | no (conn : http.owing, why : text, answer : http.Answer) | over
+  http.takeBody most=20000 seconds=10
+    | over => return over
+  settled
+    | no => noSettings; notNow; return no
+  clock seconds=before
+  begunIn seconds=before
+    | no => return no
+  httpsClient.ask request=asks most=1000000
+    | notAsked | failed => unreachable; return no
+  clock seconds=after_
+  acceptedIn seconds=after_
     | no => return no
   return ok
 
