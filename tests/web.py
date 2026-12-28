@@ -192,6 +192,14 @@ try:
     x = Listener(b"Last-Event-ID: 20"); a = [x.next(), x.next()]; check("who comes again hears what it has missed", a == [b"id: 21\ndata: 18\n\n", b"id: 22\ndata: 19\n\n"], a); x.s.close()
     time.sleep(3); say(b"late"); a = l[0].next(); check("after a pause", a == b"id: 23\ndata: late\n\n", a)
     n = fds(p); [x.s.close() for x in l]; time.sleep(.3); check("those who have gone are noticed at once", fds(p) <= n - 5, (n, fds(p)))
+    # Dates of files, from 1970 on, with the ends of days, months and leap years among them.
+    n = random.Random(2); l = [0, 59, 3599, 86399, 951782399, 951782400, 951868799, 951868800, 1709251199, 1709251200, 1735689599, 1735689600] + [n.randrange(1 << 30) for _ in range(300)]; wrong = []
+    with connect() as s:
+        r = Reader(s)
+        for i in l:
+            os.utime(root + "/short.txt", (i, i)); s.sendall(b"HEAD /short.txt HTTP/1.1\r\n" + H + b"\r\n"); a = r.answer(True)[1].get("last-modified")
+            if a != email.utils.formatdate(i, usegmt=True): wrong.append((i, a))
+    os.utime(root + "/short.txt", (1e9, 1e9)); check("dates are right", not wrong, wrong)
     # Many who ask without a pause take turns. They all ask while the server stands still, so that only the order counts, and not the time.
     l = [connect() for _ in range(4)]; get(b"/sub/"); os.kill(p.pid, signal.SIGSTOP); os.waitpid(p.pid, os.WUNTRACED)
     for i, s in enumerate(l): s.sendall((b"POST /say HTTP/1.1\r\n" + H + b"Content-Length: 1\r\n\r\n%d" % i) * 20)

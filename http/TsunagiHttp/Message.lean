@@ -78,7 +78,7 @@ structure Exchange where
 def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 /-- What names of methods and headers are made of. -/
 def isToken (s : String) : Bool := !s.isEmpty && s.all fun c =>
-  ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || isDigit c || "!#$%&'*+-.^_`|~".contains c
+  ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || isDigit c || c == '-' || "!#$%&'*+.^_`|~".contains c
 def isBlank (c : Char) : Bool := c == ' ' || c == '\t'
 def trimmed (s : String) : String := ((s.dropWhile isBlank).dropEndWhile isBlank).toString
 /-- The parts of a list, in small letters. -/
@@ -151,8 +151,9 @@ def bodyOf (old : Bool) (headers : List (String × String)) : Except Refusal Bod
 def requestOf (head rest : ByteArray) : Except Refusal Exchange := do
   -- An old client may have written a header in Latin-1.
   let text := (String.fromUTF8? head).getD (String.ofList (head.toList.map fun b => Char.ofNat b.toNat))
-  let first :: lines := text.splitOn "\r\n" | throw ⟨400, "This is no request.\n"⟩
-  if !(text.splitOn "\r\n").all (·.all fun c => (c.val ≥ 32 && c.val != 127) || c == '\t') then throw ⟨400, "This is no request.\n"⟩
+  let all := text.splitOn "\r\n"
+  let first :: lines := all | throw ⟨400, "This is no request.\n"⟩
+  if !all.all (·.all fun c => (c.val ≥ 32 && c.val != 127) || c == '\t') then throw ⟨400, "This is no request.\n"⟩
   let [method, target, version] := first.splitOn " " | throw ⟨400, "This is no request.\n"⟩
   if !isToken method then throw ⟨400, "This is no request.\n"⟩
   let old ← match version.toList with
@@ -302,11 +303,14 @@ def Answer.packed (a : Answer) : Answer := { a with packs := true }
 
 /-- Seconds since 1970, as HTTP writes them: `Sun, 06 Nov 1994 08:49:37 GMT`. -/
 def dateText (seconds : Nat) : String :=
-  let t := date.utc seconds
-  let two := digits.padded 2
+  -- Every answer has one. So the time of day is reckoned here, and only the day by `Std.Time`.
+  let d := Std.Time.PlainDate.ofEpochDay (.ofNat (seconds / 86400))
+  let time := seconds % 86400
+  let two (s : String) (n : Nat) := (s.push (Char.ofNat (48 + n / 10))).push (Char.ofNat (48 + n % 10))
   let day := ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][seconds / 86400 % 7]!
-  let month := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.month.val.toNat - 1]!
-  s!"{day}, {two t.day.val.toNat} {month} {t.year} {two t.hour.val.toNat}:{two t.minute.val.toNat}:{two t.second.val.toNat} GMT"
+  let month := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.month.val.toNat - 1]!
+  let s := two (day ++ ", ") d.day.val.toNat ++ " " ++ month ++ " " ++ toString d.year ++ " "
+  two ((two ((two s (time / 3600)).push ':') (time / 60 % 60)).push ':') (time % 60) ++ " GMT"
 
 /-- How the other side finds the end of the body. -/
 inductive Length
@@ -349,11 +353,10 @@ theorem headLines_plain (a : Answer) (length : Length) (stays old : Bool) (today
     ∀ l ∈ headLines a length stays old today, ∀ c ∈ l.toList, c.val ≥ 32 := by
   intro l h c hc
   obtain ⟨s, _, rfl⟩ := List.mem_map.mp h
-  simp only [plainHeader, String.toList_ofList, List.mem_filter, decide_eq_true_eq] at hc
-  exact hc.2
+  exact plainHeader_plain s c hc
 
 def headBytes (a : Answer) (length : Length) (stays old : Bool) (today : Nat) : ByteArray :=
-  (String.join ((headLines a length stays old today).map (· ++ "\r\n")) ++ "\r\n").toUTF8
+  ((headLines a length stays old today).foldl (fun s l => s ++ l ++ "\r\n") "" ++ "\r\n").toUTF8
 
 /-- A piece of a body in chunks. An empty one would mean that this was all. -/
 def chunkOf (data : ByteArray) : ByteArray :=

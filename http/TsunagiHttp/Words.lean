@@ -78,7 +78,12 @@ def statusLine (n : Nat) : String :=
   | none => s!"{n} Status"
 
 /-- No line may end in a header, or a value could add headers. -/
-def plainHeader (s : String) : String := String.ofList (s.toList.filter fun c => c.val ≥ 32)
+def plainHeader (s : String) : String := if s.all (fun (c : Char) => decide (c.val ≥ 32)) then s else String.ofList (s.toList.filter fun c => c.val ≥ 32)
+theorem plainHeader_plain (s : String) : ∀ c ∈ (plainHeader s).toList, c.val ≥ 32 := by
+  intro c hc
+  unfold plainHeader at hc; split at hc
+  · next all => rw [String.all_bool_eq, List.all_eq_true] at all; exact of_decide_eq_true (all c hc)
+  · simp only [String.toList_ofList, List.mem_filter, decide_eq_true_eq] at hc; exact hc.2
 
 /-- The head of an answer. The connection is closed after it. -/
 def headOf (status size : Nat) (type : String) : ByteArray :=
