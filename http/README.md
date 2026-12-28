@@ -62,9 +62,11 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 |---|---|
 | `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time: take less than `serve` has places |
 | `http.takeBody` | the body, as a whole |
-| `http.takePiece` | the body piece by piece, for uploads that should not be in memory |
+| `http.takePiece` | the body piece by piece, for what should not be in memory |
+| `http.takeForm storeForm` | a form with files, in memory or into a directory: see below |
 | `http.reply` | a whole answer, an `http.Answer` |
 | `http.replyFile` | a file. A client that has it already gets a 304, and one that asks for a range gets that |
+| `http.replyPlace` | the same with a file anywhere, such as one that was uploaded |
 | `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
 | `http.waitTold` | waits in the middle of such an answer for a `tell`, and notices if the client goes |
 | `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
@@ -133,6 +135,53 @@ What came is taken apart with `field`, `asText`, `asInt`, `asBool` and `asList`.
       | none => bad
 
 Whatever `line` writes is read as the same again (`json.read_line`), as long as it keeps to the limits: at most 500 lists and objects within each other, and numbers of at most 1000 characters. The rest is `none`, and so is half a character (`"\ud800"`). If a name is there twice, both are kept, and `field` finds the first, where a browser takes the last. A number with a point or an exponent is `.decimal digits exponent`, so `1.5` is `.decimal 15 (-1)`: nothing is rounded, but it is written as `15e-1`, and `asInt` does not take `1.0`. `asDecimal` takes every number, exactly, as a `Decimal`. How long the body may be is for the program to say when it reads it.
+
+## Files that people send, and get
+
+```html
+<form method="post" action="/put" enctype="multipart/form-data">
+  <input name="title"> <input type="file" name="file" multiple> <button>Send</button>
+</form>
+```
+
+    http.storeForm most=100000000 seconds=600
+      | over => return over
+      | failed => noRoom; return done
+    keepInTable
+
+`storeForm` writes the files into `directory`, a `place`, while they come, so they can be larger than the memory. It gives an `http.Form` with `fields` and `files`. `form.field "title"` is a text, and `form.file "file"` the first file of that field, an `http.Upload`:
+
+| | |
+|---|---|
+| `stored` | what it is called in the directory: 32 digits that nobody can guess. Keep it, for example in a table |
+| `name type` | what the browser says of it. That can be anything, so it is only for people to read, and for `download` |
+| `size field` | its bytes, and the field that it came in |
+
+- `got`: the disk has all of them. In all other cases none is left. If the program then does not want them, `http.dropForm` removes them.
+- Only the user of the program can read them. Take a directory that is not served, and make it before (`makeDirectory`).
+- `most` is for the whole body, and `seconds` too: 100 MB over a slow connection take minutes. There can be 1000 parts, and 1 MB of fields.
+- `http.takeForm most=5000000 seconds=60` does the same in memory, with the bytes in `body`, for files that go into a database, for example. Both also take forms without files, whichever way the browser sends them.
+- Forms come from other sites too: ask `request.foreign` first, as below.
+- What is in a file nobody has looked at. That a browser says `image/png` does not make it a picture.
+
+To give one out, the program finds `stored` in its table, sees whether this user may have it, and then:
+
+    tsu function saved (row : Row) -> ok (answer : http.Answer, name : text) := ok (.download row.name row.type) row.stored
+
+    http.stored
+      | bad => notFound; return done
+    http.replyPlace seconds=60
+      | over => return over
+      | missing => notFound; return done
+
+- `http.stored` makes the `place` of a name in the `directory`. No name can lead out of it.
+- **`Answer.download name type`: the browser saves it and does not open it**, so a page that somebody has uploaded can do nothing on our site. The name can have any letters.
+- `Answer.shown name type` lets the browser show it, if that is safe whoever has sent it: pictures, PDF, plain text, sound and films. HTML and SVG are saved all the same.
+- A download that was broken off goes on where it was, and a browser that has the file already gets a 304. `seconds` is for each piece that the client takes.
+- Only the browser of this user may keep it. A third argument says something else for `Cache-Control`.
+- What was just made is an answer like any other: `{ http.Answer.download "list.csv" "text/csv; charset=utf-8" with body := ... }` for `reply`, or for `replyStream` if it is long.
+
+`../programs/Shelf/Main.lean` has all of this.
 
 ## Cookies
 

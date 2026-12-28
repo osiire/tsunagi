@@ -40,7 +40,9 @@
 - The zone of an IPv6 address is a number (`fe80::1%2`), not a name.
 - After an error while sending, what the other side had sent before is lost.
 - HTTP for servers is HTTP/1.1 and 1.0. HTTP/2 is there for gRPC alone. There is no WebSocket, and of the ways to pack only gzip. What a client sends packed is handed over as it is: a program that wants to can look at `content-encoding` and take `gzip.unpack`. Of several ranges at once the client gets the whole file. A date in `If-Modified-Since` counts only if it is the same as ours, and `If-Unmodified-Since` is not looked at.
-- `http` does not read forms with files (`multipart/form-data`).
+- A file of a form (`http.storeForm`) is on the disk when it is `got`, but the directory is not told to write down its name at once: after a power cut the file may be missing, though a table knows it. If the program ends in the middle of a form, or before it has kept the names, files stay in the directory that nobody knows. Nothing removes them. How much one user or all together may store is for the program to say.
+- What is in a file that was sent is not looked at, neither for its type nor for viruses. `filename*` in a form is not read, as the standard says; browsers do not send it. A name with a real `%22` in it becomes one with a quotation mark, since browsers write both in the same way.
+- An upload that breaks off begins anew: there is no way to go on with it. A download can go on.
 - It is proved that `json.read` reads what `line` wrote as the same again, but not that both keep to the standard for JSON: that was compared with Python. JSON is read as a whole, not piece by piece, and there is nothing that turns it into a `structure` by itself.
 - A range of a file is reached by reading all that comes before it, since there is no `seek` for a `file`. The other tasks go on meanwhile.
 - `http.replyFile` tells versions of a file apart by its size and the second in which it was changed. It gives no tag to a file that was changed in this second or the one before, but a file that keeps both, for example after `touch -d`, looks the same.

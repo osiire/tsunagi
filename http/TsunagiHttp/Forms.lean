@@ -22,7 +22,7 @@ def fieldsOf (s : String) : Option (List (String × String)) :=
     | [] => none
 /-- What comes after `?`, as fields. -/
 def Request.fields (r : Request) : Option (List (String × String)) := fieldsOf r.query
-/-- The fields of a form that came as a body, as browsers send it if nothing else is said (`application/x-www-form-urlencoded`). For files there is `takePiece`, but nothing here that reads `multipart/form-data`. -/
+/-- The fields of a form that came as a body, as browsers send it if nothing else is said (`application/x-www-form-urlencoded`). For one with files see `takeForm`. -/
 def formOf (body : ByteArray) : Option (List (String × String)) := (String.fromUTF8? body).bind fieldsOf
 
 /-- What goes into an address as it is. -/

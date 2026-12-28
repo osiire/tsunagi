@@ -1,5 +1,5 @@
 module
-public import TsunagiHttp.Session
+public import TsunagiHttp.Uploads
 public import Tsunagi.Tls
 /-! `http` once more, over TLS. First `tlsServer.agree`, then all is as there. -/
 

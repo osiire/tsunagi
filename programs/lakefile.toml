@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk", "staff", "spa"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk", "staff", "spa", "shelf"]
 
 [[require]]
 name = "tsunagi"
@@ -121,3 +121,7 @@ root = "Staff.Main"
 [[lean_exe]]
 name = "spa"
 root = "Spa.Main"
+
+[[lean_exe]]
+name = "shelf"
+root = "Shelf.Main"
