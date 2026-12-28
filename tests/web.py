@@ -1,6 +1,6 @@
 """Tests HTTP/1.1 with programs/Web/Main.lean: clients that stay, bodies in chunks, files and ranges, and what no client should send.
 Usage: web.py ELF PORT"""
-import concurrent.futures, email.utils, gzip, hashlib, http.client, os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import concurrent.futures, email.utils, gzip, hashlib, http.client, os, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 elf = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]); ADDRESS = ("127.0.0.1", PORT); failed = 0
 if socket.socket().connect_ex(ADDRESS) == 0: sys.exit(f"port {PORT} is in use")
 def check(n, ok, got=""):
@@ -192,6 +192,13 @@ try:
     x = Listener(b"Last-Event-ID: 20"); a = [x.next(), x.next()]; check("who comes again hears what it has missed", a == [b"id: 21\ndata: 18\n\n", b"id: 22\ndata: 19\n\n"], a); x.s.close()
     time.sleep(3); say(b"late"); a = l[0].next(); check("after a pause", a == b"id: 23\ndata: late\n\n", a)
     n = fds(p); [x.s.close() for x in l]; time.sleep(.3); check("those who have gone are noticed at once", fds(p) <= n - 5, (n, fds(p)))
+    # Many who ask without a pause take turns. They all ask while the server stands still, so that only the order counts, and not the time.
+    l = [connect() for _ in range(4)]; get(b"/sub/"); os.kill(p.pid, signal.SIGSTOP); os.waitpid(p.pid, os.WUNTRACED)
+    for i, s in enumerate(l): s.sendall((b"POST /say HTTP/1.1\r\n" + H + b"Content-Length: 1\r\n\r\n%d" % i) * 20)
+    os.kill(p.pid, signal.SIGCONT)
+    for s in l: r = Reader(s); [r.answer() for _ in range(20)]; s.close()
+    x = Listener(b"Last-Event-ID: 23"); a = [int(x.next().split(b"data: ")[1]) for _ in range(80)]; x.s.close()
+    check("clients that ask without a pause take turns", all(a[i:i + 4].count(c) <= 2 for i in range(77) for c in range(4)), a)
     # Time
     def silent(data, low, high, want):
         with connect() as s: s.sendall(data); t = time.time(); a = rest(s); t = time.time() - t; return low < t < high and a.count(b"HTTP/1.1 ") == want.count(b"HTTP/1.1 ") and a.startswith(want[:12]), (t, a)

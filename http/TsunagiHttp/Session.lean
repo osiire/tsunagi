@@ -119,8 +119,8 @@ tsu part welcomeAs (conn : connection, context : log.Fields) -> ok (conn : clien
 /-- `first`: nothing has come yet, and `idle`: nor since the last answer -/
 tsu function beginning (left : Rest) -> there (rest : bytes) | first | idle :=
   if !left.data.isEmpty then there left.data else if left.count == 0 then first else idle
-/-- Whoever sends one request after the other without a pause would keep all other tasks waiting. -/
-tsu function turn (left : Rest) -> others | mine := if left.count % 8 == 7 then others else mine
+/-- Whoever sends one request after the other without a pause would keep all other tasks waiting. So the others get their turn after every answer. With several answers in a row, a few more fit into a second, but with many clients each waits for all those rows. -/
+tsu function turn (left : Rest) -> others | mine := if left.count > 0 then others else mine
 tsu function wasThere -> ok (idle : Bool) := ok true
 tsu function isNew -> ok (idle : Bool) := ok false
 tsu function isIdle (idle : Bool) -> yes | no := if idle then yes else no
