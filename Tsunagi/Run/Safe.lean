@@ -1187,8 +1187,8 @@ theorem Server.look_safe {m : Machine P} {k : Kernel} {l : List UInt32} (h : m.R
 theorem Machine.stop_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) {s : Server P} (f : m.server = some s) (how : Ending) :
     (m.stop s how).safe k fun n k' => n.good k' := by
   obtain ⟨_, g⟩ := h.serves f
-  have after_ : Next.good k (.go { m with knock := false, server := none, current := some (s.after_ how, false) }) := by
-    have ⟨given, q, h⟩ := h.get (m' := { m with knock := false, server := none, current := some (s.after_ how, false) }) .server (by simp)
+  have after_ : Next.good k (.go { m with knock := 0, server := none, current := some (s.after_ how, false) }) := by
+    have ⟨given, q, h⟩ := h.get (m' := { m with knock := 0, server := none, current := some (s.after_ how, false) }) .server (by simp)
       (Q := fun given => given = (s.after_ how).fds) (fun mine p => by
         simp only [Machine.part, f] at p
         exact ⟨_, (p.owns how).1.1, fun fd => ((p.owns how).1.2 fd).2, rfl, fun mine' to fd q => ((to fd).1 q).2 (((p.owns how).1.2 fd).1 ((to fd).1 q).1)⟩)
@@ -1272,7 +1272,7 @@ theorem Machine.sleep_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none_
     m.sleep.safe k fun n k' => n.good k' := by
   obtain ⟨e, he, ep⟩ := h.kind
   have w (ms) : may k (.epollWait m.epoll ms) = true := by simp [may.eq_def, Kernel.is, he, ep]
-  have fin (now : Nat) (knock : Bool) (todo : List (Nat × How)) (rung : Bool) :
+  have fin (now : Nat) (knock : Nat) (todo : List (Nat × How)) (rung : Bool) :
       (Machine.fetch { m with loop := (m.loop.late now).2, knock, told := [], todo } rung).safe k fun n k' => n.good k' :=
     Machine.fetch_safe (m := { m with loop := (m.loop.late now).2, knock, told := [], todo }) (h.keep fun x mine _ p => by
       cases x with

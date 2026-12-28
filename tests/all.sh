@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18296 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, and so has gRPC with others, `tests/grpc/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18297 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, and so has gRPC with others, `tests/grpc/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -87,6 +87,7 @@ run uploads python3 -B tests/uploads.py 18294
 run uploadstls python3 -B tests/uploads.py 18295 tls
 run shelf python3 -B tests/shelf.py "$MADE/shelf" 18296
 run ask python3 -B tests/ask.py 18293
+run crowd python3 -B tests/crowd.py 18297
 run states python3 -B tests/states.py 18232
 run fuzz fuzz Files.Main
 run fuzzpool fuzz Front.Main

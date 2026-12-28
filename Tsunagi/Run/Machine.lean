@@ -165,6 +165,9 @@ where
 
 /-! ## The event loop. Whom it wakes, and how long it sleeps, is in `Tsunagi/Run/Loop.lean`. -/
 
+/-- So many connections are taken at most before the others have their turn again. With only one, many that come at once would wait for as many rounds. -/
+def atOnce : Nat := 64
+
 /-- How a wait ended. -/
 inductive How | ready | late | told
 
@@ -242,8 +245,8 @@ structure Machine (P : Prog T) where
   current : Option (At P × Bool) := none
   /-- Who runs next, and how the wait ended. -/
   todo : List (Nat × How) := []
-  /-- Somebody wants to connect. -/
-  knock : Bool := false
+  /-- Somebody wants to connect, and so many may still be taken in this round. -/
+  knock : Nat := 0
   ears : Ears := ∅
   /-- Whom somebody has told something. They run in the next round, so that nobody else has to wait for ever. -/
   told : List Nat := []
@@ -335,16 +338,16 @@ def Machine.run : Machine P → At P × Bool → Talk (Next P)
 /-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
 def Machine.stop (m : Machine P) (s : Server P) (how : Ending) : Talk (Next P) :=
   .call (.epollCtl m.epoll .change s.listener.fd 0 0) fun _ =>
-    .done (.go { m with knock := false, server := none, current := some (s.after_ how, false) })
+    .done (.go { m with knock := 0, server := none, current := some (s.after_ how, false) })
 
 /-- The listener is ready. -/
 def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
   .call (.accept s.listener.fd) fun
     | .ok fd => .done (.go { m with
-        knock := false, server := some { s with live := s.live + 1 }, current := some (s.connection { fd }, true) })
+        knock := m.knock - 1, server := some { s with live := s.live + 1 }, current := some (s.connection { fd }, true) })
     | .error e =>
-      if acceptAgain.contains e then .done (.go { m with knock := false }) else
-      if s.live > 0 then .done (.go { m with knock := false, server := some { s with paused := true } }) else
+      if acceptAgain.contains e then .done (.go { m with knock := 0 }) else
+      if s.live > 0 then .done (.go { m with knock := 0, server := some { s with paused := true } }) else
       m.stop s (.failed (.of e))
 
 /-- Epoll looks at the listener as long as there is room for another task. -/
@@ -377,7 +380,7 @@ def Machine.sleep (m : Machine P) : Talk (Next P) :=
     let ids := (orElse #[] ids).toList
     let (late, loop) := m.loop.late (orElse 0 now)
     Machine.fetch { m with
-      loop, knock := ids.contains 0, told := []
+      loop, knock := if ids.contains 0 then atOnce else 0, told := []
       todo := (ids.filter (· > 1)).map (·, .ready) ++ late.map (·, .late) ++ m.told.map (·, .told) } (ids.contains 1)
 
 def Machine.step (m : Machine P) : Talk (Next P) :=
@@ -397,7 +400,7 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
       | none => broken "an answer is for somebody else"
     | _, _ => broken "nobody waits for an answer"
   | m => match m.server with
-    | some s => if s.stopping then m.stop s .told else if m.knock then m.welcome s else m.look.bind Machine.sleep
+    | some s => if s.stopping then m.stop s .told else if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
     | none => if m.loop.tasks.isEmpty && m.futures.isEmpty then idle m else m.look.bind Machine.sleep
 where
   /-- There is no task any more, and nothing that one has asked for. A thread that does jobs waits for the next one. -/

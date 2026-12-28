@@ -88,7 +88,7 @@ One thread on one efficiency core of an i9-13900KF, with 64 connections that ask
 | one row from PostgreSQL, as JSON | 14,300 | 4.7 ms |
 | one row added to PostgreSQL | 12,100 | 7.2 ms |
 
-The program takes about 14 MB of memory. On the same core, `net/http` of Go gives 73,300 short texts and 61,900 JSON answers a second, so this is a little more than half as fast. One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 286,000 short texts or 270,000 JSON answers a second. With 512 connections to one process, a few answers still take longer than 0.2 seconds.
+The program takes about 14 MB of memory. On the same core, `net/http` of Go gives 73,300 short texts and 61,900 JSON answers a second, so this is a little more than half as fast. One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 286,000 short texts or 270,000 JSON answers a second. With 512 connections to one process, 99.9% of the short texts come within 18 ms, and if all 512 connect at once, each has its first answer within 0.1 seconds.
 
 ## What is checked, and what is proved
 
