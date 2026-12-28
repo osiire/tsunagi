@@ -345,6 +345,16 @@ def Env.rename (f : String → String) : {Γ : Ctx} → Env T Γ → Env T (Γ.r
   | [], _ => ()
   | _ :: _, (a, rest) => (a, rest.rename f)
 
+/-- `(a.rename f).join b` in one go, and without making the list of the new names, which no one reads while the program runs. Every node does this once. -/
+def Env.renameJoin (f : String → String) : {Γ Δ : Ctx} → Env T Γ → Env T Δ → Env T (Γ.rename f ++ Δ)
+  | [], _, _, b => b
+  | _ :: _, _, (a, rest), b => (a, rest.renameJoin f b)
+
+theorem Env.renameJoin_eq (f : String → String) : {Γ Δ : Ctx} → (a : Env T Γ) → (b : Env T Δ) →
+    a.renameJoin f b = (a.rename f).join b
+  | [], _, _, _ => rfl
+  | _ :: _, _, (a, rest), b => congrArg (a, ·) (renameJoin_eq f rest b)
+
 /-! ## What is promised -/
 
 theorem Get.handles : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → (g : Get Γ x t Γ') → (e : Env T Γ) →

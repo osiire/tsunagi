@@ -67,7 +67,7 @@ def Did.go {part : Fin P.world.sigs.size} {Γ : Ctx}
     (block : Block P.world (P.world.homes part) (P.body part).ctxs P.world.sigs[part].outs Γ) (rest : Env T block.rest)
     (stack : Stack P P.world.sigs[part]) (d : Did T block.sig) : At P :=
   let edge := block.next d.outcome
-  ⟨part, edge.target, edge.fits.run ((d.env.rename block.name).join rest), stack⟩
+  ⟨part, edge.target, edge.fits.run (d.env.renameJoin block.name rest), stack⟩
 
 /-- Returns from a part. The main graph has no exits. -/
 def Stack.leave : {s : Sig} → Stack P s → Did T s → At P ⊕ Report P

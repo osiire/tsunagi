@@ -265,14 +265,14 @@ variable {part : Fin P.world.sigs.size} {Γ : Ctx}
 
 theorem Did.go_fds : (d.go block rest stack).fds.Perm (d.env.fds ++ (rest.fds ++ stack.fds)) := by
   have := (block.next d.outcome).fits.handles ((d.env.rename block.name).join rest)
-  rw [Env.handles_join, Env.handles_rename] at this
+  rw [Env.handles_join, Env.handles_rename, ← Env.renameJoin_eq] at this
   have := (this.map (·.fd)).append_right stack.fds
   rw [List.map_append, List.append_assoc] at this
   exact this
 
 theorem Did.go_all {φ : Res → Handle → Prop} (mono : Mono φ) (h : d.env.all φ) (r : rest.all φ) (s : stack.all φ) :
     (d.go block rest stack).all φ :=
-  ⟨Fits.all mono _ _ (Env.all_join _ _ (Env.all_rename _ _ h) r), s⟩
+  ⟨Fits.all mono _ _ (Env.renameJoin_eq _ _ _ ▸ Env.all_join _ _ (Env.all_rename _ _ h) r), s⟩
 end
 
 /-- Whoever comes back holds what it gives and what was left. A thread that is done with its job holds just what it reports. -/
