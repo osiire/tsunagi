@@ -66,7 +66,17 @@ try:
     for _ in range(100):
         if fds() == idle: break
         time.sleep(0.05)
-    check("nothing is left of 300 clients that vanish", fds() == idle, (fds(), idle))
+    left = fds()
+    if left != idle:
+        # Seen once and never again: so say what it is, and whether it goes away later (a slow end) or stays (something was not closed).
+        for x in os.listdir(f"/proc/{p.pid}/fd"):
+            try: print("open", x, os.readlink(f"/proc/{p.pid}/fd/{x}"))
+            except OSError: pass
+        print(*[l for l in subprocess.run(["ss", "-tanp"], capture_output=True, text=True).stdout.splitlines() if f"pid={p.pid}," in l], sep="\n")
+        began = time.time()
+        while fds() != idle and time.time() - began < 20: time.sleep(0.05)
+        print(f"after {time.time() - began:.1f} s more: {fds()}, and {idle} at the beginning")
+    check("nothing is left of 300 clients that vanish", left == idle, (left, idle))
     used = cpu(); time.sleep(1); check("idle", cpu() - used < 0.05)
     check("still right", ask("/end")[1] == b"/end" and p.poll() is None)
     # Too few descriptors for the second connection: the client still gets an answer.
