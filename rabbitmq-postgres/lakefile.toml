@@ -1,0 +1,22 @@
+name = "tsunagi-rabbitmq-postgres"
+version = "0.1.0"
+description = "RabbitMQ and PostgreSQL together: what a message brings about is kept just once, and what is kept is sent"
+keywords = ["linux", "rabbitmq", "postgresql", "messaging", "outbox"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiRabbitmqPostgres"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[require]]
+name = "tsunagi-postgres"
+path = "../postgres"
+
+[[require]]
+name = "tsunagi-rabbitmq"
+path = "../rabbitmq"
+
+[[lean_lib]]
+name = "TsunagiRabbitmqPostgres"
+globs = ["TsunagiRabbitmqPostgres.*"]

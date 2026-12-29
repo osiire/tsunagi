@@ -1,5 +1,5 @@
 """The real RabbitMQ in Docker, for the tests here. The image must be there already: `rabbitmq:4`, or what the first argument says. The server can only be reached from this computer."""
-import base64, json, os, subprocess, sys, time, urllib.parse, urllib.request
+import base64, json, os, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "rabbitmq:4"; NAME = f"tsunagi-rabbitmq-{os.getpid()}"; PASSWORD = "pen cil,=ü"
 CPUS = ",".join(map(str, sorted(os.sched_getaffinity(0))))
 def docker(*l): return subprocess.run(["docker", *l], capture_output=True, text=True, timeout=100)
@@ -27,10 +27,28 @@ def ready():
     # RabbitMQ itself takes one with an ü wrongly from the environment.
     return not ctl("change_password", "ann", PASSWORD)
 def stop(): docker("rm", "-f", "-v", NAME)
-def port(n): return docker("port", NAME, str(n)).stdout.split("\n")[0].split(":")[1]
+def port(n, name=NAME): return docker("port", name, str(n)).stdout.split("\n")[0].split(":")[1]
 def api(method, path, body=None):
     """`path` in parts. Gives the answer, or the status if there is none, and says what is wrong."""
     r = urllib.request.Request(f"http://127.0.0.1:{port(15672)}/api/" + "/".join(urllib.parse.quote(p, safe="") for p in path), None if body is None else json.dumps(body).encode(), {"Authorization": "Basic " + base64.b64encode(f"ann:{PASSWORD}".encode()).decode(), "Content-Type": "application/json"}, method=method)
     try:
         with urllib.request.urlopen(r, timeout=60) as a: b = a.read(); return json.loads(b) if b else a.status
     except urllib.error.HTTPError as e: print("   ", method, *path, e.code, e.read()[:300].decode()); return e.code
+class Relay:
+    """Docker gives another port after each start, so the programs come through here."""
+    def __init__(self, inside, name=NAME): self.to = port(inside, name); self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]; threading.Thread(target=self.run, daemon=True).start()
+    def run(self):
+        while True:
+            a, _ = self.l.accept()
+            try: b = socket.create_connection(("127.0.0.1", int(self.to)), 2); b.settimeout(None)
+            except OSError: a.close(); continue
+            # Without this it would wait 40 ms now and then, which the programs do not.
+            for x in (a, b): x.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for x, y in ((a, b), (b, a)): threading.Thread(target=self.pass_, args=(x, y), daemon=True).start()
+    def pass_(self, x, y):
+        try:
+            while data := x.recv(65536): y.sendall(data)
+        except OSError: pass
+        for s in (x, y):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass

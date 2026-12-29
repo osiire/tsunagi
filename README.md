@@ -4,7 +4,7 @@
 
 ## What one can do with it
 
-A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
+A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, RabbitMQ, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
 
 ### HTTP: [`http/`](http/README.md)
 
@@ -49,6 +49,12 @@ This is one transaction, and nothing of it is kept if it fails. What stands in `
 - **With the account of the company** (Microsoft Entra ID, one tenant), for applications registered as "Web" or as "Single-page application", with PKCE.
 - **Who may come in is for the program to say.** `programs/Staff` asks a table at each request, so who is taken out of it is out at once.
 
+### RabbitMQ: [`rabbitmq/`](rabbitmq/README.md) and [`rabbitmq-postgres/`](rabbitmq-postgres/README.md)
+
+- **To send**, one hears of each message whether RabbitMQ has it. **To receive**, one must say what became of each message, just once, or the program does not build.
+- It connects again by itself, also to the other servers of a cluster.
+- With PostgreSQL, what a message brings about is kept just once, and what is to be sent is kept together with the work.
+
 ### PDF: [`pdf/`](pdf/README.md)
 
 - **Invoices, lists and certificates** as new PDF files: tables over several pages, with titles on each and sums at the end, lines, boxes and JPEG pictures.
@@ -83,6 +89,7 @@ Each has a directory of its own, which begins at `Main.lean`:
 - `Shelf/`: files that one uploads in the browser and gets back.
 - `Talk/`: a server of gRPC with each kind of call, also over TLS.
 - `Invoice/`: an invoice in Japanese, as a PDF on three pages.
+- `Stock/`: takes orders from RabbitMQ and keeps a stock in PostgreSQL. Each order counts just once.
 - `Ledger/`: accounts in PostgreSQL. `Store/`: a small database of its own.
 - `Mirror/`: a copy of a directory. `Meter/`: load in the terminal. `Fetch/`: `https` pages. And more.
 

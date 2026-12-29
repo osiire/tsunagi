@@ -3,7 +3,7 @@ public import TsunagiRabbitmq.Door
 /-! The one connection to RabbitMQ. One task has it, and does all the sending and taking (`session`). All others see what is in the cell `all`. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 
 /-! Whoever does the sending and taking waits with the first one, and whoever waits for the connection to change with the second. A copy that `tsu use` has made has the same ones: then somebody is woken for nothing, looks, and waits again. -/
 def linkBell : Nat := 2305843009213692951
@@ -69,7 +69,7 @@ tsu part ring -> done
 tsu function check (server : Server) -> ok | no (why : text) := match server.wrong with | some why => no why | none => ok
 tsu function enter (server : Server, now : time) -> ok | busy (why : text) | left writes all :=
   if all.left then left all else
-  if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rabbitmq, for one more" all else ok { all with next := all.next + 1, link := some { Link.start server all.next now.ms with stopped := all.stopped } }
+  if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rmq, for one more" all else ok { all with next := all.next + 1, link := some { Link.start server all.next now.ms with stopped := all.stopped } }
 tsu function took (data : bytes, now : time) -> ok writes all := ok (all.on (·.feed data now.ms))
 tsu function toDo (now : time) -> some (data : bytes) | nothing (deadline : time) | over writes all :=
   match all.link with
@@ -138,7 +138,7 @@ tsu function outcome -> closed | refused (problem : Problem) | failed (why : tex
 tsu part session (server : Server) -> closed | refused (problem : Problem) | failed (why : text)
   check
     | no => return failed
-  rabbitmqDoor.reach
+  rmqDoor.reach
     | failed => return failed
   after seconds=0 deadline=now
   enter
@@ -178,4 +178,4 @@ tsu part leave -> ok
   ring
   return ok
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

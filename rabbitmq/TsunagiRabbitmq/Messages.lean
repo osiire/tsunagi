@@ -3,7 +3,7 @@ public import TsunagiRabbitmq.Words
 /-! Messages and exchanges, and how they are written. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 open big
 
 /-- Where messages are sent to. RabbitMQ keeps it when it is started again (`durable`); others are not made here. -/
@@ -188,4 +188,4 @@ theorem named_only (lowest tag : Nat) (multiple : Bool) (n : Nat) (h : n ∈ nam
   · simp only [List.mem_singleton] at h
     exact ⟨by omega, fun _ => h⟩
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

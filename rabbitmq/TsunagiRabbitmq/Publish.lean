@@ -3,7 +3,7 @@ public import TsunagiRabbitmq.Session
 /-! To send messages. Any task can do it, many at once, over the one connection: `carry` in `Session.lean` does the sending, and RabbitMQ says of each message whether it has it. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 
 /-- What is known already, if some have been sent before and the connection broke. -/
 structure Sofar where
@@ -79,4 +79,4 @@ tsu part publish (message : Message, seconds : nat) -> accepted | refused (why :
         | unsure => return unknown
   return accepted
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

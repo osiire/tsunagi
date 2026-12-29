@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc` and `tsunagi-pdf` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
+# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc`, `tsunagi-pdf` and `tsunagi-rabbitmq-postgres` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -57,6 +57,12 @@ printf 'name = "paper"\n[[require]]\nname = "tsunagi-pdf"\ngit = "file://%s"\nsu
 $low lake build list > list.log 2>&1; check "the example for PDF" $? list.log
 .lake/build/bin/list lakefile.toml list.pdf > out 2>&1; [ $? = 1 ] && grep -q "not a TrueType font" out; check "it wants a font" $? out
 )
+orders() (
+mkdir "$d/orders"; cp "$root/programs/Stock/Main.lean" "$d/orders/Stock.lean"; cp lean-toolchain "$d/orders"; cd "$d/orders" || exit 1
+printf 'name = "orders"\n[[require]]\nname = "tsunagi-rabbitmq-postgres"\ngit = "file://%s"\nsubDir = "rabbitmq-postgres"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "stock"\nroot = "Stock"\n' "$d/pub" > lakefile.toml
+$low lake build stock > stock.log 2>&1; check "the example for RabbitMQ and PostgreSQL" $? stock.log
+.lake/build/bin/stock > out 2>&1; [ $? = 2 ] && grep -q "RABBITMQ_PORT" out; check "it wants its settings" $? out
+)
 calls() (
 mkdir "$d/calls" "$d/calls/Talk"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/grpc/README.md" | sed 's/18209/18205/' > "$d/calls/Hello.lean"; cp lean-toolchain "$d/calls"; cd "$d/calls" || exit 1
 printf 'name = "calls"\n[[require]]\nname = "tsunagi-grpc"\ngit = "file://%s"\nsubDir = "grpc"\nrev = "v0.1.0"\n[[lean_lib]]\nname = "Talk"\n[[lean_exe]]\nname = "hello"\nroot = "Hello"\n' "$d/pub" > lakefile.toml
@@ -67,8 +73,8 @@ $low lake build hello > hello.log 2>&1; check "the example for gRPC" $? hello.lo
 .lake/build/bin/hello & p=$!; sleep .5; printf '\0\0\0\0\5\12\3Ann' | curl -s -m 5 --http2-prior-knowledge -H 'content-type: application/grpc' --data-binary @- http://127.0.0.1:18205/test.v1.Talk/One | tr '\0' . > a; kill $p
 grep -q "hello Ann" a; check "it answers" $? a
 )
-(alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1; login > "$d/login.out" 2>&1) &
+(alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1; login > "$d/login.out" 2>&1; orders > "$d/orders.out" 2>&1) &
 (data > "$d/data.out" 2>&1; paper > "$d/paper.out" 2>&1; calls > "$d/calls.out" 2>&1) &
 wait
-for t in alone web data paper calls login; do cat "$d/$t.out"; done
+for t in alone web data paper calls login orders; do cat "$d/$t.out"; done
 [ ! -e "$d/bad" ] && echo pass

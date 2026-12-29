@@ -6,24 +6,6 @@ from there import *
 failed = 0; HEAD = "module\npublic import Tsunagi public import TsunagiRabbitmq public import TsunagiRabbitmq.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[-2500:], flush=True)
-class Relay:
-    """Docker gives another port after each start, so the programs come through here."""
-    def __init__(self, inside): self.inside = inside; self.to = port(inside); self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]; threading.Thread(target=self.run, daemon=True).start()
-    def run(self):
-        while True:
-            a, _ = self.l.accept()
-            try: b = socket.create_connection(("127.0.0.1", int(self.to)), 2); b.settimeout(None)
-            except OSError: a.close(); continue
-            # Without this it would wait 40 ms now and then, which the programs do not.
-            for x in (a, b): x.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            for x, y in ((a, b), (b, a)): threading.Thread(target=self.pass_, args=(x, y), daemon=True).start()
-    def pass_(self, x, y):
-        try:
-            while data := x.recv(65536): y.sendall(data)
-        except OSError: pass
-        for s in (x, y):
-            try: s.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
 with tempfile.TemporaryDirectory() as d:
     pem = certificate(d)
     with concurrent.futures.ThreadPoolExecutor(2) as pool:

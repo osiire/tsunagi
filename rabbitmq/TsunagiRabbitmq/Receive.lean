@@ -3,7 +3,7 @@ public import TsunagiRabbitmq.Session
 /-! To receive messages. Whoever takes one has to say what became of it, just once, or the program does not build. Until then RabbitMQ keeps it, and if the program ends before that, somebody gets it again. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 
 /-- A message that we have taken. It ends with `ack`, `nack` or `reject`. -/
 tsu state delivery of nothing with ref : Ref
@@ -91,4 +91,4 @@ tsu part drain (seconds : nat) -> ok | late (messages : nat)
           | told => continue
           | timeout => return late
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

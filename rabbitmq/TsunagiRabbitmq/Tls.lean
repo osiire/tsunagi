@@ -4,11 +4,11 @@ public import TsunagiRabbitmq.Receive
 public import TsunagiRabbitmq.Stay
 public import Tsunagi.Tls
 public import Tsunagi.Dns
-/-! `rabbitmq` once more, over TLS, so the server can be on any computer. It must have a certificate for the name that is asked for, from somebody in `trust`, and there is no way to leave that out. -/
+/-! `rmq` once more, over TLS, so the server can be on any computer. It must have a certificate for the name that is asked for, from somebody in `trust`, and there is no way to leave that out. -/
 
 @[expose] public section
-/-! `tls` for `rabbitmq`. That a connection was cut off without a word is for it the same as any other failure: AMQP itself says goodbye. -/
-namespace Tsunagi.rabbitmqTlsNet
+/-! `tls` for `rmq`. That a connection was cut off without a word is for it the same as any other failure: AMQP itself says goodbye. -/
+namespace Tsunagi.rmqTlsNet
 
 tsu part receiveOrTold (conn : secure, most : nat, key : nat, deadline : time) -> got (conn : secure, data : bytes) | told (conn : secure) | eof (conn : secure) | late (conn : secure) | failed (conn : handle, why : reason)
   repeat
@@ -33,31 +33,31 @@ tsu part closeGently (conn : secure, seconds : nat) -> closed
   tls.close
   return closed
 
-end Tsunagi.rabbitmqTlsNet
-namespace Tsunagi.rabbitmqTlsDoor
+end Tsunagi.rmqTlsNet
+namespace Tsunagi.rmqTlsDoor
 
-tsu function placeOf (server : rabbitmq.Server) -> ok (host : text, port : nat, trust : trust) | no (why : text) :=
+tsu function placeOf (server : rmq.Server) -> ok (host : text, port : nat, trust : trust) | no (why : text) :=
   match server.trust with | some t => ok server.host server.port t | none => no "nobody to trust: say it in Server.trust"
 /-- whether it makes sense to try -/
-tsu function possible (server : rabbitmq.Server) -> ok | no (why : text) := if server.trust.isNone then no "nobody to trust: say it in Server.trust" else ok
+tsu function possible (server : rmq.Server) -> ok | no (why : text) := if server.trust.isNone then no "nobody to trust: say it in Server.trust" else ok
 tsu function line (text : text) -> ok (why : text) := ok text.trimAsciiEnd.toString
 
 /-- a connection to the server, which has shown its certificate. The name is looked up each time, since what is behind it may have moved -/
-tsu part reach (server : rabbitmq.Server) -> ok (conn : secure) | failed (why : text)
+tsu part reach (server : rmq.Server) -> ok (conn : secure) | failed (why : text)
   placeOf
     | no => return failed
   dns.server server=names
   dns.connectTo server=names seconds=10
     | failed => line; return failed
   noDelay
-    | err => close it=conn; rabbitmqDoor.textOf; return failed
+    | err => close it=conn; rmqDoor.textOf; return failed
   tls.agree seconds=10
-    | failed => rabbitmqDoor.textOf; return failed
+    | failed => rmqDoor.textOf; return failed
   return ok
 
-end Tsunagi.rabbitmqTlsDoor
+end Tsunagi.rmqTlsDoor
 namespace Tsunagi
 
-tsu use rabbitmq as rabbitmqTls with net as rabbitmqTlsNet, rabbitmqDoor as rabbitmqTlsDoor, connection as secure
+tsu use rmq as rmqTls with net as rmqTlsNet, rmqDoor as rmqTlsDoor, connection as secure
 
 end Tsunagi

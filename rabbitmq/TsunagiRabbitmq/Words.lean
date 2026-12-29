@@ -3,7 +3,7 @@ public import Tsunagi.Data.Bytes
 /-! The words of AMQP 0-9-1: frames, texts and tables. What is written as a frame is read as the same again, whatever stands before and behind it: that is proved here. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 open big
 
 /-! ## Frames: which kind, which channel, how long, the body, and a sign for the end -/
@@ -189,4 +189,4 @@ def tableAt (b : ByteArray) (i : Nat) : Option (Table × Nat) :=
   if last > b.size then none else (fieldsAt b last (b.size + 1) (i + 4)).map fun l => (l, last)
 def Table.text (t : Table) (name : String) : String := match t.lookup name with | some (.text s) => s | _ => ""
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

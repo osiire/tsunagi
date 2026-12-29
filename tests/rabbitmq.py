@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as d:
         fields = b"".join(short(n) + v for n, v in [(b"a", b"t\1"), (b"b", b"b\xff"), (b"c", b"B\xff"), (b"d", b"s\xff\xfe"), (b"e", b"u\xff\xfe"), (b"f", b"I\xff\xff\xff\xfd"), (b"g", b"i\xff\xff\xff\xfd"), (b"h", b"l" + struct.pack("!q", -(1 << 63))), (b"i", b"S" + long("ü".encode())),
             (b"j", b"S" + long(b"\xff")), (b"k", b"x" + long(b"\0\1")), (b"l", b"T" + struct.pack("!Q", 1798333200)), (b"m", b"V"), (b"n", b"A" + long(b"I\0\0\0\1" + b"S" + long(b"x"))), (b"o", b"F" + long(short(b"p") + b"t\0")), (b"q", b"d" + struct.pack("!d", 1.5)), (b"r", b"D\2\0\0\0\7")])
         text = f"""import TsunagiRabbitmq
-open Tsunagi rabbitmq
+open Tsunagi rmq
 partial def show_ : Value → String
   | .none => "none" | .bool b => s!"{{b}}" | .int n => s!"{{n}}" | .text s => s!"'{{s}}'" | .bytes b => s!"{{b.toList}}" | .time n => s!"at {{n}}"
   | .list l => s!"{{l.map show_}}" | .table l => s!"{{l.map fun (n, v) => n ++ "=" ++ show_ v}}" | .other k b => s!"{{k}}:{{b.toList}}"

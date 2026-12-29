@@ -5,7 +5,7 @@ ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/.."); fail
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp public import Shared.Counts\npublic section\nopen Tsunagi\n"  # so the text below begins at line 5
 TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiHttp.Https\n")
 GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
-RABBIT = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiRabbitmq\n")
+RABBIT = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiRabbitmq public import TsunagiRabbitmqPostgres\n")
 LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
 CONFIG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log public import Tsunagi.Config\n")
 SCHEDULE = LOG.replace("import Tsunagi.Log\n", "import Tsunagi.Log public import Tsunagi.Schedule\n")
@@ -56,11 +56,12 @@ BAD = [
  ("a call that is answered twice", C + "  empty\n  grpc.reply\n  grpc.reply\n  return done", 10, "there is no 'call'"),
  ("a call that is over already", C + "  good\n  grpc.receiveOne\n    | over => grpc.finish; return done\n  grpc.finish\n  return done", 10, "there is no 'call'"),
  ("a call whose client has gone", C + "  grpc.receiveOne\n  empty\n  grpc.reply\n  return done", 8, "the outcomes ok, over of `grpc.receiveOne`"),
- ("a message of which nobody says what became", 'tsu part f -> done\n  rabbitmq.receive queue="a"\n    | ended => return done\n  return done', 6, "leaves 'delivery' (rabbitmq.delivery) open"),
- ("a message that is done twice", 'tsu part f (delivery : rabbitmq.delivery) -> done\n  rabbitmq.ack\n    | gone => return done\n  rabbitmq.nack\n    | gone => return done\n  return done', 8, "there is no 'delivery'"),
- ("a message that is forgotten when something goes wrong", 'tsu function g -> ok | bad := bad\ntsu part f (delivery : rabbitmq.delivery) -> done\n  g\n    | bad => return done\n  rabbitmq.ack\n    | ok | gone => return done', 7, "leaves 'delivery' (rabbitmq.delivery) open"),
- ("a connection that breaks and nobody looks", 'tsu part f (delivery : rabbitmq.delivery) -> done\n  rabbitmq.ack\n  return done', 6, "gone"),
- ("a message that is sent and nobody asks what became of it", 'tsu part f (message : rabbitmq.Message) -> done\n  rabbitmq.publish seconds=1\n    | refused => return done\n  return done', 6, "unknown"),
+ ("a message of which nobody says what became", 'tsu part f -> done\n  rmq.receive queue="a"\n    | ended => return done\n  return done', 6, "leaves 'delivery' (rmq.delivery) open"),
+ ("a message that is done twice", 'tsu part f (delivery : rmq.delivery) -> done\n  rmq.ack\n    | gone => return done\n  rmq.nack\n    | gone => return done\n  return done', 8, "there is no 'delivery'"),
+ ("a message that is forgotten when something goes wrong", 'tsu function g -> ok | bad := bad\ntsu part f (delivery : rmq.delivery) -> done\n  g\n    | bad => return done\n  rmq.ack\n    | ok | gone => return done', 7, "leaves 'delivery' (rmq.delivery) open"),
+ ("a message that waits for the database and is forgotten", 'tsu part f (delivery : rmq.delivery, received : rmq.Received, work : rmqPostgres.Work) -> done\n  rmqPostgres.handle seconds=5\n    | done | twice | later | never | stuck => return done', 6, "leaves 'delivery' (rmq.delivery) open"),
+ ("a connection that breaks and nobody looks", 'tsu part f (delivery : rmq.delivery) -> done\n  rmq.ack\n  return done', 6, "gone"),
+ ("a message that is sent and nobody asks what became of it", 'tsu part f (message : rmq.Message) -> done\n  rmq.publish seconds=1\n    | refused => return done\n  return done', 6, "unknown"),
  ("a question that is left alone", 'tsu part f (call : grpc.asked) -> done\n  grpc.nextAnswer\n    | over => return done\n  return done', 6, "leaves 'call' (grpc.asked) open"),
  ("a duty that nobody does", D + "tsu main\n  lib.take n=1\n  finish", 16, "would leave open: it"),
  ("a duty that is left on one way", D + 'tsu function g -> yes | no := yes\ntsu part f -> done\n  lib.take n=1\n  g\n    | yes => lib.answer; return done\n    | no => return done', 17, "leaves 'it' (lib.call) open"),
@@ -244,7 +245,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else RABBIT if "rabbitmq." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else RABBIT if "rmq." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))

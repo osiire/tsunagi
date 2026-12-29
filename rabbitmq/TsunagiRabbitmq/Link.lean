@@ -7,7 +7,7 @@ public import Tsunagi.Linux.Spec
 RabbitMQ and we both say something at least every few seconds (heartbeats). So a connection that is broken without a word, as when a cable is pulled, is noticed too: nothing that waits goes past that moment, which is proved here (`Link.next_waits`). -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 open big
 
 /-- Where RabbitMQ is, and who we are there. -/
@@ -198,7 +198,7 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
     if frameMost < 4096 then l.fail strange else
     match openHost l.server with
     | none => l.fail "the name of the virtual host is too long"
-    | some data => { l with stage := .chosen, channelMost, frameMost, beat := 1000 * beat, out := l.out ++ rabbitmq.method 10 31 (number2 channelMost ++ number4 frameMost ++ number2 beat) ++ data }
+    | some data => { l with stage := .chosen, channelMost, frameMost, beat := 1000 * beat, out := l.out ++ rmq.method 10 31 (number2 channelMost ++ number4 frameMost ++ number2 beat) ++ data }
   | 10, 41, .chosen =>
     if let some why := tooOld l.about l.server then l.stop (.refused { code := 0, text := why }) else match setUp l.server with
     | none => l.fail "a name is too long"
@@ -486,4 +486,4 @@ def Link.leave (l : Link) (now : Nat) : Link :=
   | .leaving => l
   | _ => l.stop .closed
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

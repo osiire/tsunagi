@@ -4,7 +4,7 @@ public import Tsunagi.Data.Bytes
 /-! To stay connected. When the connection breaks, `stay` makes a new one, with the exchanges and queues, until somebody says `leave`. -/
 
 @[expose] public section
-namespace Tsunagi.rabbitmq
+namespace Tsunagi.rmq
 
 /-- Whether to try again. If there was a connection once, all in `Server` was right, and what is wrong now may be over soon: a cluster that is just starting says 404 for queues that it has. If there never was one, a wrong password stays wrong, and only a server that is stopping (320) or in trouble (506, 541) may be better soon. -/
 def worthwhile (opened : Bool) (p : Problem) : Bool := opened || p.code == 320 || p.code == 506 || p.code == 541
@@ -21,7 +21,7 @@ theorem pauseFor_le (tries chance : Nat) : pauseFor tries chance ≤ pauseMost :
   simp only [pauseFor]; omega
 
 tsu function begin_ -> ok (tries : nat, turn : nat) | busy (problem : Problem) writes all :=
-  if all.staying || all.link.isSome then busy { code := 0, text := "there is a connection already; tsu use makes a copy of rabbitmq, for one more" } all else ok 0 0 { all with staying := true }
+  if all.staying || all.link.isSome then busy { code := 0, text := "there is a connection already; tsu use makes a copy of rmq, for one more" } all else ok 0 0 { all with staying := true }
 tsu function problemOf (why : text) -> ok (problem : Problem) := ok { code := 0, text := why }
 /-- each time the next of the servers -/
 tsu function whichOne (server : Server, turn : nat) -> ok (one : Server) :=
@@ -52,7 +52,7 @@ tsu function howLong (tries : nat, turn : nat, chance : nat, milliseconds : nat)
 tsu part stay (server : Server) -> closed | refused (problem : Problem)
   check
     | no => problemOf; return refused
-  rabbitmqDoor.possible
+  rmqDoor.possible
     | no => problemOf; return refused
   begin_
     | busy => return refused
@@ -95,4 +95,4 @@ tsu part watch (seen : nat) -> connected (seen : nat) | broken (seen : nat, why 
         waitTold key=state
           | told | timeout => continue
 
-end Tsunagi.rabbitmq
+end Tsunagi.rmq

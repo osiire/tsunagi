@@ -1,5 +1,5 @@
 name = "programs"
-defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk", "staff", "spa", "shelf", "invoice"]
+defaultTargets = ["memo", "site", "chat", "front", "files", "web", "proxy", "visits", "store", "sizes", "limited", "names", "watch", "status", "meter", "mirror", "fetch", "ledger", "memopostgres", "calendar", "calendarpostgres", "talk", "staff", "spa", "shelf", "invoice", "stock"]
 
 [[require]]
 name = "tsunagi"
@@ -28,6 +28,10 @@ path = "../pdf"
 [[require]]
 name = "tsunagi-rabbitmq"
 path = "../rabbitmq"
+
+[[require]]
+name = "tsunagi-rabbitmq-postgres"
+path = "../rabbitmq-postgres"
 
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
@@ -137,3 +141,7 @@ root = "Shelf.Main"
 [[lean_exe]]
 name = "invoice"
 root = "Invoice.Main"
+
+[[lean_exe]]
+name = "stock"
+root = "Stock.Main"
