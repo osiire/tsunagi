@@ -5,6 +5,7 @@ import TsunagiOidc
 import TsunagiPostgres
 import TsunagiRabbitmq
 import TsunagiRabbitmqPostgres
+import TsunagiRedis
 import Tsunagi.Data
 import Tsunagi.Log
 import Tsunagi.Schedule
@@ -56,3 +57,13 @@ open Tsunagi Tsunagi.Core
 #print axioms rmq.worthwhile_opened
 #print axioms rmq.pauseFor_le
 #print axioms rmqPostgres.once_twice
+#print axioms redis.Row.push_toList
+#print axioms redis.Row.take_toList
+#print axioms redis.Box.add_keeps
+#print axioms redis.Box.add_size
+#print axioms redis.Box.begin_missed
+#print axioms redis.Link.next_waits
+#print axioms redis.Link.next_late
+#print axioms redis.Link.value_first
+#print axioms redis.worthwhile_opened
+#print axioms redis.pauseFor_le

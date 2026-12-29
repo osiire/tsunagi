@@ -141,6 +141,18 @@
 - What waits to be sent has at most 4 MiB for each message. If RabbitMQ never accepts one, it stays in the table for ever, and is tried every five minutes.
 - That nothing of the work is asked of the database if it says that the message was here before is proved. That it says so, and all that has to do with what is killed when, was tried, not proved: with 3000 orders, while the program, PostgreSQL and RabbitMQ were killed. Not tried with servers over TLS, only built.
 
+## Redis
+
+- Only notifications: `PUBLISH`, and to hear channels and patterns. There are no keys and values, no locks, no streams, no `SPUBLISH`, no Sentinel, and one cannot send other commands.
+- Whoever does not listen when something is published never gets it. `missed` says that this may have happened, but not whether, and not what. That nothing which has come is thrown away in silence is proved. That whoever listens hears `missed` whenever something was lost on the way was tried, not proved: while 5000 messages were published, the connection was cut and the server killed.
+- **`sent` does not mean that anybody has heard it.** If the server has just become a replica, up to `heartbeat` seconds of what is published may reach only those who are connected to that one. They, and all others who stay connected, are not told.
+- What waits to be published is gone if the program ends.
+- That nobody gives up after having been connected once, and that no pause is longer than 30 seconds, is proved of the calculation behind it. That an answer goes to whoever has waited longest is proved too. That what is written can be read again was tried only.
+- It was tried with Redis 7.0 and 8.12 and Valkey 9.2, on one computer, in the clear and over TLS, also with a primary that became a replica, one that stood still, and a cluster of two. Not with older ones, not over a real network, and not with that of a provider, such as ElastiCache.
+- The only way to say who we are is a user with a password. There are no certificates of clients, and no login with IAM.
+- Without TLS it goes to this computer only, so also not from one container to another. Whether the certificate of the server was called back is not asked.
+- While a server is just being reached, `leave` only counts after that, which can take 20 seconds.
+
 ## PDF
 
 - It only makes new files. It does not read, change, join or sign any, and has no forms, no passwords and no PDF/A.

@@ -33,6 +33,10 @@ path = "../rabbitmq"
 name = "tsunagi-rabbitmq-postgres"
 path = "../rabbitmq-postgres"
 
+[[require]]
+name = "tsunagi-redis"
+path = "../redis"
+
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
 name = "shared"

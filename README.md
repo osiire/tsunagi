@@ -4,7 +4,7 @@
 
 ## What one can do with it
 
-A web application with login, a database, messages for other programs, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, RabbitMQ, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
+A web application with login, a database, messages for other programs, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, RabbitMQ, Redis, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
 
 ### HTTP: [`http/`](http/README.md)
 
@@ -73,6 +73,12 @@ tsu part worker -> never
 ```
 
 If the program went on at `stuck` to the next message and forgot this one, it would not build. It was tried with 3000 orders while the program, PostgreSQL and RabbitMQ were killed: each counted just once. With three RabbitMQ as a cluster, of which one at a time was killed, nothing was lost.
+
+### Redis: [`redis/`](redis/README.md)
+
+- **Notifications** with Redis or Valkey: several programs hear at once what one of them has changed.
+- **Whoever may have missed one hears of that**, as after a broken connection, and can read anew. A program that does not say what to do then does not build.
+- **It connects again by itself**, and notices when its server is no longer the primary one, which Redis does not say.
 
 ### PDF: [`pdf/`](pdf/README.md)
 

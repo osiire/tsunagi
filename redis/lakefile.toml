@@ -1,0 +1,14 @@
+name = "tsunagi-redis"
+version = "0.1.0"
+description = "Redis for Tsunagi: notifications, and whoever may have missed one hears of it"
+keywords = ["linux", "redis", "valkey", "messaging"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiRedis"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiRedis"
+globs = ["TsunagiRedis.*"]
