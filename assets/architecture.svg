@@ -21,8 +21,7 @@
 <rect x="60" y="384" width="310" height="160" rx="14" fill="#FFF" stroke="#1C2738" stroke-width="2.5"/>
 <text x="80" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Your program</text>
 <text x="80" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Linux in tsu, the rest in plain Lean.</text>
-<text x="80" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Libraries in tsu: net, dns, tls,</text>
-<text x="80" y="498" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">http, postgres</text>
+<text x="80" y="474" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Libraries in tsu too, such as http.</text>
 <rect x="450" y="384" width="310" height="160" rx="14" fill="#FFF" stroke="#8A94A3" stroke-width="2.5" stroke-dasharray="8 6"/>
 <text x="470" y="420" font-size="23" fill="#1C2738" font-weight="700" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Graph</text>
 <text x="470" y="450" font-size="18" fill="#1C2738" font-weight="400" text-anchor="start" font-family="'Ubuntu Sans','Ubuntu','DejaVu Sans',sans-serif">Text becomes operations, and</text>

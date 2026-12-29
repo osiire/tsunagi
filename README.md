@@ -1,8 +1,5 @@
 ![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, OIDC and PDF, and on top your application.](assets/banner.png)
 
-**Packages:** [HTTP](http/README.md) · [gRPC](grpc/README.md) · [PostgreSQL](postgres/README.md) · [RabbitMQ](rabbitmq/README.md) · [Login (OIDC)](oidc/README.md) · [PDF](pdf/README.md)<br>
-**Built in:** [TCP · DNS · TLS](Tsunagi/README.md#what-linux-can-do-here) · [log](Tsunagi/README.md#logging) · [config](Tsunagi/README.md#settings) · [schedule](Tsunagi/README.md#jobs-at-their-times) · [command](Tsunagi/README.md#what-linux-can-do-here)
-
 **Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
 ## What one can do with it
@@ -168,11 +165,19 @@ That the checks are enough is proved, once for all programs. For every program t
 - all that is open belongs to exactly one task, or to the server. Nothing is lost;
 - what it sends reaches Linux once, whole and in its order.
 
-![The proof is made once, for every typed program. To build a program is to make a typed one, or to get an error at a line. When it runs, only calls and answers are left.](assets/architecture.png)
-
 The proofs use only the three usual axioms of Lean.
 
 **What is not proved** is that the table is right, and all proofs stand on it. It was compared with real kernels by random calls, and [these are the ones](Tsunagi/Linux/README.md#kernels). `LIMITS.md` says more, and what else is missing.
+
+## From the text to the running program
+
+![The proof is made once, for every typed program. To build a program is to make a typed one, or to get an error at a line. When it runs, only calls and answers are left.](assets/architecture.png)
+
+**Once, when Tsunagi itself is built.** The table says when a call may be made and what Linux can answer. On it stands the proof, which holds for every typed program there can be. So nobody who writes a program has to prove anything about its calls.
+
+**When you build your program.** Its text becomes a graph: the operations, and where each answer leads. Then Lean looks for what is open at each line and whether every answer is handled. If something is wrong, you get an error at that line. If not, the outcome is a typed program. The two steps between need not be trusted: if they had a mistake, what they make would still have to pass as a typed program.
+
+**When it runs.** The types, the table and the proof are no longer needed. The program makes its calls and goes on with the answers. The C code that makes the calls is not proved, but tested, as the table is.
 
 ## How to build it
 
