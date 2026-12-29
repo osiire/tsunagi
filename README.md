@@ -1,6 +1,6 @@
 ![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, Redis, OIDC and PDF, and on top your application.](assets/banner.png)
 
-**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
+**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, numbers for monitoring, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
 ## What one can do with it
 
@@ -104,6 +104,7 @@ This is [`assets/invoice.pdf`](assets/invoice.pdf), as [`programs/Invoice/Main.l
 ### What every program needs: [`Tsunagi/`](Tsunagi/README.md)
 
 - **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs.
+- **`metrics`**: what a program counts and how long things take, for Prometheus, with its processor time and memory. [`programs/Measured/`](programs/Measured) has a page of charts for Grafana.
 - **`config`**: the settings are a `structure`, read from a file and the environment. All mistakes are said at once, and a `Secret` in a line of the log does not build.
 - **`schedule`**: jobs at their times, as with cron. A mistake in `"0 3 * * *"` is an error when the program is built, and it is proved that no time is left out when the next one is looked for.
 - **`tls`**: certificates can be changed while the server runs, and one server can have several.
@@ -123,6 +124,7 @@ Each has a directory of its own, which begins at `Main.lean`:
 - `Calendar/`: calendars that several people share, where each sees at once what another writes. With PostgreSQL, several servers can share them.
 - `Staff/`: a page for those who log in with Entra ID and are in a table.
 - `Shelf/`: files that one uploads in the browser and gets back.
+- `Measured/`: a web server with numbers for Prometheus, and a page of charts for Grafana.
 - `Talk/`: a server of gRPC with each kind of call, also over TLS.
 - `Invoice/`: an invoice in Japanese, as a PDF on three pages.
 - `Stock/`: takes orders from RabbitMQ and keeps a stock in PostgreSQL. Each order counts just once.

@@ -42,6 +42,11 @@ def nameMost : Nat := 4096
 def sendBuffer : UInt32 := 131072
 /-- For `readAt`. -/
 def readMost : Nat := 16777216
+/-- The first two numbers of `/proc/self/statm`: how many pages of memory are asked for, and how many are there. -/
+def pagesOf (data : ByteArray) : Option (Nat × Nat) :=
+  match (String.fromUTF8? data).map (·.splitOn " ") with
+  | some (asked :: used :: _) => do return (← asked.toNat?, ← used.toNat?)
+  | _ => none
 /-- Sends something new. What Linux has not taken is in the handle. -/
 def pushNew (h : Handle) (data : ByteArray) : Talk (Except Reason Handle) := do
   match ← (Call.send .socket h.fd data 0 true).ask with
@@ -596,6 +601,16 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← Call.usage.ask with
     | .ok (ms, memory) => return .did ⟨0, ms, memory, ()⟩
     | .error e => return .did ⟨1, .of e, ()⟩
+  | _, .usageNow, _ => do
+    match ← readAll "/proc/self/statm".toUTF8 .anywhere with
+    | .error e => return .did ⟨1, .of e, ()⟩
+    | .ok data =>
+      -- Since 6.2 the size of this directory is how many are open. One of them is only there to ask this.
+      match ← info "/proc/self/fd".toUTF8 .anywhere with
+      | .error e => return .did ⟨1, .of e, ()⟩
+      | .ok i => match pagesOf data with
+        | some (asked, used) => return .did ⟨0, used * 4096, asked * 4096, i.size - 1, ()⟩
+        | none => return .did ⟨1, .impossible, ()⟩
   | _, .diskSpace reach, (path, _) => do
     let path := reach.name path
     match ← spaceAt (if path.isEmpty then ".".toUTF8 else path) reach with
@@ -1628,6 +1643,16 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     subst h; cases r
     · simp only; split <;> exact good_same once rfl trivial
     · exact good_same once rfl trivial
+  case usageNow =>
+    simp only [perform.eq_def, Talk.safe_bind']
+    refine Talk.safe_mono (readAll_safe _ _) fun r k' h => ?_
+    subst h; cases r
+    · exact good_same once rfl trivial
+    · simp only [Talk.safe_bind']
+      refine Talk.safe_mono (info_safe _ _) fun r k' h => ?_
+      subst h; cases r
+      · exact good_same once rfl trivial
+      · simp only; split <;> exact good_same once rfl trivial
   case diskSpace =>
     obtain ⟨path, _⟩ := e
     simp only [perform.eq_def, Talk.safe_bind']

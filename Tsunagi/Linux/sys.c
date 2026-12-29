@@ -480,6 +480,9 @@ lean_obj_res tsunagi_linux_set_limit(uint32_t what, uint64_t value) {
 #define LANDLOCK_RESTRICT_SELF_TSYNC (1U << 3)
 #endif
 // Files below the directory where the program runs, and `/etc/resolv.conf` and `/etc/hosts`: without them it would find no names any more.
+// And `/proc/self/statm`, which says how much memory the program has. Linux makes that file anew when it has forgotten it, and a rule is only for the
+// one that was there. So it stays open to the end, but only as a place (`O_PATH`): nobody can read or write with that, and Linux does not forget it, nor
+// the directory that it is in. The names in that one can be read, and with them how many things we have open, but no other file there.
 lean_obj_res tsunagi_linux_confine(void) {
   int version = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
   if (version >= 0 && version < 8) version = -1, errno = EOPNOTSUPP;
@@ -492,13 +495,14 @@ lean_obj_res tsunagi_linux_confine(void) {
                                             .parent_fd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC)};
   int bad = here.parent_fd < 0 || syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &here, 0) < 0;
   // They need not be there. If somebody puts a new file in the place of one later, that one is closed to us.
-  const char *names[] = {"/etc/resolv.conf", "/etc/hosts"};
-  for (int i = 0; i < 2 && !bad; i++) {
-    struct landlock_path_beneath_attr name = {.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE, .parent_fd = open(names[i], O_PATH | O_CLOEXEC)};
+  const char *names[] = {"/etc/resolv.conf", "/etc/hosts", "/proc/self", "/proc/self/statm"};
+  static int kept = -1;
+  for (int i = 0; i < 4 && !bad; i++) {
+    struct landlock_path_beneath_attr name = {.allowed_access = i == 2 ? LANDLOCK_ACCESS_FS_READ_DIR : LANDLOCK_ACCESS_FS_READ_FILE, .parent_fd = open(names[i], O_PATH | O_CLOEXEC)};
     if (name.parent_fd < 0) continue;
     bad = syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &name, 0) < 0;
     int error = errno;
-    close(name.parent_fd);
+    if (i == 3 && kept < 0 && !bad) kept = name.parent_fd; else close(name.parent_fd);
     errno = error;
   }
   bad = bad || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, fd, LANDLOCK_RESTRICT_SELF_TSYNC) < 0;

@@ -169,6 +169,38 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 
 `log.load` takes them, and is `bad` with the line of the mistake if there is one. `log.keep` looks every ten seconds whether the file has changed. If there is a mistake in it then, it logs that and all stays as it was. `log.setLevels levels="info, shop.order=debug"` changes the levels from the program, until the file changes again.
 
+## Numbers for Prometheus
+
+`public import Tsunagi.Metrics`. One declaration makes one kind of number, and the parts that change it:
+
+    namespace shop
+    tsu counter ordersTaken "orders that were taken" (size : text)
+    tsu gauge waiting "orders that nobody has looked at yet"
+    tsu histogram packing "how long it took to pack an order"
+    end shop
+
+      shop.ordersTaken size="small"
+      shop.waiting value=n
+      now
+      ...
+      elapsed
+      shop.packing
+
+| | Parts | For Prometheus |
+|---|---|---|
+| `tsu counter` | `ordersTaken` counts one more, `ordersTaken.add amount=5` several | `shop_orders_taken_total` |
+| `tsu gauge` | `waiting value=7` says what it is now, `waiting.up` and `waiting.down` change it by one | `shop_waiting` |
+| `tsu histogram` | `packing milliseconds=30`: how long something took, as `elapsed` gives it | `shop_packing_seconds` |
+
+- `metrics.page` gives all of them as `text`, in the text format of Prometheus. **Mostly nobody calls it, since `httpMetrics.keep` in `tsunagi-http` answers with it**: see `http/README.md`, also for a page of charts in Grafana.
+- On it is also what Linux says of the program, under the names that programs in other languages use: `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds` and `process_start_time_seconds`. `tsunagi_connections` is how many connections of `serve` there are. It works after `confine` and `harden` too.
+- What stands in the brackets are labels: `text`, `nat`, `Int` or `Bool`. **Each different value is one more number that is kept, here and in Prometheus.** So take words of your own of which there are few, and never what somebody writes, a path or the number of a user. After 1000 of them for one name no new ones are taken, so that nobody can fill the memory (`Family.change_fits`), and `tsunagi_metrics_lost_total` says how often something was not counted. `metrics.limitLabels most=5000` allows more.
+- A counter is there from the first time that it is used. Prometheus does not see that first step, so say `shop.ordersTaken.add size="small" amount=0` at the beginning.
+- The buckets go from 1 millisecond to 10 seconds. `below 10, 100, 1000` at the end of the declaration has others, in milliseconds. `elapsed` gives whole milliseconds, so what takes less than one counts as 0 in the sum.
+- The numbers are whole. For something else take a smaller unit, and say so in the name: `priceInCents`.
+- Whatever stands in a label, it is read as the same again and cannot begin a line of its own (`readLabel_labelChars`).
+- As with the log, nothing can be counted in what is `apart`. A copy that `tsu use` has made counts under the same name.
+
 ## Settings
 
 `public import Tsunagi.Config`. The settings of a program are a `structure`, and one declaration makes what reads them:
@@ -270,7 +302,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store/` |
 | the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter/` |
 | to be careful | `confine harden limitMemory limitOpen limitProcesses limitFileSize limitProcessor nameProcess` | `Status/` |
-| the rest | `random clock clockMilliseconds after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage` | `Names/`, `Meter/` |
+| the rest | `random clock clockMilliseconds after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage usageNow` | `Names/`, `Meter/` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
 
@@ -336,7 +368,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 - A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
 - What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.
-- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, `schedule`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, `tsunagi-grpc` has `grpc`, `tsunagi-oidc` has `oidc`, `tsunagi-rabbitmq` has `rmq`, and `tsunagi-redis` has `redis`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
+- A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, `metrics`, `schedule`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, `tsunagi-grpc` has `grpc`, `tsunagi-oidc` has `oidc`, `tsunagi-rabbitmq` has `rmq`, and `tsunagi-redis` has `redis`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
 - **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
 - `open Tsunagi` opens five names for Lean: `Place`, `Outside`, `Address`, `Time` and `Work`, and with `Tsunagi.Data` also `Decimal` and `Rounding`. If you define one of these outside of a namespace, Lean asks which one you mean. The inside of Tsunagi is in `Tsunagi.Core`; it may change at any time.
 - A part or a function stands before those that use it. A name that is a word of Lean needs marks: `http.«end»`.

@@ -313,7 +313,7 @@ inductive Act : Sig → Type
   gone. Then look for yourself. -/
   | nextNotices : Act ⟨[b "notices" .notices], [("got", [b "notices" .notices, v "names" .texts]), ("lost", [b "notices" .notices]),
       ("again", [b "notices" .notices]), ("err", [r "notices" .handle, v "why" .reason])]⟩
-  /-- From now on the program can open no file but those below the directory where it runs, and `/etc/resolv.conf` and `/etc/hosts` to read them, and can start no other
+  /-- From now on the program can open no file but those below the directory where it runs, and `/etc/resolv.conf`, `/etc/hosts` and `/proc/self/statm` (for `usageNow`) to read them, and can start no other
   program. What is open already stays open. It cannot be taken back. -/
   | confine : Act ⟨[], [("ok", []), ("err", [v "why" .reason])]⟩
   /-- No program that is started can get more rights than this one, and others of the same user cannot look into our
@@ -329,6 +329,8 @@ inductive Act : Sig → Type
   | systemInfo : Act ⟨[], [("ok", [v "memory" .nat, v "free" .nat, v "load" .nat, v "seconds" .nat]), ("err", [v "why" .reason])]⟩
   /-- Of this program: milliseconds of processor time, and the most bytes of memory so far. -/
   | usage : Act ⟨[], [("ok", [v "milliseconds" .nat, v "memory" .nat]), ("err", [v "why" .reason])]⟩
+  /-- Of this program, now: the bytes of memory that it uses, those that it has asked for, and how many things it has open (files, connections and all else with a number, also a few of the runtime of Lean). It can be asked after `confine` too. -/
+  | usageNow : Act ⟨[], [("ok", [v "memory" .nat, v "asked" .nat, v "opened" .nat]), ("err", [v "why" .reason])]⟩
   /-- Bytes that are free on the disk of a directory, and all. -/
   | diskSpace (reach : Linux.Reach) : Act ⟨[v "path" reach.val], [("ok", [v "free" .nat, v "all" .nat]), ("missing", []), ("err", [v "why" .reason])]⟩
   /-- Ends the task. -/
@@ -375,7 +377,7 @@ def acts : List (String × Sigma Act) :=
    ("nextNotices", ⟨_, .nextNotices⟩), ("confine", ⟨_, .confine⟩), ("harden", ⟨_, .harden⟩), ("nameProcess", ⟨_, .nameProcess⟩),
    ("limitMemory", ⟨_, .limit .memory⟩), ("limitOpen", ⟨_, .limit .files⟩), ("limitProcesses", ⟨_, .limit .processes⟩),
    ("limitFileSize", ⟨_, .limit .fileSize⟩), ("limitProcessor", ⟨_, .limit .processor⟩), ("systemInfo", ⟨_, .systemInfo⟩),
-   ("usage", ⟨_, .usage⟩), ("diskSpace", ⟨_, .diskSpace .below⟩), ("diskSpace", ⟨_, .diskSpace .anywhere⟩)] ++ waits "waitRead" .readable ++ waits "waitWrite" .writable
+   ("usage", ⟨_, .usage⟩), ("usageNow", ⟨_, .usageNow⟩), ("diskSpace", ⟨_, .diskSpace .below⟩), ("diskSpace", ⟨_, .diskSpace .anywhere⟩)] ++ waits "waitRead" .readable ++ waits "waitWrite" .writable
   -- Only in the middle of sending: all else is writable nearly always, so this would not wait.
   ++ [("waitEither", ⟨_, .wait .either .unsent rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .known) rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .anybody) rfl⟩)]
   ++ Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ("waitReadOrTold", ⟨_, .waitReadOrTold t can⟩) else none

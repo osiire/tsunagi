@@ -9,6 +9,7 @@ import TsunagiRedis
 import Tsunagi.Data
 import Tsunagi.Log
 import Tsunagi.Schedule
+import Tsunagi.Metrics
 /-! What the main theorems rest on. `tests/all.sh` allows only the three axioms of Lean. -/
 open Tsunagi Tsunagi.Core
 #print axioms Machine.step_safe
@@ -67,3 +68,5 @@ open Tsunagi Tsunagi.Core
 #print axioms redis.Link.value_first
 #print axioms redis.worthwhile_opened
 #print axioms redis.pauseFor_le
+#print axioms metrics.readLabel_labelChars
+#print axioms metrics.Family.change_fits

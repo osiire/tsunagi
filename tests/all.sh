@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18297 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18300 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -24,7 +24,7 @@ cd "$d/p" || exit 1
 # Once more with the OpenSSL that comes with Lean.
 sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch/Main.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
 port() { sed -i "s/$2/$3/" "$1.lean"; }
-port Files/Main 18080 18220; port Web/Main 18084 18263; port Shelf/Main 18093 18296; port Proxy/Main 18080 18222; port Proxy/Main 18081 18223; port Visits/Main 18080 18224; port Store/Main 18086 18235; port Memo/Pages 18088 18231; port Site/Main '1808\([0-2]\)' '1806\1'
+port Files/Main 18080 18220; port Web/Main 18084 18263; port Shelf/Main 18093 18296; port Proxy/Main 18080 18222; port Proxy/Main 18081 18223; port Visits/Main 18080 18224; port Store/Main 18086 18235; port Memo/Pages 18088 18231; port Measured/Main 18095 18298; port Measured/Main 18096 18299; port Site/Main '1808\([0-2]\)' '1806\1'
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 export MADE="$d/p/.lake/build/bin"
@@ -48,6 +48,7 @@ run calendartls python3 -B tests/calendars.py 18267 talk tls
 run site python3 -B "$d/site.py" "$MADE/site" 0
 run log python3 -B tests/log.py
 run schedule python3 -B tests/schedule.py
+run metrics python3 -B tests/metrics.py "$MADE/measured" 18298
 run config python3 -B tests/config.py
 run pack python3 -B tests/pack.py
 run packapart python3 -B tests/pack.py apart

@@ -19,6 +19,7 @@ This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/READ
 | `public import TsunagiHttp.Get` | `httpClient.get`: only a page from another server, without TLS. Most often `httpClient.ask` is better |
 | `public import TsunagiHttp.AskPlain` | `httpClient.ask`: asks another server without TLS, such as one on this computer, and gives its whole answer |
 | `public import TsunagiHttp.Ask` | `httpsClient.ask`: asks another server over TLS, such as an API, and gives its whole answer |
+| `public import TsunagiHttp.Metrics` | `httpMetrics`: what clients got, how long it took, and an address where Prometheus gets that |
 | `public import TsunagiHttp.Revocation` | `revocation.check`: whether the certificate of the other side was called back |
 
 ## Clients that stay
@@ -109,6 +110,48 @@ tsu part client (conn : connection, context : log.Fields) -> done
 - `reply`, `replyFile` and `last` give `sent`, with `next` and with `over`: the `status` that the client really got (304 if it has the same already), the `bytes` with the head, and `whole`. So `over` with `whole=true` is a normal end. With `whole=false` the client went before it had all, and a piece that was on its way then is not in `bytes`. An answer from `reply` that is not long and packed is one piece. `more`, `replyStream` and `waitTold` have it where they end the connection, and `breakOff` too.
 - `nextRequest` and `takeBody` give a `status` with `over`: what the client was told (400, 408, 413, 431 and so on), or 0 if it has gone or was silent. `http.wasRefused` asks for that.
 - With `over`, the connection is closed already, and `elapsed` has the time for that in it. Over TLS that can be ten seconds, if the client reads nothing.
+
+## For Prometheus and Grafana
+
+```lean
+public import Tsunagi.Metrics
+public import TsunagiHttp.Metrics
+
+tsu main
+  split
+    | new =>
+      address text="127.0.0.1:9100"
+        | bad => exit status=1
+      httpMetrics.keep
+      reasonText
+      print
+      exit status=1
+  ...
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => httpMetrics.refused; finish
+    now
+    route                       -- gives `route`, a word such as "/orders/{id}"
+    ...
+    http.reply seconds=10
+      | over => elapsed; httpMetrics.answered; finish
+    elapsed
+    httpMetrics.answered
+```
+
+- `httpMetrics.keep`, in a task of its own, answers to `GET /metrics` at this address, and to nothing else. It only comes back if it cannot listen there. **Whoever reaches the address can read all numbers**, and it has no TLS, so let only Prometheus get there. It is good for any program, also for one that is no web server or that has `https` or `grpc`. It is there until the program ends, also while `http.drain` waits.
+- On that page are processor time, memory and what is open, and all that the program counts itself with `tsu counter`, `tsu gauge` and `tsu histogram`: see `../Tsunagi/README.md`.
+- `httpMetrics.answered` takes `route request sent milliseconds` and makes `http_requests_total` (with `method`, `route` and `status`), `http_request_duration_seconds`, `http_response_bytes_total` and, if the client went before it had all, `http_answers_cut_total`. With `https` it is the same.
+- **`route` is a word of the program, and not the path**: anybody can ask for any path, and each one would be kept. A function that looks at the path knows which word it is. A method that is not a usual one is `other`.
+- `httpMetrics.refused` takes the `status` that `nextRequest` and `takeBody` give with `over`, and makes `http_refused_total`. If the client has just gone, it counts nothing.
+- Where only one port can be had, `httpMetrics.page` gives the numbers as an `answer` for `reply`. Then the program has to see to it who may ask.
+- Several processes with `net.listenShared` each need an address of their own for this, and Prometheus must know all of them.
+- To count costs a little: 38,200 short answers a second in place of 42,600, on one efficiency core of an i9-13900KF.
+
+`../programs/Measured/` has all of it: a small shop, and beside it `compose.yml`, which starts a Prometheus and a Grafana. `grafana/tsunagi.json` there is a page of charts for any program that uses `httpMetrics`: requests, errors, how long they took, processor, memory, connections. In a Grafana of your own, import that file.
+
+    (cd programs && lake build measured && .lake/build/bin/measured) &
+    (cd programs/Measured && docker compose up)      # then open http://127.0.0.1:3000/
 
 ## Forms and JSON
 

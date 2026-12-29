@@ -335,6 +335,13 @@ def last (broken : Nat) : Test Unit := do
   for file in ["/etc/resolv.conf", "/etc/hosts"] do if (← System.FilePath.pathExists file) then
     ask broken (.openFile (path file) .anywhere)
     if ((← get).log.headD "").startsWith "openFileAnywhere() = 13" then fail "after confine nobody knows the servers for names"
+  ask broken (.openFile (path "/proc/self/statm") .anywhere)
+  if ((← get).log.headD "").startsWith "openFileAnywhere() = 13" then fail "after confine nobody knows how much memory there is"
+  ask broken (.openDir (path "/proc/self") .anywhere)
+  if ((← get).log.headD "").startsWith "openDirAnywhere() = 13" then fail "after confine nobody knows how much is open"
+  for file in ["/proc/self/environ", "/proc/self/status", "/proc/self/mem", "/proc/meminfo"] do
+    ask broken (.openFile (path file) .anywhere)
+    unless ((← get).log.headD "").startsWith "openFileAnywhere() = 13" do fail s!"confine does not hold for {file}"
   if (← IO.FS.readFile "/etc/hostname" |>.toBaseIO).isOk then fail "confine does not hold for files"
 
 /-- One program from its start to its end, while there is room: later there may be too few descriptors to start any. -/

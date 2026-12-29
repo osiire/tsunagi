@@ -7,6 +7,7 @@ TLS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import
 GRPC = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiGrpc\n")
 REDIS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiRedis\n")
 RABBIT = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import TsunagiRabbitmq public import TsunagiRabbitmqPostgres\n")
+METRICS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Metrics\n")
 LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
 CONFIG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log public import Tsunagi.Config\n")
 SCHEDULE = LOG.replace("import Tsunagi.Log\n", "import Tsunagi.Log public import Tsunagi.Schedule\n")
@@ -38,6 +39,15 @@ BAD = [
  ("settings with a mistake that nobody handles", "structure A where\n  n : Nat" + U + "\ntsu part f -> done\n  settings.load\n  return done", 9, "the outcomes ok, bad"),
  ("a line without one of its values", 'tsu log accepted info "accepted" (id : nat, user : text)\ntsu function g -> ok (id : nat) := ok 1\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "needs user: text"),
  ("a line with a value of another type", 'tsu log accepted info "accepted" (id : nat)\ntsu function g -> ok (id : text) := ok ""\ntsu part f -> done\n  g\n  accepted\n  return done', 9, "'id' is text"),
+ ("a counter without its label", 'tsu counter orders "orders" (kind : text)\ntsu part f -> done\n  orders\n  return done', 7, "needs kind: text"),
+ ("a label that is no text", 'tsu counter orders "orders" (body : bytes)', 5, "Label ByteArray"),
+ ("a label that Prometheus keeps", 'tsu histogram packing "packing" (le : text)', 5, "keeps 'le'"),
+ ("a label that the part has already", 'tsu counter orders "orders" (amount : nat)', 5, "has a 'amount' already"),
+ ("a label that is there twice", 'tsu gauge waiting "waiting" (deskName : text, desk_name : text)', 5, "the label 'desk_name' is there twice"),
+ ("a name that Prometheus does not take", 'tsu counter größe "sizes"', 5, "only letters from a to z"),
+ ("a name of every program", 'tsu gauge process.memory "memory"', 5, "for what every program has"),
+ ("bounds that do not grow", 'tsu histogram packing "packing" below 10, 10', 5, "larger than the one before"),
+ ("a counter from another thread", 'tsu counter orders "orders"\ntsu part f -> done apart\n  orders\n  return done', 7, ""),
  ("a level that is none", '\ntsu log accepted inof "accepted"', 6, "there is no level 'inof'"),
  ("to log at the level `off`", '\ntsu log accepted off "accepted"', 6, "there is no level 'off'"),
  ("a value that no line can show", 'structure A where\n  n : Nat\ntsu log accepted info "accepted" (id : nat,\n  a : A)', 8, "Shown A"),
@@ -248,7 +258,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
