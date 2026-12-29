@@ -168,6 +168,7 @@ and nobody hears it before the transaction is kept, or at all if it is not. Who 
 - `waitNotices` ends as soon as something comes, with all that is there, in its order. That the server ends the connection is seen at once. That its computer has vanished without a word is seen only by `stillThere`.
 - Names are taken as they stand, with 1 to 63 bytes. In SQL, `notify Orders` means `orders`, and `notify "Orders"` means `Orders`.
 - A text has less than 8000 bytes. So rather say which row it is than what is in it. **Everybody who can connect to the database can listen, and can say anything**: no secrets, and what comes must be looked at like anything from outside.
+- For what is told over Redis already, there is [`../redis/`](../redis/README.md).
 - It does not go through a PgBouncer that gives out connections for one transaction each.
 
 `../programs/Calendar/Postgres.lean` does all of this.

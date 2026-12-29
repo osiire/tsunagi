@@ -1,4 +1,4 @@
-![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, OIDC and PDF, and on top your application.](assets/banner.png)
+![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, Redis, OIDC and PDF, and on top your application.](assets/banner.png)
 
 **Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
@@ -79,6 +79,17 @@ If the program went on at `stuck` to the next message and forgot this one, it wo
 - **Notifications** with Redis or Valkey: several programs hear at once what one of them has changed.
 - **Whoever may have missed one hears of that**, as after a broken connection, and can read anew. A program that does not say what to do then does not build.
 - **It connects again by itself**, and notices when its server is no longer the primary one, which Redis does not say.
+
+```lean
+tsu part listener -> never
+  repeat
+    redis.receive channel="orders"
+      | ended => finish
+      | missed => readAll; continue       -- something may be gone: read the orders anew
+      | got => readOne; continue
+```
+
+It is for what one can read anew, and not for what must not get lost: that is for RabbitMQ. While 5000 notifications were published, the server was killed and connections were cut. Hundreds were lost, but whoever listened heard `missed` each time. Keys and values, such as for a cache, are not there.
 
 ### PDF: [`pdf/`](pdf/README.md)
 
