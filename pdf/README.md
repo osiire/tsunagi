@@ -4,6 +4,15 @@ For what a business prints or sends: invoices, delivery notes, certificates, lis
 
 It does not read, change or join PDFs that are there already.
 
+[![An invoice in Japanese on three pages. The table goes on from page to page with its titles, long names are in two lines, amounts stand on the right, and the sums and the tax are at the end.](../assets/invoice.png)](../assets/invoice.pdf)
+
+[This invoice](../assets/invoice.pdf) is made by [`programs/Invoice/Main.lean`](../programs/Invoice/Main.lean), with the font IPAex Gothic. All names and amounts are made up. To make it yourself, with `ipaexg.ttf` from [here](https://moji.or.jp/ipafont/):
+
+```sh
+cd programs && lake build invoice
+.lake/build/bin/invoice ipaexg.ttf invoice.pdf
+```
+
 ```toml
 [[require]]
 name = "tsunagi-pdf"
@@ -53,7 +62,7 @@ tsu main (outside : outside)
   exit status=0
 ```
 
-`programs/Invoice/Main.lean` is a Japanese invoice on three pages. A web server sends the bytes with `http.Answer.shown "invoice.pdf" "application/pdf"` or `.download`. To calculate holds up the other tasks, so do it `apart`, as here. 1,000 rows on 53 pages took 0.08 seconds, and 10,000 rows 0.8.
+A web server sends the bytes with `http.Answer.shown "invoice.pdf" "application/pdf"` or `.download`. To calculate holds up the other tasks, so do it `apart`, as here. 1,000 rows on 53 pages took 0.08 seconds, and 10,000 rows 0.8.
 
 ## Fonts
 

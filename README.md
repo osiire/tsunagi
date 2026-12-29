@@ -55,6 +55,10 @@ This is one transaction, and nothing of it is kept if it fails. What stands in `
 - **Japanese as well**: the glyphs that are used go into the file, lines are broken as they should be, and what is copied out is what was put in.
 - **Nothing is left out in silence.** A character that the font does not have is an error, and so is an amount that is too wide for its column.
 
+[![An invoice in Japanese on three pages. The table goes on from page to page with its titles, long names are in two lines, amounts stand on the right, and the sums and the tax are at the end.](assets/invoice.png)](assets/invoice.pdf)
+
+This is [`assets/invoice.pdf`](assets/invoice.pdf), as [`programs/Invoice/Main.lean`](programs/Invoice/Main.lean) makes it, 79 lines of Lean. All names and amounts are made up.
+
 ### What every program needs: [`Tsunagi/`](Tsunagi/README.md)
 
 - **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs.
