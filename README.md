@@ -4,7 +4,7 @@
 
 ## What one can do with it
 
-A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL and login are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
+A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
 
 ### HTTP: [`http/`](http/README.md)
 
@@ -49,6 +49,12 @@ This is one transaction, and nothing of it is kept if it fails. What stands in `
 - **With the account of the company** (Microsoft Entra ID, one tenant), for applications registered as "Web" or as "Single-page application", with PKCE.
 - **Who may come in is for the program to say.** `programs/Staff` asks a table at each request, so who is taken out of it is out at once.
 
+### PDF: [`pdf/`](pdf/README.md)
+
+- **Invoices, lists and certificates** as new PDF files: tables over several pages, with titles on each and sums at the end, lines, boxes and JPEG pictures.
+- **Japanese as well**: the glyphs that are used go into the file, lines are broken as they should be, and what is copied out is what was put in.
+- **Nothing is left out in silence.** A character that the font does not have is an error, and so is an amount that is too wide for its column.
+
 ### What every program needs: [`Tsunagi/`](Tsunagi/README.md)
 
 - **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs.
@@ -72,6 +78,7 @@ Each has a directory of its own, which begins at `Main.lean`:
 - `Staff/`: a page for those who log in with Entra ID and are in a table.
 - `Shelf/`: files that one uploads in the browser and gets back.
 - `Talk/`: a server of gRPC with each kind of call, also over TLS.
+- `Invoice/`: an invoice in Japanese, as a PDF on three pages.
 - `Ledger/`: accounts in PostgreSQL. `Store/`: a small database of its own.
 - `Mirror/`: a copy of a directory. `Meter/`: load in the terminal. `Fetch/`: `https` pages. And more.
 

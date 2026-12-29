@@ -118,6 +118,18 @@
 - The program does not hear by itself that a client has gone, only when it uses the call or waits with `grpc.pause`. When the time is over, nothing is stopped.
 - `.proto`: only proto3, without editions and extensions. Fields that are not known are lost. There is no JSON for messages, and no reflection (`grpcurl` needs the `.proto` file). A text that is not UTF-8 makes a message unreadable.
 
+## PDF
+
+- It only makes new files. It does not read, change, join or sign any, and has no forms, no passwords and no PDF/A.
+- Nothing is proved. `tests/pdf.py` reads the files again, and so do poppler and Ghostscript if they are there. **It was not tried in Acrobat, in browsers or on a printer.** Of real fonts, IPAex Gothic and Mincho, DejaVu Sans and Droid Sans Fallback were tried.
+- Fonts must have TrueType outlines. CFF (most `.otf`, Noto CJK) is refused, and so are fonts for the web (`.woff`).
+- One character is one glyph. So there is no kerning, there are no ligatures, no variants of a character (such as 葛 with a selector behind it: that is an error), and nothing for Arabic, Hebrew or the languages of India. There is no text from top to bottom.
+- There is no other font to turn to if one does not have a character: a text is in one font.
+- Pictures are JPEG only. There is no PNG and nothing that one can see through, so a seal over a text hides it. That a camera notes how a picture is to be turned is not looked at.
+- Tables: columns have the width that one says, cells cannot be joined, and there are no sums for each page. Between a table and what comes after it a page may end.
+- A font is believed to be one that the program chose. A broken one stops nothing (300 were tried), but one that was made for it could take much memory. So do not take fonts from strangers.
+- The whole file is in memory.
+
 ## TLS
 
 - It takes the OpenSSL of the computer, `libssl.so.4` or `libssl.so.3`. Programs with `Tsunagi.TlsInside` have the one of Lean inside, and are mended only by a new build with a newer Lean. Who can set `LD_LIBRARY_PATH` can have another one loaded, as everywhere.

@@ -6,11 +6,11 @@ root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
 low="nice -n 19 ionice -c3"
 $low lake build > "$d/log" 2>&1 || { echo "FAIL Tsunagi"; cat "$d/log"; exit 1; }
-# `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc` and the libraries of `programs`, for the tests that only ask Lean.
-(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres tsunagi-grpc/TsunagiGrpc tsunagi-oidc/TsunagiOidc shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
+# `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc`, `tsunagi-pdf` and the libraries of `programs`, for the tests that only ask Lean.
+(cd programs && $low lake build tsunagi-http/TsunagiHttp tsunagi-postgres/TsunagiPostgres tsunagi-grpc/TsunagiGrpc tsunagi-oidc/TsunagiOidc tsunagi-pdf/TsunagiPdf shared) > "$d/log" 2>&1 || { echo "FAIL the packages"; cat "$d/log"; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 # What a library has to say goes into the log or back to the program, and never to stderr or stdout by itself.
-if grep -nE '(^|[;>])[[:space:]]*(Tsunagi\.)?(print|write)([[:space:]]+(text|data)=|[[:space:]]*(;|$))|eprint|IO\.print' $(find Tsunagi http/TsunagiHttp postgres/TsunagiPostgres grpc/TsunagiGrpc oidc/TsunagiOidc -name '*.lean' ! -path 'Tsunagi/Run/*' ! -path 'Tsunagi/Check/*' ! -path Tsunagi/Log.lean); then echo "FAIL a library writes by itself"; bad=1; fi
+if grep -nE '(^|[;>])[[:space:]]*(Tsunagi\.)?(print|write)([[:space:]]+(text|data)=|[[:space:]]*(;|$))|eprint|IO\.print' $(find Tsunagi http/TsunagiHttp postgres/TsunagiPostgres grpc/TsunagiGrpc oidc/TsunagiOidc pdf/TsunagiPdf -name '*.lean' ! -path 'Tsunagi/Run/*' ! -path 'Tsunagi/Check/*' ! -path Tsunagi/Log.lean); then echo "FAIL a library writes by itself"; bad=1; fi
 run() { name=$1; shift; ( t=$(date +%s); if "$@" > "$d/$name.log" 2>&1; then echo "pass $name ($(($(date +%s) - t)) s)"; else echo "FAIL $name"; grep -v "^ok" "$d/$name.log"; exit 1; fi ) & jobs="$jobs $!"; }
 # Functions that only the proofs use, but which Lean compiles: large ones make the build slow, see `perform_safe`.
 only=$(cat $(find .lake/build/ir -name '*.c') | awk '/^LEAN_EXPORT .*\{$/ {if (n ~ /splitter/ && NR - s > 1000) print n; n = $0; s = NR}')
@@ -86,6 +86,7 @@ run oidcspa python3 -B tests/oidcspa.py 18284 "$MADE/spa"
 run uploads python3 -B tests/uploads.py 18294
 run uploadstls python3 -B tests/uploads.py 18295 tls
 run shelf python3 -B tests/shelf.py "$MADE/shelf" 18296
+run pdf python3 -B tests/pdf.py "$MADE/invoice"
 run ask python3 -B tests/ask.py 18293
 run crowd python3 -B tests/crowd.py 18297
 run states python3 -B tests/states.py 18232

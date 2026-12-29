@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc` and `tsunagi-oidc` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
+# Uses the packages as others would, from git: `tsunagi` alone in one project, and `tsunagi-http`, `tsunagi-postgres`, `tsunagi-grpc`, `tsunagi-oidc` and `tsunagi-pdf` in others. Needs cc and git. Needs curl. Ports 18208, 18209 and 18205 must be free. The projects do not need each other, so they are built two at a time; more would slow down the other tests.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -51,6 +51,12 @@ printf 'name = "login"\n[[require]]\nname = "tsunagi-oidc"\ngit = "file://%s"\ns
 $low lake build door > door.log 2>&1; check "the example for the login" $? door.log
 .lake/build/bin/door > out 2>&1; [ $? = 2 ] && grep -q "login.tenant" out; check "it wants its settings" $? out
 )
+paper() (
+mkdir "$d/paper"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/pdf/README.md" > "$d/paper/List.lean"; cp lean-toolchain "$d/paper"; cd "$d/paper" || exit 1
+printf 'name = "paper"\n[[require]]\nname = "tsunagi-pdf"\ngit = "file://%s"\nsubDir = "pdf"\nrev = "v0.1.0"\n[[lean_exe]]\nname = "list"\nroot = "List"\n' "$d/pub" > lakefile.toml
+$low lake build list > list.log 2>&1; check "the example for PDF" $? list.log
+.lake/build/bin/list lakefile.toml list.pdf > out 2>&1; [ $? = 1 ] && grep -q "not a TrueType font" out; check "it wants a font" $? out
+)
 calls() (
 mkdir "$d/calls" "$d/calls/Talk"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/grpc/README.md" | sed 's/18209/18205/' > "$d/calls/Hello.lean"; cp lean-toolchain "$d/calls"; cd "$d/calls" || exit 1
 printf 'name = "calls"\n[[require]]\nname = "tsunagi-grpc"\ngit = "file://%s"\nsubDir = "grpc"\nrev = "v0.1.0"\n[[lean_lib]]\nname = "Talk"\n[[lean_exe]]\nname = "hello"\nroot = "Hello"\n' "$d/pub" > lakefile.toml
@@ -62,7 +68,7 @@ $low lake build hello > hello.log 2>&1; check "the example for gRPC" $? hello.lo
 grep -q "hello Ann" a; check "it answers" $? a
 )
 (alone > "$d/alone.out" 2>&1; web > "$d/web.out" 2>&1; login > "$d/login.out" 2>&1) &
-(data > "$d/data.out" 2>&1; calls > "$d/calls.out" 2>&1) &
+(data > "$d/data.out" 2>&1; paper > "$d/paper.out" 2>&1; calls > "$d/calls.out" 2>&1) &
 wait
-for t in alone web data calls login; do cat "$d/$t.out"; done
+for t in alone web data paper calls login; do cat "$d/$t.out"; done
 [ ! -e "$d/bad" ] && echo pass

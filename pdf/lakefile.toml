@@ -1,0 +1,14 @@
+name = "tsunagi-pdf"
+version = "0.1.0"
+description = "PDF files with text in any language, written in plain Lean"
+keywords = ["pdf", "truetype", "report"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiPdf"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiPdf"
+globs = ["TsunagiPdf.*"]
