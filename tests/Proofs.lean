@@ -21,6 +21,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Linux.replaceFile_safe
 #print axioms Slots.open_close
 #print axioms http.fieldValue_fieldText
+#print axioms http.plainHeader_fast
 #print axioms json.quotedChars_safe
 #print axioms oidc.backTo_ours
 #print axioms json.read_line

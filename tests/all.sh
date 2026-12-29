@@ -61,6 +61,7 @@ run draintls python3 -B tests/drain.py 18292 tls
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls
 run forms python3 -B tests/forms.py
+run headers python3 -B tests/headers.py
 run readjson python3 -B tests/readjson.py
 run exact python3 -B tests/exact.py
 run refuse python3 -B tests/refuse.py

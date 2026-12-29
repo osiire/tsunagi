@@ -85,6 +85,45 @@ theorem plainHeader_plain (s : String) : ∀ c ∈ (plainHeader s).toList, c.val
   · next all => rw [String.all_bool_eq, List.all_eq_true] at all; exact of_decide_eq_true (all c hc)
   · simp only [String.toList_ofList, List.mem_filter, decide_eq_true_eq] at hc; exact hc.2
 
+/-- Whether no byte from `i` on is a control character. Those of a character beyond ASCII are all 128 or more. -/
+def noControl (s : String) (i : Nat) : Bool := if h : i < s.utf8ByteSize then 32 ≤ s.getUTF8Byte ⟨i⟩ h && noControl s (i + 1) else true
+termination_by s.utf8ByteSize - i
+theorem noControl_all (s : String) (i : Nat) (h : noControl s i = true) : ∀ j, i ≤ j → (g : j < s.toByteArray.size) → 32 ≤ s.toByteArray[j] := by
+  fun_induction noControl s i with
+  | case1 i small ih =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    intro j le g
+    rcases Nat.eq_or_lt_of_le le with rfl | lt
+    · exact h.1
+    · exact ih h.2 j lt g
+  | case2 i large => intro j le g; exact absurd (Nat.lt_of_le_of_lt le g) large
+theorem noControl_chars (s : String) (h : noControl s 0 = true) (c : Char) (m : c ∈ s.toList) : c.val ≥ 32 := by
+  refine Decidable.byContradiction fun marked => ?_
+  have small : c.toNat < 32 := Nat.lt_of_not_le marked
+  have all : ∀ n : Fin 32, let c := Char.ofNat n; c.utf8Size = 1 ∧ ¬ 32 ≤ c.val.toUInt8 := by decide
+  have ⟨size, bad⟩ := all ⟨c.toNat, small⟩
+  simp only [Char.ofNat_toNat] at size bad
+  have there : c.val.toUInt8 ∈ s.toByteArray.data.toList := by
+    rw [← String.utf8Encode_toList]
+    simp only [List.utf8Encode, List.mem_flatMap]
+    exact ⟨c, m, by simp [String.utf8EncodeChar_eq_singleton size]⟩
+  obtain ⟨j, g, same⟩ := List.getElem_of_mem there
+  have := noControl_all s 0 h j (Nat.zero_le _) (by simpa using g)
+  have same : s.toByteArray[j]'(by simpa using g) = c.val.toUInt8 := same
+  exact bad (same ▸ this)
+/-- Looks at the bytes, without making characters of them. Every line of every head comes by here. -/
+def plainHeaderFast (s : String) : String := if noControl s 0 then s else String.ofList (s.toList.filter fun c => c.val ≥ 32)
+/-- **What runs gives what `plainHeader` says**, and only for that reason the compiler takes it. -/
+@[csimp] theorem plainHeader_fast : @plainHeader = @plainHeaderFast := by
+  have whole (s : String) (h : ∀ c ∈ s.toList, c.val ≥ 32) : String.ofList (s.toList.filter fun c => c.val ≥ 32) = s := by
+    rw [List.filter_eq_self.2 fun c m => decide_eq_true (h c m), String.ofList_toList]
+  funext s; unfold plainHeader plainHeaderFast
+  split <;> split
+  · rfl
+  · next all _ => rw [String.all_bool_eq, List.all_eq_true] at all; exact (whole s fun c m => of_decide_eq_true (all c m)).symm
+  · next h => exact whole s (noControl_chars s h)
+  · rfl
+
 /-- The head of an answer. The connection is closed after it. -/
 def headOf (status size : Nat) (type : String) : ByteArray :=
   s!"HTTP/1.1 {statusLine status}\r\nContent-Type: {plainHeader type}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n".toUTF8
