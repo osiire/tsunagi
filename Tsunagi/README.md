@@ -303,6 +303,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 | `base64.encode bytes`, `base64.decode text` | with `+`, `/` and `=`. What is not just as `encode` writes it is `none` |
 | `hex.encode bytes`, `hex.decode bytes`, `hex.text bytes` | small letters. `decode` takes no large ones; `hex.value` reads one digit of either kind |
 | `digits.padded 2 n`, `digits.read 2 text` | a number with at least, or with just, so many digits |
+| `big.number4 n`, `big.number4At bytes i` | a number of four bytes, the largest first, and such a one read again; `number2` is the same with two |
 | `proto.fold`, `proto.string.put 1 "Ann" bytes` and others | Protocol Buffers. Better let `protoc` make what reads and writes a message: `grpc/README.md` |
 | `schedule.Plan.read text`, `plan.next milliseconds` | when something is to be done again, `0 3 * * *`, and the next moment after this one |
 | `date.utc seconds`, `date.text year month day` | the `Std.Time.PlainDateTime` in UTC of the seconds since 1970, and `2026-12-27` |

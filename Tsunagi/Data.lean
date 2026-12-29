@@ -1,4 +1,5 @@
 module
+public import Tsunagi.Data.Bytes
 public import Tsunagi.Data.Hex
 public import Tsunagi.Data.Base64
 public import Tsunagi.Data.Sha256

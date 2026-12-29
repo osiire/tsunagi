@@ -2,6 +2,8 @@ import Tsunagi
 import Tsunagi.Run.Safe
 import TsunagiHttp
 import TsunagiOidc
+import TsunagiPostgres
+import TsunagiRabbitmq
 import Tsunagi.Data
 import Tsunagi.Log
 import Tsunagi.Schedule
@@ -43,3 +45,7 @@ open Tsunagi Tsunagi.Core
 #print axioms schedule.Plan.next_later
 #print axioms schedule.Plan.step_once
 #print axioms schedule.Plan.step_waits
+#print axioms postgres.take_message
+#print axioms rabbitmq.take_frame
+#print axioms rabbitmq.Link.next_waits
+#print axioms rabbitmq.Link.next_late

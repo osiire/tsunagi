@@ -1,0 +1,14 @@
+name = "tsunagi-rabbitmq"
+version = "0.1.0"
+description = "RabbitMQ for Tsunagi: a connection whose end is always noticed"
+keywords = ["linux", "rabbitmq", "amqp", "messaging"]
+license = "Apache-2.0"
+defaultTargets = ["TsunagiRabbitmq"]
+
+[[require]]
+name = "tsunagi"
+path = ".."
+
+[[lean_lib]]
+name = "TsunagiRabbitmq"
+globs = ["TsunagiRabbitmq.*"]

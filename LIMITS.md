@@ -118,6 +118,14 @@
 - The program does not hear by itself that a client has gone, only when it uses the call or waits with `grpc.pause`. When the time is over, nothing is stopped.
 - `.proto`: only proto3, without editions and extensions. Fields that are not known are lost. There is no JSON for messages, and no reflection (`grpcurl` needs the `.proto` file). A text that is not UTF-8 makes a message unreadable.
 
+## RabbitMQ
+
+- **So far there is only the connection.** Nothing can be sent or received, and it does not connect again by itself.
+- It was tried with RabbitMQ 4.4.2, on one computer, in the clear and over TLS. Not with a cluster, not over a real network, and not with that of a provider.
+- The only way to say who we are is a user with a password (`PLAIN`). There are no certificates of clients and no OAuth.
+- Without TLS it goes to this computer only, so also not from one container to another.
+- Whether the certificate of the server was called back is not asked.
+
 ## PDF
 
 - It only makes new files. It does not read, change, join or sign any, and has no forms, no passwords and no PDF/A.

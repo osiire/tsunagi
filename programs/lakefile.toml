@@ -25,6 +25,10 @@ path = "../oidc"
 name = "tsunagi-pdf"
 path = "../pdf"
 
+[[require]]
+name = "tsunagi-rabbitmq"
+path = "../rabbitmq"
+
 # What programs share, and the parts of those that have several files. The tests take them too.
 [[lean_lib]]
 name = "shared"
