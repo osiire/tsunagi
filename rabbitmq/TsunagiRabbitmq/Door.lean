@@ -23,6 +23,12 @@ tsu function way (server : rabbitmq.Server) -> ok (address : address) | no (why 
   match server.here with | .ok a => ok a | .error why => no why
 tsu function textOf (why : reason) -> ok (why : text) := ok why.text
 
+/-- whether it makes sense to try -/
+tsu function possible (server : rabbitmq.Server) -> ok | no (why : text) :=
+  match (server.host :: server.others.map (·.1)).findSome? fun host => match { server with host }.here with | .ok _ => none | .error why => some why with
+  | some why => no why
+  | none => ok
+
 /-- a connection to the server, over which nothing was said yet -/
 tsu part reach (server : rabbitmq.Server) -> ok (conn : connection) | failed (why : text)
   way

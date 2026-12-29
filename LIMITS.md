@@ -120,11 +120,12 @@
 
 ## RabbitMQ
 
-- **It does not connect again by itself.**
+- `stay` connects again until somebody says `leave`. That it goes on whatever RabbitMQ says once it was connected, and never waits longer than 30 seconds between two tries, is proved of the calculation behind it. That it does so was tried, with a RabbitMQ that was killed while programs sent and received, but not proved.
 - `accepted` means that RabbitMQ has the message, not that anybody will get it: if no queue is bound to the exchange, RabbitMQ throws it away and says yes. One cannot ask to hear of that (`mandatory`).
 - A message is there at least once, and may come twice. Nothing here finds that out: the program has to look for `message.id` itself. That each message gets its `ack`, `nack` or `reject` just once is checked when the program is built, but not whether `ack` was said too early.
 - Only quorum queues are made. Queues of another kind can be used with `make := false`, and nothing looks whether they are on the disk. There are no streams, no AMQP 1.0, and one cannot ask for single messages (`basic.get`). A queue that was made in another way is never changed.
 - If a message is worked on for longer than RabbitMQ allows (30 minutes), the whole connection ends, not only that queue.
+- While a server is just being reached, `leave` only counts after that, which can take 20 seconds.
 - What the program has not sent yet is lost if the program ends: there is no table for it in a database (outbox). Messages have no time after which they expire and no priority, and there are no transactions of AMQP.
 - That an answer is only taken for the messages that it names is proved, and so is that frames are read as they were written. It is also proved that nothing is said about a message of an earlier connection. That what RabbitMQ has accepted is still there after it was killed was tried, on one computer, and so was that nothing is lost if whoever receives is killed again and again.
 - It was tried with RabbitMQ 4.4.2, and receiving also with 4.2, on one computer, in the clear and over TLS. Not with a cluster, not over a real network, and not with that of a provider.

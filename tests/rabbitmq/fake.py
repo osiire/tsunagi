@@ -21,8 +21,8 @@ trust = {}
 class Gone(Exception): pass
 class Server:
     """For one client. `parts`: what it says after the first words, after the password and after the name of the virtual host and after the exchanges, `exchanges` of them, and `after` is called then, and `early` a little before. `cut`: after so many bytes it goes; `change`: this byte is another one; `slices`: one byte at a time."""
-    def __init__(self, parts=None, after=None, cut=None, change=None, slices=False, exchanges=0, queues=(), early=None):
-        self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]
+    def __init__(self, parts=None, after=None, cut=None, change=None, slices=False, exchanges=0, queues=(), early=None, listener=None):
+        self.l = listener or socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]
         self.exchanges = exchanges; self.queues = queues; self.early = early; self.verdicts = []; self.parts = (parts or []) + [start(), tune(), OPEN, made(exchanges, queues)][len(parts or []):]; self.after = after or Server.rest; self.cut, self.change, self.slices = cut, change, slices
         self.sent = 0; self.got = []; self.when = []; self.wrong = None; self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
     def read(self, n):
@@ -100,6 +100,18 @@ class Server:
             try: self.s.close()
             except AttributeError: pass
     def end(self): self.l.close(); self.t.join(7)
+class Row:
+    """One after the other for the same client, each a dictionary for `Server`. `closed`: nobody listens at the port at first, for so many seconds. When the last one is over, nobody listens any more."""
+    def __init__(self, *hows, closed=0):
+        self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]; self.servers = []; self.closed = closed
+        if closed: self.l.close()
+        self.t = threading.Thread(target=self.run, args=(hows,), daemon=True); self.t.start()
+    def run(self, hows):
+        if self.closed: time.sleep(self.closed); self.l = socket.create_server(("127.0.0.1", self.port))
+        for how in hows: s = Server(listener=self.l, **how); self.servers.append(s); s.t.join()
+        self.l.close()
+    wrong = property(lambda self: next((s.wrong for s in self.servers if s.wrong), None))
+    def end(self): self.t.join(2); self.l.close()
 def says(b, seconds=0, then=None):
     def go(s):
         time.sleep(seconds); s.put(b); (then or Server.rest)(s)

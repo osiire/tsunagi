@@ -163,10 +163,12 @@ inductive Fate
 structure Group where
   left : Nat
   fates : Array (Option Fate)
+  /-- The connection has broken, and that had nothing to do with the messages. So those without an answer can be sent again. -/
+  broke : Bool := false
 def Group.start (count : Nat) : Group := { left := count, fates := .replicate count none }
 /-- The first word counts. -/
 def Group.settle (g : Group) (i : Nat) (f : Fate) : Group := match g.fates[i]? with
-  | some none => let { left, fates } := g; { left := left - 1, fates := fates.set! i (some f) }
+  | some none => let { left, fates, broke } := g; { broke, left := left - 1, fates := fates.set! i (some f) }
   | _ => g
 /-- Those that were not accepted, and why the first of them was not. -/
 def Group.rest (g : Group) (messages : Messages) : Messages × Messages × String :=

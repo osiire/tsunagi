@@ -16,6 +16,8 @@ structure Server where
   host : String
   /-- Most often 5672, and 5671 over TLS. -/
   port : Nat
+  /-- More of them, each with its port, such as the other computers of a cluster. `stay` takes them in turn. -/
+  others : List (String × Nat) := []
   user : String
   password : String
   /-- The virtual host. -/
@@ -35,7 +37,7 @@ structure Server where
 
 /-- Why RabbitMQ has ended a connection. -/
 structure Problem where
-  /-- Such as 403 for a wrong password, 530 for a virtual host that is not there, and 320 if RabbitMQ is being stopped. 0: it gives us nothing more from a queue. -/
+  /-- Such as 403 for a wrong password, 530 for a virtual host that is not there, and 320 if RabbitMQ is being stopped. 0: it gives us nothing more from a queue, or something in `Server` cannot be, and `text` says what. -/
   code : Nat
   /-- For people. -/
   text : String
@@ -198,7 +200,7 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
     | none => l.fail "the name of the virtual host is too long"
     | some data => { l with stage := .chosen, channelMost, frameMost, beat := 1000 * beat, out := l.out ++ rabbitmq.method 10 31 (number2 channelMost ++ number4 frameMost ++ number2 beat) ++ data }
   | 10, 41, .chosen =>
-    if let some why := tooOld l.about l.server then l.fail why else match setUp l.server with
+    if let some why := tooOld l.about l.server then l.stop (.refused { code := 0, text := why }) else match setUp l.server with
     | none => l.fail "a name is too long"
     | some (data, expected) => { l with stage := .making, out := l.out ++ data, expected }
   | 10, 50, _ =>

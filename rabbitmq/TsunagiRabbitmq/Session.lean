@@ -22,6 +22,15 @@ structure All where
   working : Nat := 0
   /-- We want no more messages. -/
   stopped : Bool := false
+  /-- Somebody has said `leave`. From then on there is no connection any more. -/
+  left : Bool := false
+  /-- Somebody connects again if the connection breaks (`stay`). -/
+  staying : Bool := false
+  /-- There was a connection once. So the password and all else was right. -/
+  opened : Bool := false
+  /-- How often it became open or broke, and why, if it broke last. -/
+  turns : Nat := 0
+  broken : Option String := none
   bells : List Nat := []
 tsu cell all : All := {}
 
@@ -38,7 +47,9 @@ def All.tell (a : All) (l : List (Nat × Nat × Fate)) : All :=
 def All.on (a : All) (f : Link → Link) : All := match a.link with
   | some l =>
     let a := { a with link := none }
+    let before := l.stage
     let l := f l
+    let a := if l.stage = .open && before ≠ .open then { a with opened := true, turns := a.turns + 1, broken := none } else a
     let settled := l.settled
     let a := if l.news then { a with bells := inboxBell :: a.bells } else a
     { a with link := some { l with settled := [], news := false } }.tell settled
@@ -56,7 +67,8 @@ tsu part ring -> done
       | bell => tell; continue
 
 tsu function check (server : Server) -> ok | no (why : text) := match server.wrong with | some why => no why | none => ok
-tsu function enter (server : Server, now : time) -> ok | busy (why : text) writes all :=
+tsu function enter (server : Server, now : time) -> ok | busy (why : text) | left writes all :=
+  if all.left then left all else
   if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rabbitmq, for one more" all else ok { all with next := all.next + 1, link := some { Link.start server all.next now.ms with stopped := all.stopped } }
 tsu function took (data : bytes, now : time) -> ok writes all := ok (all.on (·.feed data now.ms))
 tsu function toDo (now : time) -> some (data : bytes) | nothing (deadline : time) | over writes all :=
@@ -113,7 +125,10 @@ tsu part carry (conn : connection) -> over
         ring
 
 tsu function outcome -> closed | refused (problem : Problem) | failed (why : text) writes all :=
-  let a := match all.link with | .some l => { all with link := .none }.tell l.orphans | .none => all
+  let harmless := match all.link.bind (·.over) with | .some (.failed _) => true | .some (.refused p) => p.code == 320 || p.code == 0 | _ => false
+  let a := match all.link with
+    | .some l => { all with link := .none, groups := if harmless then all.groups.map (fun _ (g : Group) => { g with broke := true }) else all.groups }.tell l.orphans
+    | .none => all
   match all.link.bind (·.over) with
   | .some (.refused p) => refused p a
   | .some (.failed why) => failed why a
@@ -128,6 +143,7 @@ tsu part session (server : Server) -> closed | refused (problem : Problem) | fai
   after seconds=0 deadline=now
   enter
     | busy => net.closeGently seconds=0; return failed
+    | left => net.closeGently seconds=0; return closed
   carry
   outcome
     | closed => ring; return closed
@@ -152,13 +168,14 @@ tsu function isBlocked -> yes (why : text) | no reads all := match all.link.bind
 /-- what RabbitMQ says of itself, such as `4.4.2`. Empty if there is no connection -/
 tsu function version -> ok (version : text) reads all := ok (match all.link with | some l => l.about.text "version" | none => "")
 
-tsu function goodbye (now : time) -> ok writes all := ok (all.on (·.leave now.ms))
-/-- ends the connection. `session` gives `closed` as soon as RabbitMQ has heard it, or after five seconds -/
+tsu function goodbye (now : time) -> ok writes all := ok { all.on (·.leave now.ms) with left := true }
+/-- ends the connection for good. `session` and `stay` give `closed` as soon as RabbitMQ has heard it, or after five seconds. If they are just about to reach a server, they try that to its end first -/
 tsu part leave -> ok
   after seconds=0 deadline=now
   goodbye
   bells
   tell key=mine
+  ring
   return ok
 
 end Tsunagi.rabbitmq

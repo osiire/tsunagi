@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as d:
             if VERSION >= (4, 3):
                 p = go("slow:20:3:yes:s.#:1", tenths=75); time.sleep(1); t0 = time.monotonic(); put("s.x", ("s1", "0 nack")); when = [time.monotonic() for l in p.stdout if l.startswith("got s1")]; p.wait(20); gaps = [b - a for a, b in zip(when, when[1:])]
                 check("again after one second, then two, then three", len(gaps) == 3 and all(n - .1 < g < n + 1 for n, g in enumerate(gaps, 1)), gaps)
-            else: out = take("slow:20:3:yes:s.#:1", tenths=1); check("no waiting before 4.3, and it says so", out[1] == 4 and "slow: retryAfter needs RabbitMQ 4.3, and this is 4.2" in out[0], out)
+            else: out = take("slow:20:3:yes:s.#:1", tenths=1); check("no waiting before 4.3, and it says so", out[1] == 3 and "slow: retryAfter needs RabbitMQ 4.3, and this is 4.2" in out[0], out)
             # Whoever works is killed again and again, also by RabbitMQ, while others go on to send. Nothing is lost.
             rnd = random.Random(1); N = 1500; steps = ["\t".join(("many", "shop", "m.y", f"b{k}-", str(N // 30), "50")) for k in range(30)]; said = []; got = kills = 0
             p = subprocess.Popen([d + "/send", "127.0.0.1", ports[5672], "ann", PASSWORD, "shop:topic:yes", "30", *steps], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

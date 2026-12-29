@@ -52,3 +52,5 @@ open Tsunagi Tsunagi.Core
 #print axioms rabbitmq.Link.settle_others
 #print axioms rabbitmq.Link.settle_named
 #print axioms rabbitmq.Link.judge_old
+#print axioms rabbitmq.worthwhile_opened
+#print axioms rabbitmq.pauseFor_le

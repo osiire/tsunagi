@@ -1,6 +1,7 @@
 module
 public import TsunagiRabbitmq.Publish
 public import TsunagiRabbitmq.Receive
+public import TsunagiRabbitmq.Stay
 public import Tsunagi.Tls
 public import Tsunagi.Dns
 /-! `rabbitmq` once more, over TLS, so the server can be on any computer. It must have a certificate for the name that is asked for, from somebody in `trust`, and there is no way to leave that out. -/
@@ -37,6 +38,8 @@ namespace Tsunagi.rabbitmqTlsDoor
 
 tsu function placeOf (server : rabbitmq.Server) -> ok (host : text, port : nat, trust : trust) | no (why : text) :=
   match server.trust with | some t => ok server.host server.port t | none => no "nobody to trust: say it in Server.trust"
+/-- whether it makes sense to try -/
+tsu function possible (server : rabbitmq.Server) -> ok | no (why : text) := if server.trust.isNone then no "nobody to trust: say it in Server.trust" else ok
 tsu function line (text : text) -> ok (why : text) := ok text.trimAsciiEnd.toString
 
 /-- a connection to the server, which has shown its certificate. The name is looked up each time, since what is behind it may have moved -/
