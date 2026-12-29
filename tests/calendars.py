@@ -123,12 +123,13 @@ try:
             c = client(); c.connect(); c.sock.sendall(data); check(f"refused by http: {status}", c.sock.recv(99).startswith(b"HTTP/1.1 %d " % status)); c.close()
         time.sleep(.3); check("Ctrl-C ends it", stop(signal.SIGINT) == 0); text = logged(); l = [json.loads(x) for x in text.splitlines()]
         of = lambda name, **more: [x for x in l if x["name"] == name and all(x[k] == v for k, v in more.items())]
-        said = collections.Counter(x["status"] for x in of("access.answered") + of("access.unread"))
+        said = collections.Counter(x["status"] for x in of("httpLog.answered") if x["what"] != "events" or x["status"] != 200)
         check("each request is in the log once, with what the client got", said == answers, (said, answers))
-        check("and what was no request", sorted(x["status"] for x in of("access.refused")) == [400, 431] and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("access.refused")), of("access.refused"))
-        check("each who listened too, and who went", len(of("access.listens")) == len([x for x in of("access.left") if x["milliseconds"] < 60000 and x["status"] == 200 and x["bytes"] > 100 and not x["whole"]]) == listened, (len(of("access.listens")), len(of("access.left")), listened))
-        check("by its sign, one finds what belongs to a calendar", of("access.answered", what="put", calendar=sign(key), status=409, method="POST") and of("access.answered", what="calendar.ics", calendar=sign(k), status=200) and not of("access.answered", what="new", calendar=sign(key)), l[5:8])
-        check("where it is and that it was stopped", of("calendar.started", at_=("https" if TLS else "http") + f"://{HOST}/") and of("calendar.stops") and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("access.answered")) and all(0 <= x["milliseconds"] < 20000 for x in of("access.answered")))
+        check("and what was no request", sorted(x["status"] for x in of("httpLog.refused")) == [400, 431] and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("httpLog.refused")), of("httpLog.refused"))
+        check("each who listened too, and who went", len([x for x in of("httpLog.answered", what="events", status=200) if x["milliseconds"] < 60000 and x["bytes"] > 100 and not x["whole"]]) == listened and len(of("httpLog.asked")) == len(of("httpLog.answered")) + len(of("httpLog.gone")), (len(of("httpLog.asked")), len(of("httpLog.answered")), len(of("httpLog.gone")), listened))
+        check("no path is in the log, and no key", not [x for x in l if "path" in x] and key not in text and k not in text)
+        check("by its sign, one finds what belongs to a calendar", of("httpLog.answered", what="put", calendar=sign(key), status=409, method="POST") and of("httpLog.answered", what="calendar.ics", calendar=sign(k), status=200) and not of("httpLog.answered", what="new", calendar=sign(key)), l[5:8])
+        check("where it is and that it was stopped", of("calendar.started", at_=("https" if TLS else "http") + f"://{HOST}/") and of("calendar.stops") and all(re.fullmatch(r"127\.0\.0\.1:\d+", x["client"]) for x in of("httpLog.answered")) and all(0 <= x["milliseconds"] < 20000 for x in of("httpLog.answered")))
         check("nothing went wrong", not [x for x in l if x["level"] == "error"], [x for x in l if x["level"] == "error"][:3])
     else:
         key = new()

@@ -67,7 +67,7 @@ tsu function quiet -> ok (data : bytes) := ok http.quietEvent
 namespace app
 
 /-- tells one browser all that is new, until it goes -/
-tsu part listen (conn : http.owing, key : text, seen : nat) -> over (sent : http.Sent)
+tsu part listen (conn : http.owing, key : text, seen : nat) -> over
   beginning
   http.replyStream seconds=10
     | over => return over
@@ -85,19 +85,15 @@ tsu part listen (conn : http.owing, key : text, seen : nat) -> over (sent : http
       | failed => return over
 
 /-- the same, and the others see that somebody is here -/
-tsu part events (conn : http.owing, key : text, name : text, seen : nat, request : http.Request) -> over
-  now
-  access.listens
+tsu part events (conn : http.owing, key : text, name : text, seen : nat) -> over
   room.enter
   tell key=3
   listen
   room.leave
   tell key=3
-  elapsed
-  access.left
   return over
 
-/-- the answer to a request. `over` is in the log already -/
+/-- the answer to a request -/
 tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http.owing, answer : http.Answer) | over
   route
     | page => page; return done
@@ -108,7 +104,7 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
     | bad => noSense; return done
     | make =>
       http.takeBody most=2000 seconds=10
-        | over => access.unread; return over
+        | over => return over
       random size=16
         | err => calendar.noKey; noKey; return done
       newOne
@@ -119,7 +115,7 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
     | change =>
       -- A note of 4000 letters, each written as nine or twelve bytes.
       http.takeBody most=60000 seconds=20
-        | over => access.unread; return over
+        | over => return over
       wishIn
         | bad => noSense; return done
       desk.settle
@@ -139,25 +135,17 @@ tsu part answer (conn : http.owing, request : http.Request) -> done (conn : http
       events
       return over
 
-/-- one client, from its first word to the end. `context` is what the log shows of it -/
-tsu part client (conn : connection, context : log.Fields) -> done
-  http.welcomeAs
+/-- one client, from its first word to the end -/
+tsu part client (conn : connection) -> done
+  http.welcome
   repeat
     http.nextRequest idle=60 seconds=10
-      | over =>
-        http.wasRefused
-          | yes => access.refused
-          | no => return done
-        return done
-    now
-    access.asked
+      | over => return done
     answer
       | over => return done
     http.reply seconds=20
       -- Most often since the client did not want to stay.
-      | over => elapsed; access.answered; return done
-    elapsed
-    access.answered
+      | over => return done
 
 end app
 
@@ -198,6 +186,9 @@ tsu part breakDown (why : reason) -> never
 
 /-- takes the port, and gives away the rights that are not needed from now on -/
 tsu part startOn (address : address) -> ok (socket : listener) | failed (why : text)
+  -- Before anybody can connect, as the address of a calendar is a secret.
+  access.what
+  httpLog.shows
   net.listenAt
     | failed => reasonText text=why; return failed
   harden

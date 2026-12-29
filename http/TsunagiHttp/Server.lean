@@ -1,6 +1,7 @@
 module
 public import Tsunagi.Net
 public import TsunagiHttp.Message
+public import TsunagiHttp.Log
 /-! Requests and answers, for servers. These are for one request to each connection, which is closed after it. For clients that stay there is `Session.lean`.
 
 Whoever has an `owing` can only answer it with one of the parts here, and only once: they all take it, and the connection does not come back.
@@ -8,6 +9,27 @@ Whoever has an `owing` can only answer it with one of the parts here, and only o
 All that goes over the connection goes through `net`: so `TsunagiHttp/Https.lean` is this once more, with something else in its place. -/
 
 @[expose] public section
+
+/-! What `http` needs of a connection besides `net`. For TLS see `Https.lean`. -/
+namespace Tsunagi.httpDoor
+
+/-- small pieces go out at once, and do not wait until the client has said that it has the last one -/
+tsu part atOnce (conn : connection) -> done (conn : connection)
+  noDelay
+    | err => return done
+  return done
+/-- who the client is, for the log. Without a log Linux is not asked -/
+tsu part who (conn : connection) -> ok (conn : connection, peer : log.Fields)
+  httpLog.used
+    | no => httpLog.nobody; return ok
+  peerAddress
+    -- It has gone already, as whoever reads from it will see.
+    | err => httpLog.nobody; return ok
+  httpLog.someone
+  return ok
+
+end Tsunagi.httpDoor
+
 namespace Tsunagi.http
 
 /-! For functions that read a request themselves: `http.decode` takes the `%2F` out of a name, `http.safe` is what a `path`
@@ -67,6 +89,7 @@ tsu function finishing (out : Out) -> send (data : bytes) | nothing | short :=
 tsu function soFar (out : Out) -> ok (sent : Sent) := ok out.sent
 /-- the same, if `data` was on its way -/
 tsu function without (out : Out, data : bytes) -> ok (sent : Sent) := ok { out.sent with bytes := out.sent.bytes - data.size }
+tsu function wholeOf (out : Out) -> ok (sent : Sent) := ok out.ended
 tsu function nowOf (out : Out) -> ok (now : Exchange) := ok out.now
 
 /-- whether something of the client may still be on its way -/
@@ -78,8 +101,8 @@ tsu part leave (conn : connection, now : Exchange) -> done
   net.close
   return done
 
-/-- the head of a request, at most 4096 bytes; a body is not read. `seconds` is for all of it, so a client cannot hold a slot by sending little by little. Behind the head, `request` has what came of the body already, which need not be text -/
-tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, request : bytes) | tooLong (conn : owing) | late (conn : owing) | gone (conn : handle)
+/-- `readHead`, but the log does not hear of it -/
+tsu part readHead_ (conn : connection, seconds : nat) -> got (conn : owing, request : bytes) | tooLong (conn : owing) | late (conn : owing) | gone (conn : handle)
   after
   none data=request
   net.receiveBy most=4096
@@ -92,6 +115,24 @@ tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, reque
     net.receiveBy
       | eof | failed => return gone
       | late => unread; owing.make it=conn; return late
+
+/-- only for the log: nobody has looked at whether it makes sense -/
+tsu function firstLine (request : bytes) -> ok (asked : Request) :=
+  let line := ((String.fromUTF8Lossy request).takeWhile (· != '\r')).toString
+  ok (match line.splitOn " " with | method :: target :: _ => { method, target } | _ => {})
+/-- the head of a request, at most 4096 bytes; a body is not read. `seconds` is for all of it, so a client cannot hold a slot by sending little by little. Behind the head, `request` has what came of the body already, which need not be text -/
+tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, request : bytes) | tooLong (conn : owing) | late (conn : owing) | gone (conn : handle)
+  httpDoor.who
+  readHead_
+    | gone => return gone
+    | tooLong => owing.open it=conn; httpLog.unclear; owing.make it=conn; return tooLong
+    | late => owing.open it=conn; httpLog.unclear; owing.make it=conn; return late
+  owing.open it=conn
+  firstLine
+  httpLog.from_
+  httpLog.begins request=asked
+  owing.make it=conn
+  return got
 
 /-- what came of the body with the head, and how long the body will be; `bad` also for bodies in chunks, and if there is more than one length -/
 tsu function bodyBegin (request : bytes) -> ok (body : bytes, size : nat) | bad :=
@@ -123,15 +164,26 @@ tsu part readBody (conn : owing, request : bytes, most : nat, seconds : nat) -> 
     bodyLeft
       | whole => owing.make it=conn; return got
     net.receiveBy most=left
-      | eof | failed => return gone
+      | eof | failed => httpLog.left; return gone
       | late => owing.make it=conn; return late
     join first=body second=data data=body
+
+/-- what became of an answer that is there as bytes: its status stands behind `HTTP/1.1 ` -/
+def sentOf (data : ByteArray) (whole : Bool) : Sent := { status := ((String.fromUTF8Lossy (data.extract 9 12)).toNat?).getD 0, bytes := if whole then data.size else 0, whole }
+tsu function wasSent (data : bytes) -> ok (sent : Sent) := ok (sentOf data true)
+tsu function notSent (data : bytes) -> ok (sent : Sent) := ok (sentOf data false)
+/-- how much of the answer of a server behind has gone on, for the log. Its status is in the first piece -/
+tsu function passedNone (piece : bytes) -> ok (sent : Sent) := ok (sentOf piece false)
+tsu function passed (sent : Sent, piece : bytes) -> ok (sent : Sent) := ok { sent with bytes := sent.bytes + piece.size }
+tsu function passedAll (sent : Sent) -> ok (sent : Sent) := ok { sent with whole := true }
 
 /-- a whole answer that has its head already; closes the connection -/
 tsu part answerWith (conn : owing, data : bytes, seconds : nat) -> done | failed
   owing.open it=conn
   net.sendAll
-    | failed => close it=conn; return failed
+    | failed => close it=conn; notSent; httpLog.answered; return failed
+  wasSent
+  httpLog.answered
   leave
   return done
 
@@ -154,7 +206,9 @@ tsu part refuse (conn : owing, status : nat, body : text) -> done
   respond
   owing.open it=conn
   net.sendAll seconds=2
-    | failed => close it=conn; return done
+    | failed => close it=conn; notSent; httpLog.answered; return done
+  wasSent
+  httpLog.answered
   net.closeGently seconds=2
   return done
 
@@ -164,7 +218,7 @@ tsu part begin (conn : owing, status : nat, type : text, size : nat, seconds : n
   head
   owing.open it=conn
   net.sendAll
-    | failed => close it=conn; return failed
+    | failed => close it=conn; notSent; httpLog.answered; return failed
   outOf
   sending.make it=conn
   return ok
@@ -177,7 +231,7 @@ tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sendin
     | nothing => sending.make it=conn; return ok
     | pack => gzip.pieceApart; packedPortion
   net.sendAll
-    | failed => without; close it=conn; return failed
+    | failed => without; close it=conn; httpLog.answeredOut; return failed
   sending.make it=conn
   return ok
 
@@ -186,10 +240,12 @@ tsu part «end» (conn : sending) -> done | short
   sending.open it=conn
   nowOf
   finishing
-    | short => net.close; return short
-    | nothing => leave; return done
+    | short => soFar; httpLog.answered; net.close; return short
+    | nothing => wholeOf; httpLog.answered; leave; return done
   net.sendAll seconds=10
-    | failed => close it=conn; return short
+    | failed => soFar; close it=conn; httpLog.answered; return short
+  wholeOf
+  httpLog.answered
   leave
   return done
 

@@ -36,6 +36,8 @@ def Request.header (r : Request) (name : String) : Option String :=
 def Request.path (r : Request) : String := (r.target.takeWhile (· != '?')).toString
 /-- What comes after `?`, or nothing. -/
 def Request.query (r : Request) : String := ((r.target.dropWhile (· != '?')).drop 1).toString
+/-- For logs and numbers. Clients can write anything as a method, and what is not a usual one is `other` here. -/
+def usualMethod (method : String) : String := if ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains method then method else "other"
 /-- `GET`, or `HEAD`, which asks for the same without its body. The library leaves the body out by itself. -/
 def Request.reads (r : Request) : Bool := r.method == "GET" || r.method == "HEAD"
 /-- Whether a page of another site made the browser send this (CSRF). The browser adds the cookies of our site to it, so it looks as if the user wanted it. Browsers say where a request comes from, and no page can change that: in `Sec-Fetch-Site` over HTTPS and on localhost, else in `Origin`. If neither is there, it is no browser, or a very old one, and passes. `GET` and `HEAD` always pass, as links from other sites are welcome: so change nothing at one. With a `scheme`, such as `https://`, an `Origin` must begin with it. Without one both do, as behind a proxy nobody here knows which it is. -/
@@ -62,8 +64,19 @@ inductive Body
   /-- For `readHead`, which does not look. -/
   | unread
 
+/-- What the access log has to know of a request until its answer has ended, see `Log.lean`. -/
+structure Note where
+  /-- What all lines about this client show. -/
+  peer : log.Fields := {}
+  /-- When the request was there. `none`: there will be no line. -/
+  began : Option Time := none
+  /-- What the lines about this request show. -/
+  fields : log.Fields := {}
+instance : log.Spread Note := ⟨(·.fields.all.get)⟩
+
 /-- What the library knows of a request that has no answer yet. -/
 structure Exchange where
+  note : Note := {}
   request : Request := {}
   /-- Whether the client wants to go on after the answer. -/
   stays : Bool := false

@@ -26,5 +26,9 @@ with tempfile.TemporaryDirectory() as d:
         p.kill(); p.wait(); p = start(); check("still there after a new start", ask("GET", "/get/" + ids[1]).body == b"<script>1</script>")
         a = ask("POST", "/drop/" + ids[1], ""); check("thrown away", a.status == 303 and os.listdir(d + "/files") == [ids[0]] and ask("GET", "/get/" + ids[1]).status == 404, a.status); check("only once", ask("POST", "/drop/" + ids[1], "").status == 404)
         os.remove(f"{d}/files/{ids[0]}"); check("one that is gone", ask("GET", "/get/" + ids[0]).status == 404)
+        # Another thread writes the lines, so the last one can come after the answer.
+        want = re.compile(r' info  httpLog\.answered answered client="127\.0\.0\.1:\d+" method="GET" path="/get/' + ids[0] + r'" status=404 bytes=\d+ whole=true milliseconds=\d+\n'); end = time.time() + 5
+        while not want.search(l := open(d + "/log").read()) and time.time() < end: time.sleep(.02)
+        check("without a word in the program, the log has who, what and how it went", want.search(l) and ' method="POST" ' in l and "p.png" not in l, l[-900:])
     finally: p.kill(); p.wait()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

@@ -62,7 +62,8 @@ def login(path="/", token=None, reply=None):
     """All of it. Gives what the browser gets at the end."""
     a, q = begin(path); entra.token, entra.reply = token, reply; return ask(f"/login/back?code=c0de%2B&state={q['state']}&session_state=x", a.set)
 seen = 0
-def lines(): return open(f"{d}/log", encoding="utf-8").read().splitlines()
+# Without those that `http` writes itself.
+def lines(): return [l for l in open(f"{d}/log", encoding="utf-8").read().splitlines() if " httpLog." not in l]
 def why():
     """The next line of the log. Another thread writes it, so it may come after the answer."""
     global seen; stop = time.time() + 5

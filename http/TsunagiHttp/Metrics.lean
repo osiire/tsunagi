@@ -6,9 +6,6 @@ public import TsunagiHttp.Session
 @[expose] public section
 namespace Tsunagi.httpMetrics
 
-/-- Clients can write anything as a method. Each other one would be a new label. -/
-def methodText (method : String) : String := if ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains method then method else "other"
-
 def requests : metrics.Metric := { name := "http_requests_total", help := "Requests that were answered.", kind := .counter, labels := ["method", "route", "status"] }
 def durations : metrics.Metric := { name := "http_request_duration_seconds", help := "From the request until the answer was sent.", kind := .histogram, labels := ["method", "route"], bounds := metrics.usualBounds }
 def sizes : metrics.Metric := { name := "http_response_bytes_total", help := "Bytes of answers, with their heads.", kind := .counter, labels := ["route"] }
@@ -16,7 +13,8 @@ def cuts : metrics.Metric := { name := "http_answers_cut_total", help := "Answer
 def refusals : metrics.Metric := { name := "http_refused_total", help := "What was no request, or too long or too slow.", kind := .counter, labels := ["status"] }
 
 tsu function entriesOf (route : text, request : http.Request, sent : http.Sent, milliseconds : nat) -> ok (all : metrics.Entries) :=
-  let method := methodText request.method
+  -- Each other one would be a new label.
+  let method := http.usualMethod request.method
   let all : metrics.Entries := [⟨requests, [method, route, toString sent.status], .add 1⟩, ⟨durations, [method, route], .took milliseconds⟩, ⟨sizes, [route], .add sent.bytes⟩]
   ok (if sent.whole then all else ⟨cuts, [route], .add 1⟩ :: all)
 /-- counts an answer, with `next` and with `over`. `route` is a word of the program for what was asked, such as `/orders/{id}`. **Do not take the path of the request**: anybody can ask for any, and each one would be kept -/
@@ -48,7 +46,8 @@ tsu function whole (text : text) -> ok (data : bytes) := let body := text.toUTF8
 
 /-- one who asks, and one answer. A silent one is let go after two seconds, since the next one waits -/
 tsu part one (conn : connection) -> done
-  http.readHead seconds=2
+  -- Not in the access log: Prometheus asks every few seconds.
+  http.readHead_ seconds=2
     | gone => close it=conn; return done
     | tooLong => http.refuse status=431 body="too long\n"; return done
     | late => http.refuse status=408 body="too slow\n"; return done

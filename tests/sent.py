@@ -119,7 +119,8 @@ with tempfile.TemporaryDirectory() as d:
             if c.connect_ex(("127.0.0.1", PORT)) == 0: break
             c.close(); time.sleep(.02)
         clients += 1; return trust.wrap_socket(c, server_hostname="127.0.0.1") if TLS else c
-    def lines(): return [json.loads(l) for l in open(d + "/log", "rb").read().split(b"\n")[:-1]]
+    def all_lines(): return [json.loads(l) for l in open(d + "/log", "rb").read().split(b"\n")[:-1]]
+    def lines(): return [l for l in all_lines() if l["name"].startswith("access.")]
     def wait(n):
         # Over TLS, to close waits up to ten seconds for a client that reads nothing, and the line comes after that.
         end = time.time() + 15
@@ -173,6 +174,17 @@ with tempfile.TemporaryDirectory() as d:
             c.close()
             good = l.get("path") == path and l["status"] == 200 and l["name"] == "access." + name and 0 <= l["bytes"] < most and (l["bytes"] > 0 or path == "/big" and not l["whole"]) and l["bytes"] <= came
             check(f"nobody reads {what}", good and (path != F + "b.bin" or not l["whole"] and l["bytes"] > 65536), (l, came))
+        # The library writes lines of its own: one when a request is there, and one when its answer has ended, however it ended.
+        time.sleep(.3); l = all_lines(); of = lambda *names: [x for x in l if x["name"] in names]; what = lambda x: tuple(x.get(k) for k in ("client", "status", "bytes", "whole"))
+        a = collections.Counter(map(what, of("httpLog.answered"))); b = collections.Counter(map(what, of("access.answered", "access.streamed"))); more = a - b
+        check("the library says the same of each answer, and no more", not b - a and sorted(x[1] for x in more.elements()) == [400, 408, 413, 413], (b - a, more))
+        check("each request has one line, and then one for how it ended", len(of("httpLog.asked")) == len(of("httpLog.answered")) + len(of("httpLog.gone")) and len(of("httpLog.gone")) == 1, [len(of("httpLog." + x)) for x in ("asked", "answered", "gone")])
+        check("what was refused", [(x["client"], x["status"]) for x in of("httpLog.refused")] == [(x["client"], x["status"]) for x in of("access.refused")], of("httpLog.refused"))
+        last = {}; good = True
+        for x in l:
+            if x["name"] == "httpLog.asked": good &= x["client"] not in last; last[x["client"]] = (x["method"], x["path"])
+            elif x["name"] in ("httpLog.answered", "httpLog.gone"): good &= last.pop(x["client"], None) == (x["method"], x["path"])
+        check("the request comes before its answer, and both show the same", good and not last, last)
         check("it still runs", p.poll() is None and len(lines()) == n, (p.poll(), len(lines()), n))
     finally: p.kill(); p.wait()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

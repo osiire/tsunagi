@@ -33,7 +33,8 @@ def send(token, cookies, **headers): return ask("/login/token", cookies, "POST",
 seen = 0
 def why():
     global seen; stop = time.time() + 5
-    while len(l := open(f"{d}/log", encoding="utf-8").read().splitlines()) <= seen and time.time() < stop: time.sleep(.005)
+    # Without the lines that `http` writes itself.
+    while len(l := [x for x in open(f"{d}/log", encoding="utf-8").read().splitlines() if " httpLog." not in x]) <= seen and time.time() < stop: time.sleep(.005)
     seen = len(l); return (l or [""])[-1]
 
 with tempfile.TemporaryDirectory() as d:

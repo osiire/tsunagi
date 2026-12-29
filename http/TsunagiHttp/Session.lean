@@ -7,17 +7,6 @@ What is wrong with a request is answered here, and `over` always means that the 
 
 @[expose] public section
 
-/-! What `http` needs of a connection besides `net`. For TLS, `tlsServer.agree` has done it already, see `Https.lean`. -/
-namespace Tsunagi.httpDoor
-
-/-- small pieces go out at once, and do not wait until the client has said that it has the last one -/
-tsu part atOnce (conn : connection) -> done (conn : connection)
-  noDelay
-    | err => return done
-  return done
-
-end Tsunagi.httpDoor
-
 namespace Tsunagi.http
 
 /-- What a client has sent already, and how many answers it had. -/
@@ -26,6 +15,8 @@ structure Rest where
   count : Nat := 0
   /-- What the log shows of this client, in each of its requests. -/
   context : log.Fields := {}
+  /-- What the lines of the library show of it. -/
+  peer : log.Fields := {}
 
 /-- a connection without a request that waits for its answer -/
 tsu state client of connection with left : Rest
@@ -101,17 +92,20 @@ tsu part untilStopped -> stop | failed (why : reason)
 
 /-! ## Requests -/
 
-tsu function newClient -> ok (left : Rest) := ok {}
-tsu function clientWith (context : log.Fields) -> ok (left : Rest) := ok { context }
+tsu function newClient (peer : log.Fields) -> ok (left : Rest) := ok { peer }
+tsu function clientWith (peer : log.Fields, context : log.Fields) -> ok (left : Rest) := ok { context, peer := peer.also fun _ => context.all.get }
+tsu function peerOf (left : Rest) -> ok (peer : log.Fields) := ok left.peer
 /-- a client, who may now ask. From here on `nextRequest` goes on with it -/
 tsu part welcome (conn : connection) -> ok (conn : client)
   httpDoor.atOnce
+  httpDoor.who
   newClient
   client.make it=conn
   return ok
 /-- the same, and each line of the log that takes a `request` of this client shows what is in `context`, such as its address -/
 tsu part welcomeAs (conn : connection, context : log.Fields) -> ok (conn : client)
   httpDoor.atOnce
+  httpDoor.who
   clientWith
   client.make it=conn
   return ok
@@ -143,7 +137,7 @@ tsu function requestIn (rest : bytes, seen : nat, left : Rest) -> ok (now : Exch
   | .end i =>
     if i > longestHead then no tooLong else
     match requestOf (rest.extract 0 (i - 4)) (rest.extract i rest.size) with
-    | .ok now => let request := { now.request with context := left.context }; ok { now with count := left.count, request } request
+    | .ok now => let request := { now.request with context := left.context }; ok { now with count := left.count, request, note := { peer := left.peer } } request
     | .error r => no r
 
 tsu function tooLate -> ok (answer : Answer) := ok (.text "This took too long.\n" 408)
@@ -152,13 +146,13 @@ tsu function nothingSeen -> ok (seen : nat) := ok 0
 /-- The status that a program may send. The others, such as 100, are no answers. -/
 def sound (a : Answer) : Answer := if a.status < 200 || a.status > 599 then .text "error\n" 500 else a
 /-- what a client has left that stays after an answer -/
-def Exchange.left (now : Exchange) (rest : ByteArray) : Rest := ⟨rest, now.count + 1, now.request.context⟩
+def Exchange.left (now : Exchange) (rest : ByteArray) : Rest := { data := rest, count := now.count + 1, context := now.request.context, peer := now.note.peer }
 tsu function afterwards (out : Out) -> stay (left : Rest, sent : Sent) | leave (now : Exchange, sent : Sent) :=
   match out.next with | some rest => stay (out.now.left rest) out.ended | none => leave out.now out.ended
 
 tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) -> ok (conn : sending) | over (sent : Sent)
   net.sendAll
-    | failed => without; close it=conn; return over
+    | failed => without; close it=conn; httpLog.answeredOut; return over
   sending.make it=conn
   return ok
 
@@ -166,11 +160,12 @@ tsu part sendHead (conn : connection, data : bytes, out : Out, seconds : nat) ->
 tsu part last (conn : sending, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent)
   sending.open it=conn
   finishing
-    | short => soFar; close it=conn; return over
+    | short => soFar; close it=conn; httpLog.answeredOut; return over
     | send => net.sendAll
-        | failed => soFar; close it=conn; return over
+        | failed => soFar; close it=conn; httpLog.answeredOut; return over
   afterwards
-    | leave => leave; return over
+    | leave => httpLog.answered; leave; return over
+  httpLog.answeredOut
   client.make it=conn
   return next
 
@@ -228,7 +223,8 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
       | pack => gzip.packApart; packedAnswer; continue
       | leave =>
         net.sendAll
-          | failed => broken; close it=conn; return over
+          | failed => broken; close it=conn; httpLog.answered; return over
+        httpLog.answered
         leave
         return over
       | pieces =>
@@ -238,7 +234,8 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
           | over => return over
         return next
     net.sendAll
-      | failed => broken; close it=conn; return over
+      | failed => broken; close it=conn; httpLog.answered; return over
+    httpLog.answered
     client.make it=conn
     return next
 
@@ -301,11 +298,11 @@ tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : o
   nothingSeen
   repeat
     requestIn
-      | ok => lastOne; owing.make it=conn; return got
-      | bad => statusOf; nobody; sayNo; return over
+      | ok => lastOne; httpLog.begins; owing.make it=conn; return got
+      | bad => statusOf; peerOf; httpLog.refused; nobody; sayNo; return over
     net.receiveBy most=16384
       | eof => justGone; net.close; return over
-      | late => tooLate; statusOf; nobody; sayNo; return over
+      | late => tooLate; statusOf; peerOf; httpLog.refused; nobody; sayNo; return over
       | failed => justGone; close it=conn; return over
     join first=rest second=data data=rest
 
@@ -333,10 +330,10 @@ tsu part takePiece (conn : owing, deadline : time) -> got (conn : owing, data : 
     | bad => owing.make it=conn; return bad
   invited
     | yes => net.sendAll seconds=5
-        | failed => return gone
+        | failed => httpLog.left; return gone
   repeat
     net.receiveBy most=65536
-      | eof | failed => return gone
+      | eof | failed => httpLog.left; return gone
       | late => lose; owing.make it=conn; return late
     received
     stepIn
@@ -402,7 +399,7 @@ tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn 
       sendHead
         | over => return over
       more data=first
-        | tooMuch => sending.open it=conn; soFar; close it=conn; return over
+        | tooMuch => sending.open it=conn; soFar; close it=conn; httpLog.answeredOut; return over
         | failed => return over
       return ok
   sendHead
@@ -429,6 +426,7 @@ tsu part breakOff (conn : sending) -> done (sent : Sent)
   sending.open it=conn
   soFar
   close it=conn
+  httpLog.answeredOut
   return done
 
 /-- `waitTold`, but nobody hears yet that the server is to end -/
@@ -443,9 +441,9 @@ tsu part waitTold_ (conn : sending, key : nat, deadline : time) -> told (conn : 
     net.receiveOrTold most=4096
       | told => sending.make it=conn; return told
       | late => sending.make it=conn; return timeout
-      | eof | failed => soFar; close it=conn; return over
+      | eof | failed => soFar; close it=conn; httpLog.answeredOut; return over
     early
-      | tooMuch => soFar; close it=conn; return over
+      | tooMuch => soFar; close it=conn; httpLog.answeredOut; return over
 /-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. It is also `over` when the server is to end (`drain`): a browser that listens connects again by itself. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
 tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
   listens
@@ -535,7 +533,7 @@ tsu part replyOpened (conn : connection, now : Exchange, file : file, like : Ans
       return next
   sizedHead
   skip
-    | short => without; close it=file; close it=conn; return over
+    | short => without; close it=file; close it=conn; httpLog.answeredOut; return over
   sendHead
     | over => close it=file; return over
   repeat

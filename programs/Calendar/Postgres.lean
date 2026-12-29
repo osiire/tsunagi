@@ -322,10 +322,6 @@ tsu logged main (outside : outside)
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
-      -- Without an address the client has gone already.
-      peerAddress address=client
-        | err => close it=conn; finish
-      access.ofClient
       tableApp.client
       finish
     | tls =>
@@ -348,6 +344,5 @@ tsu logged main (outside : outside)
       -- Another thread signs, so that who listens already does not wait.
       tlsServer.agreeApart seconds=10
         | failed => access.noTls; finish
-      access.ofClient
       safeTableApp.client
       finish

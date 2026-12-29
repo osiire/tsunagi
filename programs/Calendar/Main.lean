@@ -4,7 +4,7 @@ public import Calendar.App
 
 `calendar 0.0.0.0:18090` lets other computers in, or `[::]:18090` over IPv6 too. Put `.certificate.pem` and `.key.pem` into the directory then: without them it is HTTP, and who sits on the way can read the addresses.
 
-The log goes to the standard output, see `Log.lean` for what is in it: who has asked for what, and what went wrong, but never the address of a calendar. A file `.log.conf` in the directory changes how it looks and how much there is: `format = json`, or `level access = warn` for a log without those who ask.
+The log goes to the standard output, see `Log.lean` for what is in it: who has asked for what, and what went wrong, but never the address of a calendar. A file `.log.conf` in the directory changes how it looks and how much there is: `format = json`, or `level httpLog = error` for a log without those who ask.
 
 All is in the file `.calendars` there. With `Postgres.lean` it is in PostgreSQL. `Data.lean` has the rules, `Desk.lean` keeps the calendars, `App.lean` answers the browsers, and `Page.lean` is what they get. -/
 
@@ -38,10 +38,6 @@ tsu logged main
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
-      -- Without an address the client has gone already.
-      peerAddress address=client
-        | err => close it=conn; finish
-      access.ofClient
       app.client
       finish
     | tls =>
@@ -64,6 +60,5 @@ tsu logged main
       -- Another thread signs, so that who listens already does not wait.
       tlsServer.agreeApart seconds=10
         | failed => access.noTls; finish
-      access.ofClient
       safeApp.client
       finish

@@ -504,7 +504,7 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     match ← keepAlive h.fd seconds with
     | .ok _ => return .did ⟨0, h, ()⟩
     | .error e => return .did ⟨1, h, .of e, ()⟩
-  | _, .peerAddress, (h, _) => do
+  | _, .peerAddress, (h, _) | _, .peerAddressSecure _, (h, _) => do
     match ← (Call.peerAddress h.fd).ask with
     | .ok (ip, port) => return .did ⟨0, h, ⟨ip, port⟩, ()⟩
     | .error e => return .did ⟨1, h, .of e, ()⟩
@@ -1582,7 +1582,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     have tr' : o'.phase ≠ .epoll ∧ o'.phase.closable = true := by simpa [Res.true, Thing.holds] using tr
     simp only [perform.eq_def, Talk.safe_bind', Call.safe_ask, may.eq_def, Kernel.is, ho, Option.any_some, tr', after.eq_def, failed, true_and]
     exact ⟨fun _ _ x => by cases x; exact good_gone rfl trivial, fun _ => good_gone rfl trivial⟩
-  case noDelay | peerAddress =>
+  case noDelay | peerAddress | peerAddressSecure =>
     obtain ⟨h, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho
     have st : (o'.phase = .connected ∧ o'.nonblocking = true) ∧ o'.pending.isEmpty = true := by simpa [Res.true, Thing.holds] using tr

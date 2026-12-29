@@ -77,9 +77,48 @@ In Lean, a `Request` has `method target host headers`, and `path`, `query`, `hea
 
 Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. Other threads do that (`apart`), so nobody else waits meanwhile; `tsu threads 8` says how many there are. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
 
-### For a log
+### The access log
 
-`tsu log` (see `../Tsunagi/README.md`) can say all that a client got, also what the program never saw:
+`http` and `https` write it themselves. A program with `tsu logged main` (see `../Tsunagi/README.md`) has it without saying anything about it, and one without a log has none. This is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
+
+    2026-12-29T14:43:12.111Z info  httpLog.asked asked client="127.0.0.1:50312" method="GET" path="/hello"
+    2026-12-29T14:43:12.123Z info  httpLog.answered answered client="127.0.0.1:50312" method="GET" path="/hello" status=200 bytes=171 whole=true milliseconds=12
+    2026-12-29T14:43:12.395Z info  httpLog.asked asked client="127.0.0.1:50314" method="POST" path="/order"
+    2026-12-29T14:43:12.407Z error httpLog.answered answered client="127.0.0.1:50314" method="POST" path="/order" status=503 bytes=162 whole=true milliseconds=12
+    2026-12-29T14:43:13.020Z info  httpLog.refused this was no request, or it took too long client="127.0.0.1:50316" status=400
+
+How much there is stands in `.log.conf`, and can change while the program runs:
+
+    # nothing at all
+    level httpLog = off
+    # or only answers with a status from 500 on
+    level httpLog = error
+    # or no line for the request, only for its answer
+    level httpLog.asked = off
+
+| Line | When |
+|---|---|
+| `httpLog.asked` | the head of a request is there, and its body perhaps not yet |
+| `httpLog.answered` | its answer has ended, also one in pieces, and also if the client did not take all (`whole=false`). **From the status 500 on it is an `error`**, and else `info`. `milliseconds` is the time since `asked` |
+| `httpLog.gone` | the client went while its body was still on its way, so it had no answer |
+| `httpLog.refused` | what came was no request, or its head was too long or too slow. The client was told `status` |
+
+- A client asks one thing after the other over a connection. So the next `answered` or `gone` with the same `client` belongs to its `asked`.
+- **The path is in the log.** What comes after `?`, headers and bodies never are. If a path is a secret in your program, such as a link that lets in whoever knows it, say before anybody can connect what to show in its place. It counts for `http` and `https`:
+
+      tsu function what -> ok (what : httpLog.Show) := ok fun request => [("route", log.shown (routeOf request))]
+
+      what
+      httpLog.shows
+
+- Of a path there are at most 1000 characters, and a method that is not a usual one is `other`. What `welcomeAs` was given is in all these lines too. If it has a `client` of its own, that one counts.
+- The parts with `readHead` have the same lines, but for `readHead` itself if it is `tooLong` or `late`: then there is only the line of the answer.
+- `httpMetrics.keep` has no lines, since Prometheus asks all the time.
+- It costs something: 30,500 short answers a second with both lines, and 42,300 in a program without a log, on one efficiency core of an i9-13900KF.
+
+### Lines of your own
+
+A program can also log this itself, for example with what it knows of a request, and then say `level httpLog = off`:
 
 ```lean
 tsu log answered info "answered" (request : http.Request, sent : http.Sent, milliseconds : nat)

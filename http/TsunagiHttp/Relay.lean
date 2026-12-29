@@ -8,13 +8,17 @@ namespace Tsunagi.http
 /-- passes on the answer of a server behind, from its first piece to its end; closes both; if that server fails now, the answer just ends. The client has `seconds` for each piece, the server behind `wait` -/
 tsu part relay (conn : owing, back : connection, piece : bytes, seconds : nat, wait : nat) -> done
   owing.open it=conn
+  passedNone
   repeat
     net.sendAll data=piece
       | failed => break
+    passed
     net.receiveSome conn=back data=piece seconds=wait
-      | eof | failed => break
+      | eof => passedAll; break
+      | failed => break
   close it=back
   close it=conn
+  httpLog.answered
   return done
 
 end Tsunagi.http

@@ -103,7 +103,7 @@ This is [`assets/invoice.pdf`](assets/invoice.pdf), as [`programs/Invoice/Main.l
 
 ### What every program needs: [`Tsunagi/`](Tsunagi/README.md)
 
-- **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs.
+- **`log`**: each kind of line is declared once, with the types of its values. To log never waits, and levels can change while the program runs. Web servers have an [access log](http/README.md#the-access-log) without a word in the program.
 - **`metrics`**: what a program counts and how long things take, for Prometheus, with its processor time and memory. [`programs/Measured/`](programs/Measured) has a page of charts for Grafana.
 - **`config`**: the settings are a `structure`, read from a file and the environment. All mistakes are said at once, and a `Secret` in a line of the log does not build.
 - **`schedule`**: jobs at their times, as with cron. A mistake in `"0 3 * * *"` is an error when the program is built, and it is proved that no time is left out when the next one is looked for.

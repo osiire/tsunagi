@@ -1,4 +1,5 @@
 module
+public import TsunagiHttp.Log
 public import TsunagiHttp.Server
 public import TsunagiHttp.Session
 public import TsunagiHttp.Forms

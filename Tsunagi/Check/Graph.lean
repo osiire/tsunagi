@@ -269,6 +269,7 @@ inductive Act : Sig → Type
   | keepAlive : Act ⟨[b "conn" .connection, v "seconds" .nat], [("ok", [b "conn" .connection]), ("err", [b "conn" .connection, v "why" .reason])]⟩
   /-- Who the other side is. -/
   | peerAddress : Act ⟨[b "conn" .connection], [("ok", [b "conn" .connection, v "address" .address]), ("err", [b "conn" .connection, v "why" .reason])]⟩
+  | peerAddressSecure (peer : Peer) : Act ⟨[b "conn" (.secure peer)], [("ok", [b "conn" (.secure peer), v "address" .address]), ("err", [b "conn" (.secure peer), v "why" .reason])]⟩
   /-- The number of the user on the other side of a connection inside of this computer. Linux vouches for it. -/
   | peerUser : Act ⟨[b "conn" .connection], [("ok", [b "conn" .connection, v "user" .nat]), ("err", [b "conn" .connection, v "why" .reason])]⟩
   /-- `socket`, `reuse` and `bind` in one, for an address of either kind: `[::1]:80` or `127.0.0.1:80` is for this computer only,
@@ -369,7 +370,7 @@ def acts : List (String × Sigma Act) :=
    ("setMode", ⟨_, .setMode⟩), ("openData", ⟨_, .openData⟩), ("openData", ⟨_, .openDataAt⟩), ("lock", ⟨_, .lock⟩),
    ("dataSize", ⟨_, .dataSize⟩), ("readAt", ⟨_, .readAt⟩), ("writeAt", ⟨_, .writeAt⟩), ("resize", ⟨_, .resize⟩),
    ("dataToDisk", ⟨_, .dataToDisk⟩), ("findProgram", ⟨_, .findProgram⟩), ("start", ⟨_, .start⟩), ("startWith", ⟨_, .startWith⟩), ("childEnded", ⟨_, .childEnded⟩), ("stopChild", ⟨_, .stopChild⟩),
-   ("killChild", ⟨_, .killChild⟩), ("noDelay", ⟨_, .noDelay⟩), ("keepAlive", ⟨_, .keepAlive⟩), ("peerAddress", ⟨_, .peerAddress⟩),
+   ("killChild", ⟨_, .killChild⟩), ("noDelay", ⟨_, .noDelay⟩), ("keepAlive", ⟨_, .keepAlive⟩), ("peerAddress", ⟨_, .peerAddress⟩), ("peerAddress", ⟨_, .peerAddressSecure .known⟩), ("peerAddress", ⟨_, .peerAddressSecure .anybody⟩),
    ("peerUser", ⟨_, .peerUser⟩), ("listenLocal", ⟨_, .listenLocal⟩), ("connectLocal", ⟨_, .connectOwn⟩), ("connectLocal", ⟨_, .connectLocal⟩), ("removeOwnFile", ⟨_, .removeOwnFile⟩),
    ("openUdp", ⟨_, .openUdp⟩), ("bindUdp", ⟨_, .bindUdp false⟩), ("bindUdpAll", ⟨_, .bindUdp true⟩), ("udpAt", ⟨_, .udpAt⟩), ("sendTo", ⟨_, .sendTo⟩),
    ("receiveFrom", ⟨_, .receiveFrom⟩), ("openTerminal", ⟨_, .openTerminal⟩), ("windowSize", ⟨_, .windowSize⟩), ("windowSize", ⟨_, .screenSize⟩),
