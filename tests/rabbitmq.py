@@ -1,74 +1,13 @@
 #!/usr/bin/env python3
 """rabbitmq.py [tls]: the connection to RabbitMQ, against a server that is made here, and that lies, breaks off, or is silent where it is told to.
 `tests/rabbitmq/real.py` does the same with the real one. Linux chooses the ports."""
-import build, concurrent.futures, os, socket, ssl, struct, subprocess, sys, tempfile, threading, time
-TLS = sys.argv[1:] == ["tls"]; failed = 0; PASSWORD = "pen cil,=ü"; trust = {}
+import concurrent.futures, os, socket, struct, subprocess, sys, tempfile, threading, time
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE + "/rabbitmq"); import build, fake
+from fake import *
+TLS = sys.argv[1:] == ["tls"]; failed = 0; PASSWORD = "pen cil,=ü"
 HEAD = "module\npublic import Tsunagi public import TsunagiRabbitmq public import TsunagiRabbitmq.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500], flush=True)
-def frame(kind, body=b"", channel=0): return struct.pack("!BHI", kind, channel, len(body)) + body + b"\xce"
-def method(group, number, body=b""): return frame(1, struct.pack("!HH", group, number) + body)
-def short(b): return bytes([len(b)]) + b
-def long(b): return struct.pack("!I", len(b)) + b
-def start(ways=b"PLAIN AMQPLAIN", version=b"\0\x09", about=short(b"version") + b"S" + long(b"4.0.0") + short(b"more") + b"F" + long(short(b"yes") + b"t\1")): return method(10, 10, version + long(about) + long(ways) + long(b"en_US"))
-def tune(channels=2047, size=131072, beat=60): return method(10, 30, struct.pack("!HIH", channels, size, beat))
-OPEN = method(10, 41, short(b"")); BEAT = frame(8); CLOSE_OK = method(10, 51)
-def close(code, text): return method(10, 50, struct.pack("!H", code) + short(text) + bytes(4))
-class Gone(Exception): pass
-class Server:
-    """For one client. `parts`: what it says after the first words, after the password and after the name of the virtual host, and `after` is called then. `cut`: after so many bytes it goes; `change`: this byte is another one; `slices`: one byte at a time."""
-    def __init__(self, parts=None, after=None, cut=None, change=None, slices=False):
-        self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]
-        self.parts = (parts or [start(), tune(), OPEN]) + [b""] * 3; self.after = after or Server.rest; self.cut, self.change, self.slices = cut, change, slices
-        self.sent = 0; self.got = []; self.when = []; self.wrong = None; self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
-    def read(self, n):
-        b = b""
-        while len(b) < n:
-            x = self.s.recv(n - len(b))
-            if not x: raise Gone
-            b += x
-        return b
-    def take(self):
-        kind, channel, size = struct.unpack("!BHI", self.read(7)); body = self.read(size); assert self.read(1) == b"\xce" and channel == 0
-        self.got.append((kind, body)); self.when.append(time.monotonic()); return kind, body
-    def wants(self, group, number):
-        while True:
-            kind, body = self.take()
-            if kind == 8: continue
-            assert body[:4] == struct.pack("!HH", group, number), body; return body[4:]
-    def put(self, b):
-        if self.change is not None and self.sent <= self.change < self.sent + len(b): i = self.change - self.sent; b = b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
-        if self.cut is not None: b = b[:max(0, self.cut - self.sent)]
-        self.sent += len(b)
-        for x in ([b[i:i + 1] for i in range(len(b))] if self.slices else [b]): self.s.sendall(x)
-        if self.cut is not None and self.sent >= self.cut: raise Gone
-    def heard(self):
-        """The client has to say that it has heard why the server ends the connection."""
-        try: self.wants(10, 51)
-        except (Gone, OSError): self.wrong = "no close-ok"
-    def rest(self):
-        """Until the client says goodbye."""
-        self.goodbye = self.wants(10, 50); self.put(CLOSE_OK)
-    def run(self):
-        try:
-            self.s, _ = self.l.accept(); self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.s.settimeout(30)
-            if TLS: self.s = trust["context"].wrap_socket(self.s, server_side=True, suppress_ragged_eofs=True)
-            assert self.read(8) == b"AMQP\0\0\x09\1"; self.put(self.parts[0]); self.start = self.wants(10, 11)
-            # Whoever is refused says that it has heard it.
-            for i in (1, 2):
-                if self.parts[i][7:11] == b"\0\x0a\0\x32": self.refused = i
-            if getattr(self, "refused", 0) == 1: self.put(self.parts[1]); self.heard(); return
-            self.put(self.parts[1]); self.tune = struct.unpack("!HIH", self.wants(10, 31)); self.open = self.wants(10, 40); self.put(self.parts[2])
-            if hasattr(self, "refused"): self.heard(); return
-            self.after(self)
-        except (Gone, OSError): pass
-        except Exception as e: self.wrong = repr(e)
-        finally:
-            try: self.s.shutdown(socket.SHUT_WR); self.s.settimeout(1); self.s.recv(65536)
-            except (OSError, AttributeError): pass
-            try: self.s.close()
-            except AttributeError: pass
-    def end(self): self.l.close(); self.t.join(7)
 def visit(d, port, beat=10, stay=100, space="/", host="127.0.0.1", limit=40):
     t = time.monotonic()
     try: r = subprocess.run([d + "/visit", host, str(port), "ann", PASSWORD, space, str(beat), str(stay)], env={"TRUST": trust["pem"], **build.names("127.0.0.1:1")} if TLS else {}, capture_output=True, text=True, timeout=limit)
@@ -76,10 +15,6 @@ def visit(d, port, beat=10, stay=100, space="/", host="127.0.0.1", limit=40):
     return r.stdout + r.stderr, r.returncode, time.monotonic() - t
 def once(d, beat=10, stay=100, space="/", **how):
     s = Server(**how); out, code, t = visit(d, s.port, beat, stay, space); s.end(); return out, code, t, s
-def says(b, seconds=0, then=None):
-    def go(s):
-        time.sleep(seconds); s.put(b); (then or Server.rest)(s)
-    return go
 def silent(s):
     """Says nothing, but hears."""
     while True: s.take()
@@ -95,12 +30,8 @@ def beats(s):
 ENDED = "failed the other side broke off\n" if TLS else "failed the server has ended the connection\n"
 GOOD = "open 4.0.0\nclosed\n"
 with tempfile.TemporaryDirectory() as d:
-    if TLS:
-        run = lambda *l: subprocess.run(["openssl", *l], cwd=d, check=True, capture_output=True); new = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
-        run("req", "-x509", *new, "-days", "9", "-subj", "/CN=ca", "-keyout", "ca.key", "-out", "ca.pem")
-        run("req", "-x509", *new, "-days", "9", "-subj", "/CN=leaf", "-CA", "ca.pem", "-CAkey", "ca.key", "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", "leaf.key", "-out", "leaf.pem")
-        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(d + "/leaf.pem", d + "/leaf.key"); trust.update(context=c, pem=open(d + "/ca.pem").read())
-    ok, out = build.build(d, "visit", open(os.path.dirname(os.path.abspath(__file__)) + "/rabbitmq/Visit.lean").read(), HEAD); check("the program", ok, out)
+    if TLS: fake.certificate(d)
+    ok, out = build.build(d, "visit", open(HERE + "/rabbitmq/Visit.lean").read(), HEAD); check("the program", ok, out)
     if not ok: sys.exit(1)
     if not TLS:
         text = open(build.ROOT + "/rabbitmq/README.md").read().split("```lean\n")[1].split("```")[0]; ok, out = build.check(d, "readme", text, ""); check("the example in the README", ok and "warning" not in out, out)
@@ -148,13 +79,13 @@ def t := (tableAt b 0).get!
         later("silence", "open 4.0.0\nfailed the server has fallen silent\n", 4, (1.8, 4), beat=1, stay=20000, after=silent)
         later("silence that the server wants shorter", "open 4.0.0\nfailed the server has fallen silent\n", 4, (1.8, 4), beat=100, stay=20000, parts=[start(), tune(beat=1), OPEN], after=silent)
         later("signs of life", GOOD, 0, (4.9, 8), beat=1, stay=5000, after=beats)
-        for i in range(3): later(f"silence at step {i}", "failed the server has not answered in time\n", 4, (9.5, 13), parts=[[start(), tune(), OPEN][k] if k < i else b"" for k in range(3)], after=silent)
+        for i in range(4): later(f"silence at step {i}", "failed the server has not answered in time\n", 4, (9.5, 13), parts=[[start(), tune(), OPEN, b""][k] if k < i else b"" for k in range(4)], after=silent)
         later("nobody answers our goodbye", GOOD, 0, (4.5, 12), after=silent)
         for n, (want, code, (low, high), j) in jobs.items():
             out, c, t, s = j.result(); check(n, (out, c) == (want, code) and low <= t <= high and s.wrong is None, (out, c, t, s.wrong))
             if n == "silence": gaps = [b - a for a, b in zip(s.when, s.when[1:])][2:]; check("we have said that we are there", sum(k == 8 for k, _ in s.got) >= 3 and max(gaps) < .8, gaps)
         # The end after each byte, and each byte wrong: it always ends, and never says that all is well when something is missing.
-        whole = len(start() + tune() + OPEN); cuts = list(pool.map(lambda n: once(d, cut=n, stay=3000)[:3], range(1, whole + 1)))
+        whole = len(start() + tune() + OPEN + made()); cuts = list(pool.map(lambda n: once(d, cut=n, stay=3000)[:3], range(1, whole + 1)))
         bad = [(n + 1, o) for n, o in enumerate(cuts) if o[1] != 4 or not o[0].endswith(ENDED) or ("open" in o[0] and n + 1 < whole)]; check("the end after each byte", not bad, bad[:5])
         some = list(pool.map(lambda n: once(d, change=n, stay=100)[:3], range(whole))); bad = [(n, o) for n, o in enumerate(some) if o[1] not in (0, 3, 4) or o[2] > 13]; check("each byte wrong", not bad, bad[:5])
     if TLS:

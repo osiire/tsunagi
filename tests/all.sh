@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18297 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `tests/rabbitmq/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18297 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py` and `realsend.py` in `tests/rabbitmq`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -81,6 +81,8 @@ run both python3 -B tests/both.py 18271
 run bothtls python3 -B tests/both.py 18272 tls
 run rabbitmq python3 -B tests/rabbitmq.py
 run rabbitmqtls python3 -B tests/rabbitmq.py tls
+run rabbitmqsend python3 -B tests/rabbitmqsend.py
+run rabbitmqsendtls python3 -B tests/rabbitmqsend.py tls
 run grpc python3 -B tests/grpc.py 18273
 run plugin python3 -B tests/plugin.py
 run oidc python3 -B tests/oidc.py 18281

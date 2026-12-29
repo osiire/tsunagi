@@ -1,5 +1,5 @@
 module
-public import TsunagiRabbitmq.Session
+public import TsunagiRabbitmq.Publish
 public import Tsunagi.Tls
 public import Tsunagi.Dns
 /-! `rabbitmq` once more, over TLS, so the server can be on any computer. It must have a certificate for the name that is asked for, from somebody in `trust`, and there is no way to leave that out. -/

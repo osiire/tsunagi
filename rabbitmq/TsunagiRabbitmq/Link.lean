@@ -1,5 +1,6 @@
 module
-public import TsunagiRabbitmq.Words
+public import TsunagiRabbitmq.Messages
+public import Std.Data.HashMap
 public import Tsunagi.Linux.Spec
 /-! A connection to RabbitMQ without anything open: what came goes into `Link.feed`, and `Link.next` says what to do now, which is to send, to wait, or to end. All times are milliseconds of the same clock.
 
@@ -23,6 +24,10 @@ structure Server where
   name : String := ""
   /-- In seconds. Both sides say something at least that often, and whoever hears nothing for twice as long takes the connection for broken. If RabbitMQ wants it shorter, it is shorter. -/
   heartbeat : Nat := 10
+  /-- Where we send to. They are made, or looked for, each time that we connect. -/
+  exchanges : List Exchange := []
+  /-- The most bytes in a message. RabbitMQ 4 takes no more than 16 MiB if nobody has told it to. -/
+  messageMost : Nat := 16777216
   /-- Whose certificates count. Only over TLS, and there it must be said. -/
   trust : Option Linux.Trust := none
 
@@ -47,6 +52,8 @@ inductive Stage
   | asked
   /-- And which virtual host we want. -/
   | chosen
+  /-- And which exchanges. -/
+  | making
   | open
   /-- We have said that we go. -/
   | leaving
@@ -72,12 +79,21 @@ structure Link where
   blocked : Option String := none
   /-- What RabbitMQ says of itself. -/
   about : Table := []
+  /-- What RabbitMQ has to answer before the connection is `open`, in this order. -/
+  expected : List (Nat × Nat) := []
+  /-- The number of the next message, and the lowest that may still have no answer. RabbitMQ counts them too, from 1. -/
+  next_ : Nat := 1
+  lowest : Nat := 1
+  /-- Whose they are: a ticket, and which one of those that belong to it. -/
+  waiting : Std.HashMap Nat (Nat × Nat) := ∅
+  /-- What has become of some, until somebody takes it. -/
+  settled : List (Nat × Nat × Fate) := []
   over : Option End := none
 
 /-! ## What we say -/
 
 /-- A method on channel 0, which is for the connection itself. -/
-def method (group number : Nat) (body : ByteArray) : ByteArray := frame 1 0 (number2 group ++ number2 number ++ body)
+def method : Nat → Nat → ByteArray → ByteArray := methodOn 0
 def heartbeat : ByteArray := frame 8 0 .empty
 def preface : ByteArray := ⟨#[0x41, 0x4d, 0x51, 0x50, 0, 0, 9, 1]⟩
 
@@ -91,11 +107,18 @@ def openHost (s : Server) : Option ByteArray := (short s.space).map fun name => 
 def closeOk : ByteArray := method 10 51 .empty
 def goodbye : ByteArray := method 10 50 (number2 200 ++ ⟨#[7]⟩ ++ "goodbye".toUTF8 ++ number4 0)
 
+/-- A channel, on which RabbitMQ says of each message whether it has it (`confirm.select`), and the exchanges. -/
+def setUp (s : Server) : Option ByteArray := do
+  let l ← s.exchanges.mapM (·.written 1)
+  return l.foldl (· ++ ·) (methodOn 1 20 10 ⟨#[0]⟩ ++ methodOn 1 85 10 ⟨#[0]⟩)
+
 /-- What is wrong with it before anybody is asked. -/
 def Server.wrong (s : Server) : Option String :=
   if s.user.contains '\x00' || s.password.contains '\x00' then some "there is a zero in the user or the password" else
   if s.heartbeat == 0 || s.heartbeat > 600 then some "a heartbeat is between 1 and 600 seconds" else
-  if (openHost s).isNone then some "the name of the virtual host is too long" else none
+  if (openHost s).isNone then some "the name of the virtual host is too long" else
+  if s.exchanges.any (·.name.isEmpty) then some "an exchange needs a name" else
+  if (setUp s).isNone then some "the name or an argument of an exchange is too long" else none
 
 /-- How long all may take until the connection is open, and until it is closed. -/
 def beginMost : Nat := 10000
@@ -135,7 +158,9 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
     match openHost l.server with
     | none => l.fail "the name of the virtual host is too long"
     | some data => { l with stage := .chosen, channelMost, frameMost, beat := 1000 * beat, out := l.out ++ rabbitmq.method 10 31 (number2 channelMost ++ number4 frameMost ++ number2 beat) ++ data }
-  | 10, 41, .chosen => { l with stage := .open }
+  | 10, 41, .chosen => match setUp l.server with
+    | none => l.fail "the name or an argument of an exchange is too long"
+    | some data => { l with stage := .making, out := l.out ++ data, expected := [(20, 11), (85, 11)] ++ l.server.exchanges.map fun _ => (40, 11) }
   | 10, 50, _ =>
     if b.size < 6 then l.fail strange else
     match shortAt b 6 with
@@ -145,14 +170,85 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
       let l : Link := { l with out := l.out ++ closeOk }
       l.stop (if l.stage = .leaving then .closed else .refused { code := number2At b 4, text })
   | 10, 51, .leaving => l.stop .closed
-  | 10, 60, .open => match shortAt b 4 with | some (why, _) => { l with blocked := some why } | none => l.fail strange
-  | 10, 61, .open => { l with blocked := none }
+  | 10, 60, .open | 10, 60, .making => match shortAt b 4 with | some (why, _) => { l with blocked := some why } | none => l.fail strange
+  | 10, 61, .open | 10, 61, .making => { l with blocked := none }
   -- What was on the way when we said that we go.
   | _, _, .leaving => l
   | _, _, _ => l.fail strange
 
+/-! ### The channel for sending -/
+
+def Link.settleOne (fate : Fate) (l : Link) (n : Nat) : Link := match l.waiting[n]? with
+  | none => l
+  | some (ticket, i) =>
+    let { waiting, settled, .. } := l
+    let l := { l with waiting := ∅, settled := [] }
+    { l with waiting := waiting.erase n, settled := (ticket, i, fate) :: settled }
+/-- RabbitMQ has said what became of these. -/
+def Link.settle (l : Link) (numbers : List Nat) (fate : Fate) : Link := numbers.foldl (Link.settleOne fate) l
+
+/-- **An answer decides nothing about a message that it does not name:** that one goes on to wait. -/
+theorem Link.settle_others (fate : Fate) (k : Nat) : (numbers : List Nat) → (l : Link) → k ∉ numbers → (l.settle numbers fate).waiting[k]? = l.waiting[k]?
+  | [], _, _ => rfl
+  | n :: rest, l, h => by
+    simp only [List.mem_cons, not_or] at h
+    have ih := Link.settle_others fate k rest (l.settleOne fate n) h.2
+    simp only [Link.settle, List.foldl_cons] at ih ⊢
+    rw [ih]
+    unfold Link.settleOne
+    split
+    · rfl
+    · simp [Std.HashMap.getElem?_erase, Ne.symm h.1]
+/-- **And whoever hears of a fate has sent one of those that the answer names,** which had none yet. -/
+theorem Link.settle_named (fate : Fate) (x : Nat × Nat × Fate) : (numbers : List Nat) → (l : Link) → x ∈ (l.settle numbers fate).settled →
+    x ∈ l.settled ∨ x.2.2 = fate ∧ ∃ n ∈ numbers, l.waiting[n]? = some (x.1, x.2.1)
+  | [], _, h => .inl h
+  | n :: rest, l, h => by
+    have ih := Link.settle_named fate x rest (l.settleOne fate n) (by simpa only [Link.settle, List.foldl_cons] using h)
+    unfold Link.settleOne at ih
+    split at ih
+    · rcases ih with a | ⟨e, m, i, w⟩
+      · exact .inl a
+      · exact .inr ⟨e, m, .tail _ i, w⟩
+    · rename_i ticket j found
+      rcases ih with a | ⟨e, m, i, w⟩
+      · rcases List.mem_cons.1 a with rfl | a
+        · exact .inr ⟨rfl, n, .head _, found⟩
+        · exact .inl a
+      · refine .inr ⟨e, m, .tail _ i, ?_⟩
+        simp only [Std.HashMap.getElem?_erase] at w
+        split at w
+        · simp at w
+        · exact w
+
+/-- `basic.ack` and `basic.nack`. -/
+def Link.answer (l : Link) (b : ByteArray) (fate : Fate) : Link :=
+  if b.size < 13 then l.fail strange else
+  let tag := number8At b 4; let multiple := b[12]! % 2 == 1
+  if tag ≥ l.next_ || (tag == 0 && !multiple) then l.fail strange else
+  -- 0 means all.
+  let tag := if tag == 0 then l.next_ - 1 else tag
+  let l := l.settle (named l.lowest tag multiple) fate
+  if multiple then { l with lowest := max l.lowest (tag + 1) } else l
+
+def Link.channel (l : Link) (kind : UInt8) (b : ByteArray) : Link :=
+  if kind != 1 || b.size < 4 then l.fail strange else
+  match number2At b 0, number2At b 2 with
+  | 60, 80 => l.answer b .accepted
+  | 60, 120 => l.answer b (.refused "RabbitMQ could not take it")
+  -- It has closed the channel, for example since an exchange is of another kind. Without it we need no connection.
+  | 20, 40 => if b.size < 6 then l.fail strange else match shortAt b 6 with
+    | none => l.fail strange
+    | some (text, _) =>
+      let l : Link := { l with out := l.out ++ methodOn 1 20 41 .empty ++ goodbye }
+      l.stop (if l.stage = .leaving then .closed else .refused { code := number2At b 4, text })
+  | group, number => match l.expected with
+    | next :: rest => if next != (group, number) then l.fail strange else { l with expected := rest, stage := if rest.isEmpty && l.stage = .making then .open else l.stage }
+    | [] => if l.stage = .leaving then l else l.fail strange
+
 def Link.frame (l : Link) (kind : UInt8) (channel : Nat) (b : ByteArray) : Link :=
-  if channel != 0 then (if l.stage = .leaving then l else l.fail strange) else
+  if channel == 1 && !(l.stage matches .begun | .asked | .chosen) then l.channel kind b else
+  if channel != 0 then l.fail strange else
   if kind == 1 then l.method b else
   if kind == 8 && b.size == 0 then l else l.fail strange
 
@@ -216,6 +312,25 @@ theorem Link.next_waits (l : Link) (now until_ : Nat) (h : (l.next now).1 = .wai
 /-- **When that moment has come, it is over,** whatever there is to send. -/
 theorem Link.next_late (l : Link) (now : Nat) (still : l.over = none) (h : l.last ≤ now) : (l.next now).1 = .over ∧ (l.next now).2.over.isSome := by
   simp [Link.next, still, h, Link.late, Link.fail, Link.stop]
+
+/-- Whether RabbitMQ would take a message now. Not much may pile up here. -/
+def Link.ready (l : Link) : Bool := l.stage = .open && l.over.isNone && l.blocked.isNone && l.out.size < 1000000
+/-- Sends a message, which is number `i` of those of a ticket. What RabbitMQ would close the channel for is not sent, as all others would lose it too. -/
+def Link.publish (l : Link) (ticket i : Nat) (m : Message) : Link :=
+  let refuse (why : String) : Link := { l with settled := (ticket, i, .refused why) :: l.settled }
+  if !m.exchange.isEmpty && !l.server.exchanges.any (·.name == m.exchange) then refuse s!"the exchange {m.exchange} is not in Server.exchanges" else
+  if m.body.size > l.server.messageMost then refuse s!"a message of {m.body.size} bytes, and no more than {l.server.messageMost} are allowed" else
+  match m.written 1 l.frameMost with
+  | .error why => refuse why
+  | .ok data =>
+    -- They are taken out meanwhile, so that nothing large is copied.
+    let { out, waiting, next_, .. } := l
+    let l := { l with out := .empty, waiting := ∅ }
+    { l with out := out ++ data, waiting := waiting.insert next_ (ticket, i), next_ := next_ + 1 }
+/-- Nobody will say any more what became of the others. -/
+def Link.orphans (l : Link) : List (Nat × Nat × Fate) :=
+  let why := match l.over with | some (.failed why) => why | some (.refused p) => s!"{p.code} {p.text}" | _ => "the connection was closed"
+  l.settled ++ l.waiting.toList.map fun (_, ticket, i) => (ticket, i, .unknown why)
 
 /-- We go. What was not open yet just ends. -/
 def Link.leave (l : Link) (now : Nat) : Link :=

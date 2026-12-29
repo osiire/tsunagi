@@ -49,3 +49,5 @@ open Tsunagi Tsunagi.Core
 #print axioms rabbitmq.take_frame
 #print axioms rabbitmq.Link.next_waits
 #print axioms rabbitmq.Link.next_late
+#print axioms rabbitmq.Link.settle_others
+#print axioms rabbitmq.Link.settle_named

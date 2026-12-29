@@ -1,6 +1,6 @@
 name = "tsunagi-rabbitmq"
 version = "0.1.0"
-description = "RabbitMQ for Tsunagi: a connection whose end is always noticed"
+description = "RabbitMQ for Tsunagi: whoever sends a message hears what became of it"
 keywords = ["linux", "rabbitmq", "amqp", "messaging"]
 license = "Apache-2.0"
 defaultTargets = ["TsunagiRabbitmq"]

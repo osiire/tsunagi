@@ -120,7 +120,10 @@
 
 ## RabbitMQ
 
-- **So far there is only the connection.** Nothing can be sent or received, and it does not connect again by itself.
+- **So far one can only send.** Nothing can be received, and it does not connect again by itself.
+- `accepted` means that RabbitMQ has the message, not that anybody will get it: if no queue is bound to the exchange, RabbitMQ throws it away and says yes. One cannot ask to hear of that (`mandatory`).
+- What the program has not sent yet is lost if the program ends: there is no table for it in a database (outbox). Messages have no time after which they expire and no priority, and there are no transactions of AMQP.
+- That an answer is only taken for the messages that it names is proved, and so is that frames are read as they were written. That what RabbitMQ has accepted is still there after it was killed was tried, on one computer.
 - It was tried with RabbitMQ 4.4.2, on one computer, in the clear and over TLS. Not with a cluster, not over a real network, and not with that of a provider.
 - The only way to say who we are is a user with a password (`PLAIN`). There are no certificates of clients and no OAuth.
 - Without TLS it goes to this computer only, so also not from one container to another.
