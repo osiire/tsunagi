@@ -113,6 +113,8 @@ tsu part client (conn : connection, context : log.Fields) -> done
 
 ## For Prometheus and Grafana
 
+This is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it. What counts is in `tsunagi` itself (`Tsunagi.Metrics`), and what has to do with HTTP is here. So a program without a web server, or with `tsunagi-grpc` alone, takes `tsunagi-http` as well to have `httpMetrics.keep`.
+
 ```lean
 public import Tsunagi.Metrics
 public import TsunagiHttp.Metrics
@@ -144,11 +146,32 @@ tsu main
 - `httpMetrics.answered` takes `route request sent milliseconds` and makes `http_requests_total` (with `method`, `route` and `status`), `http_request_duration_seconds`, `http_response_bytes_total` and, if the client went before it had all, `http_answers_cut_total`. With `https` it is the same.
 - **`route` is a word of the program, and not the path**: anybody can ask for any path, and each one would be kept. A function that looks at the path knows which word it is. A method that is not a usual one is `other`.
 - `httpMetrics.refused` takes the `status` that `nextRequest` and `takeBody` give with `over`, and makes `http_refused_total`. If the client has just gone, it counts nothing.
+- Take `127.0.0.1` if Prometheus runs on the same computer, and otherwise an address of the network inside, or `0.0.0.0` with a firewall before it.
 - Where only one port can be had, `httpMetrics.page` gives the numbers as an `answer` for `reply`. Then the program has to see to it who may ask.
 - Several processes with `net.listenShared` each need an address of their own for this, and Prometheus must know all of them.
 - To count costs a little: 38,200 short answers a second in place of 42,600, on one efficiency core of an i9-13900KF.
 
-`../programs/Measured/` has all of it: a small shop, and beside it `compose.yml`, which starts a Prometheus and a Grafana. `grafana/tsunagi.json` there is a page of charts for any program that uses `httpMetrics`: requests, errors, how long they took, processor, memory, connections. In a Grafana of your own, import that file.
+The program needs no file for this. If the address is to be another one in each place, take it from the settings (`tsu config`, see `../Tsunagi/README.md`):
+
+    structure Config where
+      /-- Where Prometheus gets the numbers. -/
+      metrics : Address := ⟨.four 0x7f000001, 9100⟩
+    tsu config settings of Config file ".shop.conf" environment "SHOP"
+    tsu function metricsAt (config : Config) -> ok (address : address) := ok config.metrics
+
+After `settings.load`, say `metricsAt` before `httpMetrics.keep`. Then `SHOP_METRICS=10.0.0.5:9100` or the line `metrics = 10.0.0.5:9100` in `.shop.conf` changes it.
+
+Prometheus has to know where to ask, in its `prometheus.yml`. With several processes, all of them stand in `targets`:
+
+```yaml
+scrape_configs:
+  - job_name: shop
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+```
+
+`../programs/Measured/` has all of it: a small shop, and beside it `compose.yml`, which starts a Prometheus and a Grafana. `grafana/tsunagi.json` there is a page of charts for any program that uses `httpMetrics`: requests, errors, how long they took, processor, memory, connections. In a Grafana of your own, add that Prometheus as a data source and import that file.
 
     (cd programs && lake build measured && .lake/build/bin/measured) &
     (cd programs/Measured && docker compose up)      # then open http://127.0.0.1:3000/
