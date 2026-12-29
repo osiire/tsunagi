@@ -125,7 +125,20 @@ One thread on one efficiency core of an i9-13900KF, with 64 connections that ask
 | one row from PostgreSQL, as JSON | 16,200 | 4.2 ms |
 | one row added to PostgreSQL | 12,800 | 6.9 ms |
 
-The program takes about 14 MB of memory. On the same core, `net/http` of Go gives 73,300 short texts and 61,900 JSON answers a second, so this is 60 to 70% as fast. One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 328,000 short texts or 301,000 JSON answers a second. With 512 connections to one process, 99.9% of the short texts come within 13 ms, and if all 512 connect at once, each has its first answer within 0.1 seconds.
+The first two beside `net/http` of Go 1.25 and Spring Boot 4.2 (Tomcat, virtual threads, Java 25), on the same core with the same load:
+
+| | Tsunagi | Go | Spring Boot |
+|---|---|---|---|
+| short texts a second | 45,100 | 73,600 | 32,500 |
+| 99% within | 1.6 ms | 1.8 ms | 2.4 ms |
+| JSON answers a second | 41,700 | 62,200 | 30,200 |
+| 99% within | 1.7 ms | 2.2 ms | 2.6 ms |
+| memory | 14 MB | 11 MB | about 310 MB |
+| from the start to the first answer | under 0.1 s | under 0.1 s | 3.6 s |
+
+So this is 60 to 70% as fast as Go. Each number is the median of three runs. Spring Boot was warmed up for at least 10 seconds before each, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. With more cores it may look different: that was not measured.
+
+One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 328,000 short texts or 301,000 JSON answers a second. With 512 connections to one process, 99.9% of the short texts come within 13 ms, and if all 512 connect at once, each has its first answer within 0.1 seconds.
 
 ## What is checked, and what is proved
 
