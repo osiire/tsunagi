@@ -26,6 +26,8 @@ structure Server where
   heartbeat : Nat := 10
   /-- Where we send to. They are made, or looked for, each time that we connect. -/
   exchanges : List Exchange := []
+  /-- What we receive from. They are made too, or looked for. -/
+  queues : List Queue := []
   /-- The most bytes in a message. RabbitMQ 4 takes no more than 16 MiB if nobody has told it to. -/
   messageMost : Nat := 16777216
   /-- Whose certificates count. Only over TLS, and there it must be said. -/
@@ -33,7 +35,7 @@ structure Server where
 
 /-- Why RabbitMQ has ended a connection. -/
 structure Problem where
-  /-- Such as 403 for a wrong password, 530 for a virtual host that is not there, and 320 if RabbitMQ is being stopped. -/
+  /-- Such as 403 for a wrong password, 530 for a virtual host that is not there, and 320 if RabbitMQ is being stopped. 0: it gives us nothing more from a queue. -/
   code : Nat
   /-- For people. -/
   text : String
@@ -52,15 +54,29 @@ inductive Stage
   | asked
   /-- And which virtual host we want. -/
   | chosen
-  /-- And which exchanges. -/
+  /-- And which exchanges and queues. -/
   | making
+  /-- And that we want what is in them. -/
+  | joining
   | open
   /-- We have said that we go. -/
   | leaving
   deriving DecidableEq
 
+/-- A message of which not all is here yet. -/
+structure Half where
+  received : Received
+  /-- How long the body is, if that is known. -/
+  size : Option Nat := none
+/-- Messages that nobody has taken yet, the oldest first in `front`, and then from the end of `back` on. -/
+structure Inbox where
+  front : List Received := []
+  back : List Received := []
+
 structure Link where
   server : Server
+  /-- No other connection has the same. -/
+  key : Nat := 0
   stage : Stage := .begun
   /-- What came and is no whole frame yet. -/
   came : ByteArray := .empty
@@ -79,8 +95,8 @@ structure Link where
   blocked : Option String := none
   /-- What RabbitMQ says of itself. -/
   about : Table := []
-  /-- What RabbitMQ has to answer before the connection is `open`, in this order. -/
-  expected : List (Nat × Nat) := []
+  /-- What RabbitMQ has to answer before the connection is `open`, in this order: the channel, and which answer. -/
+  expected : List (Nat × Nat × Nat) := []
   /-- The number of the next message, and the lowest that may still have no answer. RabbitMQ counts them too, from 1. -/
   next_ : Nat := 1
   lowest : Nat := 1
@@ -88,6 +104,12 @@ structure Link where
   waiting : Std.HashMap Nat (Nat × Nat) := ∅
   /-- What has become of some, until somebody takes it. -/
   settled : List (Nat × Nat × Fate) := []
+  half : Option Half := none
+  inbox : Std.HashMap String Inbox := ∅
+  /-- Something has come into `inbox` since somebody was told. -/
+  news : Bool := false
+  /-- We want no more messages. -/
+  stopped : Bool := false
   over : Option End := none
 
 /-! ## What we say -/
@@ -107,10 +129,24 @@ def openHost (s : Server) : Option ByteArray := (short s.space).map fun name => 
 def closeOk : ByteArray := method 10 51 .empty
 def goodbye : ByteArray := method 10 50 (number2 200 ++ ⟨#[7]⟩ ++ "goodbye".toUTF8 ++ number4 0)
 
-/-- A channel, on which RabbitMQ says of each message whether it has it (`confirm.select`), and the exchanges. -/
-def setUp (s : Server) : Option ByteArray := do
-  let l ← s.exchanges.mapM (·.written 1)
-  return l.foldl (· ++ ·) (methodOn 1 20 10 ⟨#[0]⟩ ++ methodOn 1 85 10 ⟨#[0]⟩)
+/-- A channel, on which RabbitMQ says of each message whether it has it (`confirm.select`), the exchanges and the queues, and what is answered to that. -/
+def setUp (s : Server) : Option (ByteArray × List (Nat × Nat × Nat)) := do
+  let exchanges ← s.exchanges.mapM (·.written 1)
+  let queues ← s.queues.mapM (·.written 1)
+  let answers : List (Nat × Nat) := [(20, 11), (85, 11)] ++ (exchanges.map fun _ => (40, 11)) ++ queues.flatMap (·.2)
+  return (queues.foldl (fun out (b, _) => out ++ b) (exchanges.foldl (· ++ ·) (methodOn 1 20 10 ⟨#[0]⟩ ++ methodOn 1 85 10 ⟨#[0]⟩)),
+    answers.map (1, ·))
+/-- An older RabbitMQ takes these arguments, says nothing, and does not wait. -/
+def tooOld (about : Table) (s : Server) : Option String :=
+  let version := about.text "version"
+  let new := match version.splitOn "." with | major :: minor :: _ => (major.toNat?.getD 0, minor.toNat?.getD 0) | _ => (0, 0)
+  if new.1 > 4 || new.1 == 4 && new.2 ≥ 3 then none else
+  (s.queues.find? fun q => q.make && q.retryAfter > 0).map fun q => s!"{q.name}: retryAfter needs RabbitMQ 4.3, and this is {version}"
+/-- Another channel for what comes. It is asked for when all is made: RabbitMQ does not keep to an order between channels. -/
+def join (s : Server) : Option (ByteArray × List (Nat × Nat × Nat)) := do
+  let l ← (s.queues.zipIdx).mapM fun (q, i) => q.consumed 2 i
+  let answers : List (Nat × Nat) := [(20, 11)] ++ l.flatMap fun _ => [(60, 11), (60, 21)]
+  return (l.foldl (· ++ ·) (methodOn 2 20 10 ⟨#[0]⟩), answers.map (2, ·))
 
 /-- What is wrong with it before anybody is asked. -/
 def Server.wrong (s : Server) : Option String :=
@@ -118,12 +154,15 @@ def Server.wrong (s : Server) : Option String :=
   if s.heartbeat == 0 || s.heartbeat > 600 then some "a heartbeat is between 1 and 600 seconds" else
   if (openHost s).isNone then some "the name of the virtual host is too long" else
   if s.exchanges.any (·.name.isEmpty) then some "an exchange needs a name" else
-  if (setUp s).isNone then some "the name or an argument of an exchange is too long" else none
+  if let some why := s.queues.findSome? (·.wrong) then some why else
+  if let some (e, q) := s.queues.findSome? fun q => (if q.make then q.bindings else []).findSome? fun (e, _) => if s.exchanges.any (·.name == e) then none else some (e, q.name) then some s!"{q}: the exchange {e} is not in Server.exchanges" else
+  if (s.queues.map (·.name)).eraseDups.length != s.queues.length then some "a queue is there twice" else
+  if (setUp s).isNone || (join s).isNone then some "a name or an argument of an exchange or a queue is too long" else none
 
 /-- How long all may take until the connection is open, and until it is closed. -/
 def beginMost : Nat := 10000
 def leaveMost : Nat := 5000
-def Link.start (server : Server) (now : Nat) : Link := { server, out := preface, heard := now, said := now, limit := now + beginMost }
+def Link.start (server : Server) (key now : Nat) : Link := { server, key, out := preface, heard := now, said := now, limit := now + beginMost }
 
 /-! ## What came -/
 
@@ -158,9 +197,10 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
     match openHost l.server with
     | none => l.fail "the name of the virtual host is too long"
     | some data => { l with stage := .chosen, channelMost, frameMost, beat := 1000 * beat, out := l.out ++ rabbitmq.method 10 31 (number2 channelMost ++ number4 frameMost ++ number2 beat) ++ data }
-  | 10, 41, .chosen => match setUp l.server with
-    | none => l.fail "the name or an argument of an exchange is too long"
-    | some data => { l with stage := .making, out := l.out ++ data, expected := [(20, 11), (85, 11)] ++ l.server.exchanges.map fun _ => (40, 11) }
+  | 10, 41, .chosen =>
+    if let some why := tooOld l.about l.server then l.fail why else match setUp l.server with
+    | none => l.fail "a name is too long"
+    | some (data, expected) => { l with stage := .making, out := l.out ++ data, expected }
   | 10, 50, _ =>
     if b.size < 6 then l.fail strange else
     match shortAt b 6 with
@@ -170,8 +210,8 @@ def Link.method (l : Link) (b : ByteArray) : Link :=
       let l : Link := { l with out := l.out ++ closeOk }
       l.stop (if l.stage = .leaving then .closed else .refused { code := number2At b 4, text })
   | 10, 51, .leaving => l.stop .closed
-  | 10, 60, .open | 10, 60, .making => match shortAt b 4 with | some (why, _) => { l with blocked := some why } | none => l.fail strange
-  | 10, 61, .open | 10, 61, .making => { l with blocked := none }
+  | 10, 60, .open | 10, 60, .making | 10, 60, .joining => match shortAt b 4 with | some (why, _) => { l with blocked := some why } | none => l.fail strange
+  | 10, 61, .open | 10, 61, .making | 10, 61, .joining => { l with blocked := none }
   -- What was on the way when we said that we go.
   | _, _, .leaving => l
   | _, _, _ => l.fail strange
@@ -231,23 +271,89 @@ def Link.answer (l : Link) (b : ByteArray) (fate : Fate) : Link :=
   let l := l.settle (named l.lowest tag multiple) fate
   if multiple then { l with lowest := max l.lowest (tag + 1) } else l
 
-def Link.channel (l : Link) (kind : UInt8) (b : ByteArray) : Link :=
+/-! ### Messages that come -/
+
+/-- Nobody has looked at it. This is no failure for RabbitMQ (from 4.3 on). -/
+def giveBack (tag : Nat) : ByteArray := methodOn 2 60 120 (number8 tag ++ ⟨#[2]⟩)
+/-- All of a message is here. If we want none any more, it goes back. -/
+def Link.arrive (l : Link) (m : Received) : Link :=
+  if l.stopped then { l with out := l.out ++ giveBack m.tag } else
+  let { inbox, .. } := l
+  let l := { l with inbox := ∅, news := true }
+  { l with inbox := inbox.alter m.queue fun i => let i := i.getD {}; some { i with back := m :: i.back } }
+/-- `basic.deliver` -/
+def Link.deliver (l : Link) (b : ByteArray) : Link :=
+  if l.half.isSome then l.fail strange else
+  match (do
+    let (mark, i) ← shortAt b 4
+    let queue ← mark.toNat?.bind (l.server.queues[·]?)
+    if i + 9 > b.size then none
+    let (exchange, j) ← shortAt b (i + 9)
+    let (key, _) ← shortAt b j
+    return { message := { exchange, key, id := "", body := .empty }, queue := queue.name, again := b[i + 8]! % 2 == 1, failures := 0, tag := number8At b i : Received }) with
+  | none => l.fail strange
+  | some received => { l with half := some { received } }
+/-- The head of a message, or a piece of its body. -/
+def Link.content (l : Link) (kind : UInt8) (b : ByteArray) : Link :=
+  let { half, .. } := l
+  let l := { l with half := none }
+  match half with
+  | none => l.fail strange
+  | some { received, size := none } =>
+    if kind != 2 || b.size < 14 then l.fail strange else
+    let size := number8At b 4
+    -- RabbitMQ itself never has larger ones.
+    if number2At b 0 != 60 || size > 536870912 then l.fail strange else
+    match propertiesAt b 12 received.message with
+    | none => l.fail strange
+    | some message =>
+      let received := { received with message, failures := failuresIn message.headers }
+      if size == 0 then l.arrive received else { l with half := some { received, size := some size } }
+  | some { received, size := some size } =>
+    if kind != 3 then l.fail strange else
+    let { message, queue, again, failures, tag } := received
+    let { body, .. } := message
+    let message := { message with body := .empty }
+    let body := body ++ b
+    let received : Received := { message := { message with body }, queue, again, failures, tag }
+    if received.message.body.size > size then l.fail strange else
+    if received.message.body.size == size then l.arrive received else { l with half := some { received, size := some size } }
+
+def Link.channel (l : Link) (channel : Nat) (kind : UInt8) (b : ByteArray) : Link :=
+  -- What still comes to us goes back by itself when the connection ends.
+  if channel == 2 && l.stage = .leaving then l else
+  if channel == 2 && kind != 1 then l.content kind b else
   if kind != 1 || b.size < 4 then l.fail strange else
-  match number2At b 0, number2At b 2 with
-  | 60, 80 => l.answer b .accepted
-  | 60, 120 => l.answer b (.refused "RabbitMQ could not take it")
+  match channel, number2At b 0, number2At b 2 with
+  | 1, 60, 80 => l.answer b .accepted
+  | 1, 60, 120 => l.answer b (.refused "RabbitMQ could not take it")
+  | 2, 60, 60 => l.deliver b
+  -- The queue is gone, or somebody has not said for half an hour what became of a message.
+  | 2, 60, 30 => match (shortAt b 4).bind fun (mark, _) => mark.toNat?.bind (l.server.queues[·]?) with
+    | none => l.fail strange
+    | some q =>
+      let l : Link := { l with out := l.out ++ goodbye }
+      l.stop (.refused { code := 0, text := s!"no more comes from the queue {q.name}: it was removed, or a message was worked on for too long" })
+  | 2, 60, 31 => if l.stopped then l else l.fail strange
   -- It has closed the channel, for example since an exchange is of another kind. Without it we need no connection.
-  | 20, 40 => if b.size < 6 then l.fail strange else match shortAt b 6 with
+  | _, 20, 40 => if b.size < 6 then l.fail strange else match shortAt b 6 with
     | none => l.fail strange
     | some (text, _) =>
-      let l : Link := { l with out := l.out ++ methodOn 1 20 41 .empty ++ goodbye }
+      let l : Link := { l with out := l.out ++ methodOn channel 20 41 .empty ++ goodbye }
       l.stop (if l.stage = .leaving then .closed else .refused { code := number2At b 4, text })
-  | group, number => match l.expected with
-    | next :: rest => if next != (group, number) then l.fail strange else { l with expected := rest, stage := if rest.isEmpty && l.stage = .making then .open else l.stage }
+  | _, group, number => match l.expected with
+    | next :: rest =>
+      if next != (channel, group, number) then l.fail strange else
+      let l := { l with expected := rest }
+      if !rest.isEmpty then l else
+      if l.stage = .making && !l.server.queues.isEmpty && !l.stopped then match join l.server with
+        | none => l.fail "a name is too long"
+        | some (data, expected) => { l with stage := .joining, out := l.out ++ data, expected }
+      else if l.stage = .leaving then l else { l with stage := .open }
     | [] => if l.stage = .leaving then l else l.fail strange
 
 def Link.frame (l : Link) (kind : UInt8) (channel : Nat) (b : ByteArray) : Link :=
-  if channel == 1 && !(l.stage matches .begun | .asked | .chosen) then l.channel kind b else
+  if channel == 1 && !(l.stage matches .begun | .asked | .chosen) || channel == 2 && (l.stage matches .joining | .open | .leaving) then l.channel channel kind b else
   if channel != 0 then l.fail strange else
   if kind == 1 then l.method b else
   if kind == 8 && b.size == 0 then l else l.fail strange
@@ -331,6 +437,45 @@ def Link.publish (l : Link) (ticket i : Nat) (m : Message) : Link :=
 def Link.orphans (l : Link) : List (Nat × Nat × Fate) :=
   let why := match l.over with | some (.failed why) => why | some (.refused p) => s!"{p.code} {p.text}" | _ => "the connection was closed"
   l.settled ++ l.waiting.toList.map fun (_, ticket, i) => (ticket, i, .unknown why)
+
+/-- Whether RabbitMQ would still hear what became of a message. While it answers for one queue, there may be messages from another one. -/
+def Link.hears (l : Link) : Bool := l.over.isNone && (l.stage matches .joining | .open)
+/-- The oldest message of a queue that nobody has taken yet. When the connection has ended, it is no longer ours. -/
+def Link.take (l : Link) (queue : String) : Option Received × Link := if !l.hears then (none, l) else match l.inbox[queue]? with
+  | none | some { front := [], back := [] } => (none, l)
+  | some _ =>
+    let { inbox, .. } := l
+    let i := inbox[queue]?.getD {}
+    let l := { l with inbox := ∅ }
+    match i.front, i.back.reverse with
+    | m :: front, _ => (some m, { l with inbox := inbox.insert queue { i with front } })
+    | [], m :: front => (some m, { l with inbox := inbox.insert queue { front } })
+    | [], [] => (none, { l with inbox })
+
+/-- Which message of which connection. -/
+structure Ref where
+  key : Nat
+  tag : Nat
+inductive Verdict | done | again | dead deriving DecidableEq
+def Verdict.written (tag : Nat) : Verdict → ByteArray
+  | .done => methodOn 2 60 80 (number8 tag ++ ⟨#[0]⟩)
+  -- Not `basic.nack`: since RabbitMQ 4.3 that does not count as a failure, and a message that nobody can use would come back for ever.
+  | .again => methodOn 2 60 90 (number8 tag ++ ⟨#[1]⟩)
+  | .dead => methodOn 2 60 90 (number8 tag ++ ⟨#[0]⟩)
+/-- Tells RabbitMQ what became of a message. `none`: the connection over which it came is gone, and RabbitMQ gives it to somebody again. -/
+def Link.judge (l : Link) (ref : Ref) (v : Verdict) : Option Link :=
+  if ref.key != l.key || !l.hears then none else some { l with out := l.out ++ v.written ref.tag }
+/-- **Nothing is ever said about a message of an earlier connection.** Its number may be that of another message now, and RabbitMQ would forget that one. -/
+theorem Link.judge_old (l : Link) (ref : Ref) (v : Verdict) (h : ref.key ≠ l.key) : l.judge ref v = none := by simp [Link.judge, h]
+
+/-- We want no more messages, and give back those that nobody has taken. -/
+def Link.stopReceiving (l : Link) : Link :=
+  if l.stopped then l else
+  let l := { l with stopped := true }
+  if !(l.stage matches .open | .joining) then l else
+  let cancels := (List.range l.server.queues.length).filterMap fun i => (short (toString i)).map fun mark => methodOn 2 60 30 (mark ++ ⟨#[0]⟩)
+  let back := l.inbox.toList.flatMap fun (_, i) => (i.front ++ i.back.reverse).map fun m => giveBack m.tag
+  { l with out := (cancels ++ back).foldl (· ++ ·) l.out, inbox := ∅ }
 
 /-- We go. What was not open yet just ends. -/
 def Link.leave (l : Link) (now : Nat) : Link :=

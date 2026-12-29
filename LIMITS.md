@@ -120,11 +120,14 @@
 
 ## RabbitMQ
 
-- **So far one can only send.** Nothing can be received, and it does not connect again by itself.
+- **It does not connect again by itself.**
 - `accepted` means that RabbitMQ has the message, not that anybody will get it: if no queue is bound to the exchange, RabbitMQ throws it away and says yes. One cannot ask to hear of that (`mandatory`).
+- A message is there at least once, and may come twice. Nothing here finds that out: the program has to look for `message.id` itself. That each message gets its `ack`, `nack` or `reject` just once is checked when the program is built, but not whether `ack` was said too early.
+- Only quorum queues are made. Queues of another kind can be used with `make := false`, and nothing looks whether they are on the disk. There are no streams, no AMQP 1.0, and one cannot ask for single messages (`basic.get`). A queue that was made in another way is never changed.
+- If a message is worked on for longer than RabbitMQ allows (30 minutes), the whole connection ends, not only that queue.
 - What the program has not sent yet is lost if the program ends: there is no table for it in a database (outbox). Messages have no time after which they expire and no priority, and there are no transactions of AMQP.
-- That an answer is only taken for the messages that it names is proved, and so is that frames are read as they were written. That what RabbitMQ has accepted is still there after it was killed was tried, on one computer.
-- It was tried with RabbitMQ 4.4.2, on one computer, in the clear and over TLS. Not with a cluster, not over a real network, and not with that of a provider.
+- That an answer is only taken for the messages that it names is proved, and so is that frames are read as they were written. It is also proved that nothing is said about a message of an earlier connection. That what RabbitMQ has accepted is still there after it was killed was tried, on one computer, and so was that nothing is lost if whoever receives is killed again and again.
+- It was tried with RabbitMQ 4.4.2, and receiving also with 4.2, on one computer, in the clear and over TLS. Not with a cluster, not over a real network, and not with that of a provider.
 - The only way to say who we are is a user with a password (`PLAIN`). There are no certificates of clients and no OAuth.
 - Without TLS it goes to this computer only, so also not from one container to another.
 - Whether the certificate of the server was called back is not asked.

@@ -7,7 +7,12 @@ def long(b): return struct.pack("!I", len(b)) + b
 def start(ways=b"PLAIN AMQPLAIN", version=b"\0\x09", about=short(b"version") + b"S" + long(b"4.0.0") + short(b"more") + b"F" + long(short(b"yes") + b"t\1")): return method(10, 10, version + long(about) + long(ways) + long(b"en_US"))
 def tune(channels=2047, size=131072, beat=60): return method(10, 30, struct.pack("!HIH", channels, size, beat))
 OPEN = method(10, 41, short(b"")); BEAT = frame(8); CLOSE_OK = method(10, 51)
-def made(exchanges=0): return method(20, 11, long(b""), 1) + method(85, 11, b"", 1) + method(40, 11, b"", 1) * exchanges
+def made(exchanges=0, queues=()):
+    """`queues`: for each whether we make it, and how many bindings it has."""
+    declared = method(50, 11, short(b"q") + bytes(8), 1); return method(20, 11, long(b""), 1) + method(85, 11, b"", 1) + method(40, 11, b"", 1) * exchanges + b"".join(declared * (2 if make else 1) + method(50, 21, b"", 1) * n for make, n in queues)
+def joined(queues): return method(20, 11, long(b""), 2) + b"".join(method(60, 11, b"", 2) + method(60, 21, short(b"%d" % i), 2) for i in range(len(queues)))
+def deliver(tag, body, mark=b"0", again=False, properties=struct.pack("!H", 0), exchange=b"shop", key=b"a.b", most=131064, size=None, between=b""):
+    return between.join([method(60, 60, short(mark) + struct.pack("!QB", tag, again) + short(exchange) + short(key), 2), frame(2, struct.pack("!HHQ", 60, 0, len(body) if size is None else size) + properties, 2)] + [frame(3, body[i:i + most], 2) for i in range(0, len(body), most)])
 def close(code, text): return method(10, 50, struct.pack("!H", code) + short(text) + bytes(4))
 def close_channel(code, text): return method(20, 40, struct.pack("!H", code) + short(text) + bytes(4), 1)
 def ack(tag, multiple=False): return method(60, 80, struct.pack("!QB", tag, multiple), 1)
@@ -15,10 +20,10 @@ def nack(tag, multiple=False): return method(60, 120, struct.pack("!QB", tag, mu
 trust = {}
 class Gone(Exception): pass
 class Server:
-    """For one client. `parts`: what it says after the first words, after the password and after the name of the virtual host and after the exchanges, `exchanges` of them, and `after` is called then. `cut`: after so many bytes it goes; `change`: this byte is another one; `slices`: one byte at a time."""
-    def __init__(self, parts=None, after=None, cut=None, change=None, slices=False, exchanges=0):
+    """For one client. `parts`: what it says after the first words, after the password and after the name of the virtual host and after the exchanges, `exchanges` of them, and `after` is called then, and `early` a little before. `cut`: after so many bytes it goes; `change`: this byte is another one; `slices`: one byte at a time."""
+    def __init__(self, parts=None, after=None, cut=None, change=None, slices=False, exchanges=0, queues=(), early=None):
         self.l = socket.create_server(("127.0.0.1", 0)); self.port = self.l.getsockname()[1]
-        self.exchanges = exchanges; self.parts = (parts or []) + [start(), tune(), OPEN, made(exchanges)][len(parts or []):]; self.after = after or Server.rest; self.cut, self.change, self.slices = cut, change, slices
+        self.exchanges = exchanges; self.queues = queues; self.early = early; self.verdicts = []; self.parts = (parts or []) + [start(), tune(), OPEN, made(exchanges, queues)][len(parts or []):]; self.after = after or Server.rest; self.cut, self.change, self.slices = cut, change, slices
         self.sent = 0; self.got = []; self.when = []; self.wrong = None; self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
     def read(self, n):
         b = b""
@@ -41,6 +46,22 @@ class Server:
         kind, head = self.take(); assert kind == 2 and head[:4] == b"\0\x3c\0\0"; size = struct.unpack("!Q", head[4:12])[0]; body = b""; frames = [len(head)]
         while len(body) < size: kind, x = self.take(); assert kind == 3 and x; body += x; frames.append(len(x))
         assert len(body) == size; return exchange.decode(), key.decode(), head[12:], body, frames
+    def verdict(self):
+        """What the client says next: `ack`, `nack`, `reject` or `back` and of which message, or `cancel`, or `bye`."""
+        while True:
+            kind, body = self.take()
+            if kind == 8: continue
+            which = {(60, 80): "ack", (60, 120): "back", (60, 90): "reject", (60, 30): "cancel", (10, 50): "bye"}[struct.unpack("!HH", body[:4])]; assert self.channel == (0 if which == "bye" else 2)
+            if which == "cancel": self.put(method(60, 31, body[4:-1], 2)); v = which, body[5:-1].decode()
+            elif which == "bye": v = which, None
+            else:
+                if which == "reject" and body[12] == 1: which = "nack"
+                assert len(body) == 13 and body[12] == {"ack": 0, "back": 2, "nack": 1, "reject": 0}[which], body; v = which, struct.unpack("!Q", body[4:12])[0]
+            self.verdicts.append(v); return v
+    def verdicts_(self):
+        """All, until the goodbye."""
+        while self.verdict()[0] != "bye": pass
+        self.put(CLOSE_OK)
     def put(self, b):
         if self.change is not None and self.sent <= self.change < self.sent + len(b): i = self.change - self.sent; b = b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
         if self.cut is not None: b = b[:max(0, self.cut - self.sent)]
@@ -65,7 +86,12 @@ class Server:
             if getattr(self, "refused", 0) == 1: self.put(self.parts[1]); self.heard(); return
             self.put(self.parts[1]); self.tune = struct.unpack("!HIH", self.wants(10, 31)); self.open = self.wants(10, 40); self.put(self.parts[2])
             if hasattr(self, "refused"): self.heard(); return
-            self.wants(20, 10, 1); self.wants(85, 10, 1); self.made = [self.wants(40, 10, 1) for _ in range(self.exchanges)]; self.put(self.parts[3]); self.after(self)
+            self.wants(20, 10, 1); self.wants(85, 10, 1); self.made = [self.wants(40, 10, 1) for _ in range(self.exchanges)]; self.asked = [[self.wants(50, 10, 1) for _ in range(2 if make else 1)] + [self.wants(50, 20, 1) for _ in range(n)] for make, n in self.queues]; self.put(self.parts[3])
+            if self.queues:
+                self.wants(20, 10, 2); self.joins = [(self.wants(60, 10, 2), self.wants(60, 20, 2)) for _ in self.queues]; b = joined(self.queues); n = len(b) - len(method(60, 21, short(b"0"), 2))
+                # What is in the first queue comes before the last one is asked for.
+                self.put(b[:n]); self.early and self.early(self); self.put(b[n:])
+            self.after(self)
         except (Gone, OSError): pass
         except Exception as e: self.wrong = repr(e)
         finally:

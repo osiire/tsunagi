@@ -8,6 +8,8 @@ namespace Tsunagi.rabbitmq
 /-! Whoever does the sending and taking waits with the first one, and whoever waits for the connection to change with the second. A copy that `tsu use` has made has the same ones: then somebody is woken for nothing, looks, and waits again. -/
 def linkBell : Nat := 2305843009213692951
 def stateBell : Nat := 2305843009213692950
+/-- Whoever wants a message with this. -/
+def inboxBell : Nat := 2305843009213692949
 /-- And whoever waits for the fates of messages with this. -/
 def ticketBell (ticket : Nat) : Nat := 4611686018427387904 + ticket
 
@@ -16,6 +18,10 @@ structure All where
   /-- Of those who have sent something and wait for the answer, by their tickets. -/
   groups : Std.HashMap Nat Group := ∅
   next : Nat := 1
+  /-- How many messages have been taken, and nobody has said yet what became of them. -/
+  working : Nat := 0
+  /-- We want no more messages. -/
+  stopped : Bool := false
   bells : List Nat := []
 tsu cell all : All := {}
 
@@ -34,7 +40,8 @@ def All.on (a : All) (f : Link → Link) : All := match a.link with
     let a := { a with link := none }
     let l := f l
     let settled := l.settled
-    { a with link := some { l with settled := [] } }.tell settled
+    let a := if l.news then { a with bells := inboxBell :: a.bells } else a
+    { a with link := some { l with settled := [], news := false } }.tell settled
   | none => a
 
 tsu function nextBell -> bell (key : nat) | quiet writes all :=
@@ -50,7 +57,7 @@ tsu part ring -> done
 
 tsu function check (server : Server) -> ok | no (why : text) := match server.wrong with | some why => no why | none => ok
 tsu function enter (server : Server, now : time) -> ok | busy (why : text) writes all :=
-  if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rabbitmq, for one more" all else ok { all with link := some (.start server now.ms) }
+  if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rabbitmq, for one more" all else ok { all with next := all.next + 1, link := some { Link.start server all.next now.ms with stopped := all.stopped } }
 tsu function took (data : bytes, now : time) -> ok writes all := ok (all.on (·.feed data now.ms))
 tsu function toDo (now : time) -> some (data : bytes) | nothing (deadline : time) | over writes all :=
   match all.link with
