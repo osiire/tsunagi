@@ -1,10 +1,10 @@
 ![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, TLS, log, config and schedule, on these HTTP, gRPC, OIDC and PostgreSQL, and on top your application.](assets/banner.png)
 
-**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
+**Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
 ## What one can do with it
 
-A web application with login, a database, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, RabbitMQ, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
+A web application with login, a database, messages for other programs, jobs at night and a log can be one native program, written in Lean 4. HTTP, gRPC, PostgreSQL, RabbitMQ, login and PDF are packages of their own, so a program takes only what it needs. What deals with Linux is written in `tsu`, a small language inside of Lean, and all else is plain Lean. **How to write a program is in [`Tsunagi/README.md`](Tsunagi/README.md).**
 
 ### HTTP: [`http/`](http/README.md)
 
@@ -51,9 +51,28 @@ This is one transaction, and nothing of it is kept if it fails. What stands in `
 
 ### RabbitMQ: [`rabbitmq/`](rabbitmq/README.md) and [`rabbitmq-postgres/`](rabbitmq-postgres/README.md)
 
-- **To send**, one hears of each message whether RabbitMQ has it. **To receive**, one must say what became of each message, just once, or the program does not build.
-- It connects again by itself, also to the other servers of a cluster.
-- With PostgreSQL, what a message brings about is kept just once, and what is to be sent is kept together with the work.
+In the code they are called `rmq` and `rmqPostgres`. They are for messages that must not get lost, with RabbitMQ 4 and quorum queues.
+
+- **To send**: one hears of each message whether RabbitMQ has it, and must say what happens if not.
+- **To receive**: one must say what became of each message, just once. What nobody can use goes to a queue of its own.
+- **It connects again by itself**, also to the other servers of a cluster, and sends again what had no answer.
+- **Together with PostgreSQL**: a message may come twice, but what it changes in the database is kept just once. What is to be sent is kept in the same transaction as the work, and goes out as soon as RabbitMQ is there.
+
+```lean
+tsu part worker -> never
+  repeat
+    rmq.receive queue="stock"
+      | ended => finish
+    reducing                              -- the work, a plan for PostgreSQL in plain Lean
+    repeat
+      rmqPostgres.handle seconds=5        -- `ack` only after the `commit`
+        | done | twice => break
+        | later | never => complain; break
+        | stuck => complain; continue     -- the database is away, and the message is still here
+    continue
+```
+
+If the program went on at `stuck` to the next message and forgot this one, it would not build. It was tried with 3000 orders while the program, PostgreSQL and RabbitMQ were killed: each counted just once. With three RabbitMQ as a cluster, of which one at a time was killed, nothing was lost.
 
 ### PDF: [`pdf/`](pdf/README.md)
 

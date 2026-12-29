@@ -7,6 +7,16 @@ RabbitMQ gives each message at least once, so it may come twice. And what a prog
 - **What a message brings about is kept just once**, together with the note that it was here, and only then RabbitMQ hears `ack`.
 - **What is to be sent is kept together with the work**, and is taken out only when RabbitMQ has said that it has it.
 
+```toml
+[[require]]
+name = "tsunagi-rabbitmq-postgres"
+git = "https://github.com/osiire/tsunagi"
+subDir = "rabbitmq-postgres"
+rev = "main"
+```
+
+It is newer than `v0.4.0`, so there is no tag with it yet. This brings `tsunagi`, `tsunagi-rabbitmq` and `tsunagi-postgres` along. `../Tsunagi/README.md` says how to write a program.
+
 `../rabbitmq/README.md` says how to connect to RabbitMQ, and `../postgres/README.md` how to ask the database. [`../programs/Stock/Main.lean`](../programs/Stock/Main.lean) is a whole program.
 
 ## The work
