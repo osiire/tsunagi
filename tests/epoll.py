@@ -1,6 +1,6 @@
 """Tests what is special about many connections at once. The server has a timeout of 2 s and 50 slots.
 Usage: epoll.py ELF"""
-import concurrent.futures, os, random, resource, socket, struct, subprocess, sys, tempfile, time
+import build, concurrent.futures, os, random, resource, socket, struct, subprocess, sys, tempfile, time
 ADDRESS = ("127.0.0.1", int(os.environ.get("PORT", 18080)))
 elf = os.path.abspath(sys.argv[1])
 if socket.socket().connect_ex(ADDRESS) == 0: sys.exit(f"port {ADDRESS[1]} is in use")
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as root:
     for n, b in files.items(): open(f"{root}/{n}", "wb").write(b)
     def start(limit=None):
         p = subprocess.Popen([elf], cwd=root, preexec_fn=limit and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))))
-        time.sleep(0.2); return p
+        build.listens(ADDRESS[1], p); time.sleep(0.05); return p
     p = start()
     try:
         idle = fds(p)

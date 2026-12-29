@@ -180,7 +180,9 @@ def lost(d):
     say(90000 < sum(len(x) + 1 for x in l[:at[0]]) <= 100000 if at else False, "`most` is kept"); say(l[-1].endswith("shopping.broken broken"), "after that it goes on", l[-1])
 def stuck(d):
     c, t, _ = piped(d, "many", 20000, 2, nobody=True); say(c == 0 and 2 <= t < 5, "nobody reads: `exit` ends when its time is over", f"{c} {t}")
-    c, t, out = piped(d, "many", 600000, 10, nonblock=True, late=.3); there = ids(out)
+    c, t, out = piped(d, "many", 600000, 10, nonblock=True, late=.3)
+    # What stands just before `log.unsure` may have been cut off, also within its number: it would look like another line.
+    there = ids(re.sub(rb"[^\n]*\n(?=[^\n]* log\.unsure )", b"", out))
     say(c == 0 and there == sorted(set(there)), "a pipe that does not wait: still in order", f"{c} {len(there)}")
     # What is missing at the end was in the last piece, and nothing came after it that could say so.
     said = sum(int(x) for x in re.findall(rb"log\.unsure .* lines=(\d+)\n", out)); gone = there[-1] - len(there)

@@ -1,6 +1,6 @@
 """Builds small programs for the tests. Each gets a project of its own, which takes Tsunagi and `http` from this folder, and also
 the libraries in `programs`."""
-import os, shutil, subprocess, tempfile, threading
+import os, shutil, subprocess, tempfile, threading, time
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/..")
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp\npublic section\nopen Tsunagi\n"
 ENV = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
@@ -17,6 +17,14 @@ def check(d, name, text, head=HEAD):
     open(f"{d}/{name}.lean", "w").write(head + text)
     r = subprocess.run(["nice", "-n", "19", "lake", "env", "lean", f"{d}/{name}.lean"], cwd=ROOT + "/programs", env=ENV, capture_output=True, text=True)
     return r.returncode == 0, r.stdout + r.stderr
+def listens(port, program, seconds=10):
+    """Waits until somebody listens at `port`, without a connection, which the program would notice. Gives up if `program` has ended."""
+    end = time.monotonic() + seconds; port = f":{port:04X}"
+    while program.poll() is None and time.monotonic() < end:
+        for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+            if any(l.split()[1].endswith(port) and l.split()[3] == "0A" for l in open(f).readlines()[1:]): return True
+        time.sleep(.01)
+    return False
 made = None; lock = threading.Lock()
 def names(server):
     """The variables with which a program asks the server for names at `server`, such as `127.0.0.1:5300` or `[::1]:5300`, as if `/etc/resolv.conf` said so. See names.c."""

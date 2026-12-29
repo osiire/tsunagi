@@ -185,7 +185,7 @@ with tempfile.TemporaryDirectory() as d:
     if not ok: sys.exit(1)
     p = subprocess.Popen([d + "/net"])
     try:
-        time.sleep(.3)
+        build.listens(PORT, p)
         def ask(host="127.0.0.1"):
             s = socket.create_connection((host, PORT), 5); return s, s.recv(99).decode()
         s, a = ask(); check("the address of the other side", a.split()[0] == "%s:%d" % s.getsockname(), a)

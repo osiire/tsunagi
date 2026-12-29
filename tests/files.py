@@ -1,6 +1,6 @@
 """Tests the file server of examples/files.py. Usage: files.py ELF [many]
 With `many`, the server is expected to serve others while a client does not read."""
-import hashlib, os, random, socket, subprocess, sys, tempfile, time
+import build, hashlib, os, random, socket, subprocess, sys, tempfile, time
 ADDRESS = ("127.0.0.1", int(os.environ.get("PORT", 18080)))
 elf = os.path.abspath(sys.argv[1])
 if socket.socket().connect_ex(ADDRESS) == 0: sys.exit(f"port {ADDRESS[1]} is in use")
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as top:
     os.symlink("loop", f"{root}/loop"); os.mkfifo(f"{root}/pipe")
     p = subprocess.Popen([elf], cwd=root)
     try:
-        time.sleep(0.2); before = descriptors(p)
+        build.listens(ADDRESS[1], p); time.sleep(0.05); before = descriptors(p)
         ok(b"/", b"<h1>hi</h1>", b"text/html"); ok(b"/index.html", b"<h1>hi</h1>", b"text/html")
         for n, t in [("a.txt", b"text/plain"), ("empty.txt", b"text/plain"), ("sub/x.css", b"text/css"), ("big.bin", b"application/octet"),
                      ("s.js", b"text/javascript"), ("d.json", b"application/json"), ("i.png", b"image/png"), ("j.jpg", b"image/jpeg"),
