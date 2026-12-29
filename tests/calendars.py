@@ -67,7 +67,8 @@ def held():
     """The connections that the program still has. `harden` keeps us from looking into /proc."""
     return len([l for l in subprocess.run(["ss", "-Htn", f"sport = :{PORT}"], capture_output=True, text=True).stdout.splitlines() if l.startswith(("ESTAB", "CLOSE-WAIT"))])
 try:
-    if not KEEP: open(work + "/.log.conf", "w").write("format = json\nlevel = debug\n")
+    # With `debug`, `postgres` logs what is saved, which is just what must not be in this log.
+    if not KEEP: open(work + "/.log.conf", "w").write("format = json\nlevel = debug\nlevel postgres = info\n")
     said = start(); check("says where it is", f"{'https' if TLS else 'http'}://{HOST}/" in said, said)
     if not KEEP:
         # pages

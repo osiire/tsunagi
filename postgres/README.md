@@ -242,6 +242,21 @@ They are those of `Std.Time`, which comes with Lean:
 - Only the years 1 to 9999 are read. `infinity`, years BC, later ones, and the time `24:00:00` are `none`. As text they can be had: `row.get 0` as a `String`.
 - For the time that it is now, ask Tsunagi or `now()`. `Std.Time` has functions of its own for that and for the time zone of the computer, but they go past Tsunagi.
 
+## All SQL in the log
+
+If the program has a log (`tsu logged main`, see `../Tsunagi/README.md`), one line in `.log.conf` puts all that the server is asked into it:
+
+    level postgres = debug
+
+    2026-12-29T14:43:12.123Z debug postgres.asks asks the database sql="BEGIN; insert into guest (name) values ($1) returning id, name" values=["Ann"]
+    2026-12-29T14:43:12.125Z debug postgres.asks asks the database sql="COMMIT"
+
+- That is all of it, over TLS too: questions, plans, the pool, `BEGIN`, `COMMIT`, `ROLLBACK`, marks, `LISTEN`, and the `select 1` of `stillThere`. What is sent at once is one line, with `; ` between.
+- `values` has what `$1`, `$2` and so on stand for, in their order. Bytes are shown as PostgreSQL writes them (`\x00ff`). Of a value with more than 10000 bytes there are only the first 10000, and how many it has.
+- **So all that the program saves or looks for is in the log, also what is secret or about people.** It is for finding mistakes, and not to be left on. Only the password for the database itself is never there, as that is not SQL.
+- A line is made just before the question is sent, so one that is never answered has one too. It does not say how long it took or what came of it. What cannot be sent, such as a text with a zero in it, has none.
+- With `level = debug` for the whole program these lines come too, with the values. `level postgres = info` takes them away.
+
 ## Connecting
 
 - `postgres.connect` goes over TCP, only to this computer (`127.x.x.x`, `::1`). Nothing is hidden on the way, so another one is refused: that needs TLS, see below.

@@ -12,12 +12,14 @@ namespace Tsunagi.postgres
 tsu state listening of connection with session : Session
 
 /-- All of it is done, or nothing. PostgreSQL would cut off a name that is too long, and then listen to another channel. -/
-tsu function listenTo (channels : texts) -> ok (data : bytes) | bad (problem : Problem) :=
+tsu function listenTo (channels : texts) -> ok (data : bytes, said : Asked) | bad (problem : Problem) :=
   if channels.isEmpty then bad { message := "there is no channel to listen to" } else
   match channels.find? fun c => c.isEmpty || c.utf8ByteSize > 63 with
   | some c => bad { message := s!"a channel has 1 to 63 bytes, and not {c.utf8ByteSize}" }
-  | none => match channels.mapM fun c => statement s!"LISTEN {marked c}" [] with
-    | .ok l => ok (l.foldr (· ++ ·) sync)
+  | none =>
+    let texts := channels.map fun c => s!"LISTEN {marked c}"
+    match texts.mapM fun t => statement t [] with
+    | .ok l => ok (l.foldr (· ++ ·) sync) { sql := "; ".intercalate texts }
     | .error p => bad p
 tsu function openEars (session : Session) -> ok (session : Session) := ok { session with heard := .some #[] }
 tsu function closeEars (session : Session) -> ok (session : Session) := ok { session with heard := none }

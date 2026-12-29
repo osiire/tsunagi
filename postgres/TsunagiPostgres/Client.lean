@@ -81,9 +81,29 @@ tsu part agree (conn : connection, user : text, database : text, password : text
     | failed => return failed
   return ok
 
-tsu function questionOf (sql : Sql) -> ok (data : bytes) | bad (problem : Problem) :=
-  match question sql.text sql.values with | .ok b => ok b | .error p => bad p
-tsu function word (sql : text) -> ok (data : bytes) := match question sql [] with | .ok b => ok b | .error _ => ok .empty
+/-- How the log shows a value: all of it, or the first 10000 bytes and how many there are. A few long ones could else take the room of all other lines. -/
+def Value.logged (v : Value) : Tsunagi.json.Value := match v.written with
+  | some b => if b.size > 10000 then .text s!"{String.fromUTF8Lossy (b.extract 0 10000)}... ({b.size} bytes)" else whole v
+  | none => .null
+where whole : Value → Tsunagi.json.Value
+  | .null => .null
+  | .text s => .text s
+  | .nat n => .int n
+  | .int n => .int n
+  | .bool b => .bool b
+  | .bytes b => .text ("\\x" ++ hex.text b)
+  | .list l => .list (l.map whole)
+/-- What the server is asked, for the log. -/
+structure Asked where
+  sql : String
+  values : Values := []
+instance : log.Spread Asked := ⟨fun a => ("sql", .text a.sql) :: if a.values.isEmpty then [] else [("values", .list (a.values.map Value.logged))]⟩
+/-- With `level postgres = debug` in `.log.conf` there is a line for all that the server is asked, just before it is sent. It has the text with `$1` and so on, and what these stand for. **So what is secret in a question is in the log then.** -/
+tsu log asks debug "asks the database" (said : Asked)
+/-- `said`: what `data` asks, for the log -/
+tsu function questionOf (sql : Sql) -> ok (data : bytes, said : Asked) | bad (problem : Problem) :=
+  let text := sql.text; let values := sql.values; match question text values with | .ok b => ok b { sql := text, values } | .error p => bad p
+tsu function word (sql : text) -> ok (data : bytes, said : Asked) := match question sql [] with | .ok b => ok b { sql } | .error _ => ok .empty { sql }
 tsu function noAnswer (session : Session) -> ok (answer : Answer, data : bytes) := ok { most := session.most, heard := session.heard } session.rest
 /-- `idle` and `inside`: whether there is a transaction now -/
 tsu function answerIn (answer : Answer, data : bytes)
@@ -125,10 +145,11 @@ tsu part hear (conn : connection, session : Session, seconds : nat)
           | late => close it=conn; tooSlow; return lost
           | failed => close it=conn; lastWordsOr; return lost
 
-/-- one question, which is in `data`, and its whole answer -/
-tsu part exchange (conn : connection, session : Session, data : bytes, seconds : nat)
+/-- one question, which is in `data`, and its whole answer. All that is asked goes through here, so all of it is logged -/
+tsu part exchange (conn : connection, session : Session, data : bytes, said : Asked, seconds : nat)
     -> idle (conn : connection, session : Session, rows : Rows) | inside (conn : connection, session : Session, rows : Rows)
     | refused (conn : connection, session : Session, problem : Problem) | spoilt (conn : connection, session : Session, problem : Problem) | lost (why : text)
+  asks
   net.sendAll
     | failed => close it=conn; textOf; return lost
   hear
@@ -243,8 +264,8 @@ tsu part undoToMark (conn : spoilt, seconds : nat) -> ok (conn : begun) | lost (
     | lost => return lost
   return ok
 
-tsu function beginning (sql : Sql) -> ok (data : bytes) | bad (problem : Problem) :=
-  match question "BEGIN" [], question sql.text sql.values with | .ok a, .ok b => ok (a ++ b) | .error p, _ | _, .error p => bad p
+tsu function beginning (sql : Sql) -> ok (data : bytes, said : Asked) | bad (problem : Problem) :=
+  let text := sql.text; let values := sql.values; match question "BEGIN" [], question text values with | .ok a, .ok b => ok (a ++ b) { sql := "BEGIN; " ++ text, values } | .error p, _ | _, .error p => bad p
 /-- `begin` and then `queryIn`, but both are sent at once, so it takes no longer than one of them.
 `none`: it broke before it had begun. Nothing is kept after `lost` either -/
 tsu part beginWith (conn : ready, sql : Sql, seconds : nat)

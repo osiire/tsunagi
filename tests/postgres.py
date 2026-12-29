@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """postgres.py PORT [tls]: PostgreSQL, against a server that is made here, and that lies, breaks off, or is slow where it is told to.
 `tests/postgres/real.py` does the same with the real one."""
-import base64, build, concurrent.futures, hashlib, hmac, os, random, select, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import base64, build, concurrent.futures, hashlib, hmac, json, os, random, select, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 PORT = int(sys.argv[1]); TLS = sys.argv[2:] == ["tls"]; failed = 0; PASSWORD = "pen cil,=x"
 HEAD = "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.Tls\npublic section\nopen Tsunagi\n"
 def check(n, ok, got=""):
@@ -377,6 +377,24 @@ tsu part both -> done | not
     (out, code, t), s = once(d, q("select"), login=flood, seconds=1); check("a flood", code == 5 and t < 4, (out, t))
 
     # LISTEN: what others say must be heard once and in its order, wherever it stands and however it is cut.
+    MARK, BACK, OFF = "SAVEPOINT tsunagi_mark", "ROLLBACK TO SAVEPOINT tsunagi_mark", "RELEASE SAVEPOINT tsunagi_mark"
+    # The log: with `debug` it has all that the server was asked, in that order, and the values. Over TLS the name is the same. What is sent at once is one line, with `; ` between.
+    ok, out = build.build(d, "logs", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Log.lean").read(), HEAD.replace("import Tsunagi ", "import Tsunagi public import Tsunagi.Log ")); check("the program with a log", ok, out)
+    def logs(conf):
+        s = Server(PORT, login=Server.scram, answer=lambda sql, n: good(sql))
+        with tempfile.TemporaryDirectory() as w:
+            open(w + "/.log.conf", "w").write("format = json\n" + conf)
+            r = subprocess.run([f"{d}/logs"], cwd=w, env={**({"TRUST": trust["pem"], **build.names("127.0.0.1:1")} if TLS else {}), "PASSWORD": PASSWORD, "DATABASE": f"127.0.0.1:{PORT}"}, capture_output=True, text=True, timeout=30)
+        s.end(); return r, [json.loads(l) for l in r.stdout.splitlines()], [a for a, _ in s.asked]
+    r, lines, asked = logs("level postgres = debug\n"); said = [l["sql"] for l in lines]
+    # `asked` has only the last of several that come before one `Sync`.
+    LINES = ["select " + ", ".join(f"${i}" for i in range(1, 10)), "BEGIN; in $1 \n1", MARK, "in2", OFF, MARK, "bad", BACK, OFF, "in3", "COMMIT", "BEGIN; in4", "ROLLBACK", "BEGIN; in5", "bad", "ROLLBACK", 'LISTEN "a"; LISTEN "B""c"', "select 1"]
+    check("all that is asked is in the log", r.returncode == 0 and said == LINES and all(l["level"] == "debug" and l["name"] == "postgres.asks" for l in lines), (r, said))
+    check("and nothing else was asked", [x for l in LINES[:-2] for x in l.split("; ")] + ['LISTEN "B""c"', "select 1"] == asked, asked)
+    values = [l["values"] for l in lines if "values" in l]
+    check("the values are in the log", values == [['a "b"\n日本', 5, -5, True, None, "\\x00ff", ["x", None], "y" * 10000, "z" * 10000 + "... (10001 bytes)"], ["Ann"]] and lines[1]["values"] == ["Ann"], values)
+    check("but not the password", PASSWORD not in r.stdout, r.stdout)
+    r, lines, again = logs(""); check("without debug it is not", r.returncode == 0 and r.stdout == "" and again == asked, r)
     ok, out = build.build(d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/postgres/Listen.lean").read(), HEAD); check("the program that listens", ok, out)
     def leaves(s): s.s.shutdown(socket.SHUT_RDWR)
     def say_(text, channel=b"a", pid=b"1234"): return msg("A", pid + channel + b"\0" + text + b"\0")
@@ -517,7 +535,7 @@ tsu part both -> done | not
     def plan(*steps, pool=False, **how):
         s = Server(PORT, **how); e = {**({"TRUST": trust["pem"]} if TLS else {}), **({"POOL": "1"} if pool else {}), "PASSWORD": "", "DATABASE": f"127.0.0.1:{PORT}"}
         r = subprocess.run([f"{d}/db", *steps], env=e, capture_output=True, text=True, timeout=30); s.end(); return r.stdout + r.stderr, s
-    MARK, BACK, OFF = "SAVEPOINT tsunagi_mark", "ROLLBACK TO SAVEPOINT tsunagi_mark", "RELEASE SAVEPOINT tsunagi_mark"; LONG = "ask in1 ?bad in2 ?in3"
+    LONG = "ask in1 ?bad in2 ?in3"
     ASKED = ["BEGIN", "in1", MARK, "bad", BACK, OFF, "in2", MARK, "in3", OFF, "COMMIT"]
     for pool in (False, True):
         n = " of the pool" if pool else ""

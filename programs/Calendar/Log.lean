@@ -3,7 +3,7 @@ public import Tsunagi.Log
 public import Tsunagi.TlsFiles
 public import Tsunagi.Data.Sha256
 public import TsunagiHttp
-/-! What the calendar programs log: who has asked for what, and what went wrong. **The address of a calendar is its secret**, so no line has a path, a key, or anything that people have written. A calendar has a sign instead, from which nobody gets the key: it is the same in all lines, so one can see what belongs together, and whoever knows a key can find its lines. -/
+/-! What the calendar programs log: who has asked for what, and what went wrong. **The address of a calendar is its secret**, so no line has a path, a key, or anything that people have written. A calendar has a sign instead, from which nobody gets the key: it is the same in all lines, so one can see what belongs together, and whoever knows a key can find its lines. Only `level postgres = debug`, or `level = debug` for all, puts everything that the database is asked into the log, with the keys and what people have written. -/
 
 @[expose] public section
 open Tsunagi
