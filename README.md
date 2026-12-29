@@ -1,4 +1,7 @@
-![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, TLS, log, config and schedule, on these HTTP, gRPC, OIDC and PostgreSQL, and on top your application.](assets/banner.png)
+![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, OIDC and PDF, and on top your application.](assets/banner.png)
+
+**Packages:** [HTTP](http/README.md) · [gRPC](grpc/README.md) · [PostgreSQL](postgres/README.md) · [RabbitMQ](rabbitmq/README.md) · [Login (OIDC)](oidc/README.md) · [PDF](pdf/README.md)<br>
+**Built in:** [TCP · DNS · TLS](Tsunagi/README.md#what-linux-can-do-here) · [log](Tsunagi/README.md#logging) · [config](Tsunagi/README.md#settings) · [schedule](Tsunagi/README.md#jobs-at-their-times) · [command](Tsunagi/README.md#what-linux-can-do-here)
 
 **Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
@@ -154,6 +157,8 @@ What Linux answers decides what `conn` is, and so what one may do with it. These
 | At `part`, `return sent`, as if all were sent | `... promises conn: connection, but there 'conn' is unsent` |
 | `send` again in place of `sendRest` | `'send' needs conn: connection, but 'conn' is unsent` |
 | No `close` when the time is over | `... leaves 'conn' (unsent) open` |
+
+**And the standard library of Lean?** It has TCP and an HTTP server too, over libuv, and they run on more than Linux. But there a socket has the same type before it is connected, while it is open and after it is closed. To send too early or after the end, or to forget the `close`, does build, and shows itself only when the program runs, if at all. In Tsunagi these are errors at their line. Its own calls go to Linux directly, by the table, and not through libuv, though the runtime of Lean still brings libuv along. This was looked at with Lean 4.37.1.
 
 A whole program, a web server, is at the top of [`Tsunagi/README.md`](Tsunagi/README.md). All that is not about Linux is plain Lean, so one can prove things about it too.
 
