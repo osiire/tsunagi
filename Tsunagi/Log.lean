@@ -167,23 +167,29 @@ structure Event where
   message : String
   fields : List (String × json.Value) := []
 
-/-- `stamp` is the moment. The end of the line is not in it. -/
-def Event.line (e : Event) (format : Format) (stamp : String) : ByteArray := match format with
+/-- What stands before the values. There is room for a usual line, so that it need not move while it grows. -/
+def Event.head (e : Event) (format : Format) (stamp : String) : ByteArray := match format with
   | .json =>
-    let b := quote (key (ByteArray.empty.push 123) "time") stamp
+    let b := quote (key ((ByteArray.emptyWithCapacity 400).push 123) "time") stamp
     let b := quote (key (b.push 44) "level") e.level.text
     let b := quote (key (b.push 44) "name") e.name
-    let b := quote (key (b.push 44) "message") e.message
-    (putMembers e.fields false b).push 125
+    quote (key (b.push 44) "message") e.message
   | .text =>
-    let b := (put ((put .empty stamp).push 32) (e.level.text.pushn ' ' (5 - e.level.text.length))).push 32
-    putFields e.fields (put ((put b e.name).push 32) e.message)
+    let level := match e.level with | .info => "info " | .warn => "warn " | .off => "off  " | l => l.text
+    let b := (put ((put (ByteArray.emptyWithCapacity 400) stamp).push 32) level).push 32
+    put ((put b e.name).push 32) e.message
+/-- Some values behind what is there already. -/
+def putIn (format : Format) (l : List (String × json.Value)) (b : ByteArray) : ByteArray := match format with | .json => putMembers l false b | .text => putFields l b
+def close (format : Format) (b : ByteArray) : ByteArray := match format with | .json => b.push 125 | .text => b
+/-- `stamp` is the moment. The end of the line is not in it. -/
+def Event.line (e : Event) (format : Format) (stamp : String) : ByteArray := close format (putIn format e.fields (e.head format stamp))
 
 /-! ### A line is one line -/
 
 def OneLine (b : ByteArray) : Prop := ∀ c ∈ b.data.toList, 32 ≤ c
 
 theorem OneLine.empty : OneLine .empty := by intro c h; cases h
+theorem OneLine.room (n : Nat) : OneLine (ByteArray.emptyWithCapacity n) := by intro c h; cases h
 theorem OneLine.push {b : ByteArray} (h : OneLine b) {c : UInt8} (large : 32 ≤ c) : OneLine (b.push c) := by
   intro x m
   simp only [ByteArray.push, Array.toList_push, List.mem_append, List.mem_singleton] at m
@@ -262,11 +268,38 @@ theorem OneLine.fields (l : List (String × json.Value)) {b : ByteArray} (h : On
   | nil => simpa only [putFields] using h
   | cons one rest ih => simp only [putFields]; exact ih (.value _ (((h.push (by decide)).put _).push (by decide)))
 
-/-- **Whatever stands in the values, a line is one line,** and has no sign in it that begins a new one or that a terminal obeys. -/
-theorem Event.line_one (e : Event) (format : Format) (stamp : String) : OneLine (e.line format stamp) := by
-  cases format <;> simp only [Event.line] <;> repeat' with_reducible first
-    | exact OneLine.empty | apply OneLine.fields | apply OneLine.members | apply OneLine.key | apply OneLine.quote | apply OneLine.put | apply OneLine.push
+theorem OneLine.putIn {b : ByteArray} (h : OneLine b) (format : Format) (l : List (String × json.Value)) : OneLine (putIn format l b) := by
+  cases format
+  · exact .fields _ h
+  · exact .members _ _ h
+theorem OneLine.close {b : ByteArray} (h : OneLine b) (format : Format) : OneLine (close format b) := by
+  cases format
+  · exact h
+  · exact h.push (by decide)
+theorem Event.head_one (e : Event) (format : Format) (stamp : String) : OneLine (e.head format stamp) := by
+  cases format <;> simp only [Event.head] <;> repeat' with_reducible first
+    | exact OneLine.room _ | apply OneLine.key | apply OneLine.quote | apply OneLine.put | apply OneLine.push
   all_goals decide
+/-- **Whatever stands in the values, a line is one line,** and has no sign in it that begins a new one or that a terminal obeys. -/
+theorem Event.line_one (e : Event) (format : Format) (stamp : String) : OneLine (e.line format stamp) := ((e.head_one format stamp).putIn format _).close format
+
+/-- Values that stand in several lines, and are written only once. If the format has changed since then, they are written anew. -/
+structure Made where
+  fields : List (String × json.Value)
+  format : Format
+  bytes : ByteArray
+  one : OneLine bytes
+def Made.of (fields : List (String × json.Value)) (format : Format) : Made := ⟨fields, format, putIn format fields .empty, OneLine.empty.putIn format fields⟩
+def Made.nothing : Made := ⟨[], .text, .empty, .empty⟩
+instance : Spread Made := ⟨(·.fields)⟩
+def Made.put (m : Made) (format : Format) (b : ByteArray) : ByteArray := if m.format = format then b ++ m.bytes else putIn format m.fields b
+/-- `e.line` with the values of `m` before its own. -/
+def Event.lineWith (e : Event) (m : Made) (format : Format) (stamp : String) : ByteArray := close format (putIn format e.fields (m.put format (e.head format stamp)))
+theorem Event.lineWith_one (e : Event) (m : Made) (format : Format) (stamp : String) : OneLine (e.lineWith m format stamp) := by
+  refine OneLine.close (OneLine.putIn ?_ format _) format
+  simp only [Made.put]; split
+  · exact (e.head_one format stamp).append m.one
+  · exact (e.head_one format stamp).putIn format _
 
 /-! ## What waits to be written -/
 
@@ -295,18 +328,22 @@ def stampOf (second : Nat) : String :=
 def State.at (s : State) (milliseconds : Nat) : State :=
   if s.second == milliseconds / 1000 then s else { s with second := milliseconds / 1000, shown := stampOf (milliseconds / 1000) }
 /-- After `at` with the same moment. -/
-def State.stamp (s : State) (milliseconds : Nat) : String := s!"{s.shown}.{digits.padded 3 (milliseconds % 1000)}Z"
+def State.stamp (s : State) (milliseconds : Nat) : String :=
+  let digit (n : Nat) : Char := Char.ofNat (48 + n % 10)
+  ((((s.shown.push '.').push (digit (milliseconds / 100))).push (digit (milliseconds / 10))).push (digit milliseconds)).push 'Z'
 
 /-- The state is taken apart, so that `waiting` grows in place. -/
 def State.push : State → ByteArray → State
   | ⟨settings, waiting, lines, lost, away, unsure, kept, used, second, shown⟩, line =>
     if lost = 0 ∧ waiting.size + line.size ≤ settings.most then ⟨settings, waiting ++ line, lines + 1, 0, away, unsure, kept, used, second, shown⟩
     else ⟨settings, waiting, lines, lost + 1, away, unsure, kept, used, second, shown⟩
-def State.add (s : State) (e : Event) (milliseconds : Nat) : State :=
+/-- `line` makes the line, of the format and the moment. If there is no room, it is not made. -/
+def State.addLine (s : State) (line : Format → String → ByteArray) (milliseconds : Nat) : State :=
   let s := s.at milliseconds
   if s.lost > 0 then { s with lost := s.lost + 1 } else
-  let line := (e.line s.settings.format (s.stamp milliseconds)).push 10
+  let line := (line s.settings.format (s.stamp milliseconds)).push 10
   s.push line
+def State.add (s : State) (e : Event) (milliseconds : Nat) : State := s.addLine e.line milliseconds
 
 theorem State.push_fits (s : State) (line : ByteArray) (h : s.waiting.size ≤ s.settings.most) :
     (s.push line).waiting.size ≤ (s.push line).settings.most := by
@@ -315,17 +352,17 @@ theorem State.push_fits (s : State) (line : ByteArray) (h : s.waiting.size ≤ s
   · exact h
 theorem State.at_same (s : State) (n : Nat) : (s.at n).waiting = s.waiting ∧ (s.at n).settings = s.settings := by simp only [State.at]; split <;> simp
 /-- What waits never gets longer than `most`. -/
-theorem State.add_fits (s : State) (e : Event) (milliseconds : Nat) (h : s.waiting.size ≤ s.settings.most) :
-    (s.add e milliseconds).waiting.size ≤ (s.add e milliseconds).settings.most := by
+theorem State.add_fits (s : State) (line : Format → String → ByteArray) (milliseconds : Nat) (h : s.waiting.size ≤ s.settings.most) :
+    (s.addLine line milliseconds).waiting.size ≤ (s.addLine line milliseconds).settings.most := by
   have same := s.at_same milliseconds
-  simp only [State.add]; split
+  simp only [State.addLine]; split
   · simpa only [same.1, same.2] using h
   · exact State.push_fits _ _ (by simpa only [same.1, same.2] using h)
 /-- Each line is there or counted as lost. -/
-theorem State.add_counts (s : State) (e : Event) (milliseconds : Nat) :
-    (s.add e milliseconds).lines + (s.add e milliseconds).lost = s.lines + s.lost + 1 := by
+theorem State.add_counts (s : State) (line : Format → String → ByteArray) (milliseconds : Nat) :
+    (s.addLine line milliseconds).lines + (s.addLine line milliseconds).lost = s.lines + s.lost + 1 := by
   have same : (s.at milliseconds).lines = s.lines ∧ (s.at milliseconds).lost = s.lost := by simp only [State.at]; split <;> simp
-  simp only [State.add, State.push]; split
+  simp only [State.addLine, State.push]; split
   · simp only [same.1, same.2]; omega
   · split <;> simp only [same.1, same.2] at * <;> omega
 

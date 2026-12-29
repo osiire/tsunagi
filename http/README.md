@@ -114,7 +114,7 @@ How much there is stands in `.log.conf`, and can change while the program runs:
 - Of a path there are at most 1000 characters, and a method that is not a usual one is `other`. What `welcomeAs` was given is in all these lines too. If it has a `client` of its own, that one counts.
 - The parts with `readHead` have the same lines, but for `readHead` itself if it is `tooLong` or `late`: then there is only the line of the answer.
 - `httpMetrics.keep` has no lines, since Prometheus asks all the time.
-- It costs something: 30,500 short answers a second with both lines, and 42,300 in a program without a log, on one efficiency core of an i9-13900KF.
+- It costs something: 34,200 short answers a second with both lines, and 42,200 in a program without a log, on one efficiency core of an i9-13900KF.
 
 ### Lines of your own
 

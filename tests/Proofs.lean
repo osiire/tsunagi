@@ -41,6 +41,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Decimal.read_text
 #print axioms http.Html.esc_safe
 #print axioms log.Event.line_one
+#print axioms log.Event.lineWith_one
 #print axioms log.State.add_fits
 #print axioms log.State.add_counts
 #print axioms log.take_alone
@@ -70,3 +71,11 @@ open Tsunagi Tsunagi.Core
 #print axioms redis.pauseFor_le
 #print axioms metrics.readLabel_labelChars
 #print axioms metrics.Family.change_fits
+
+-- A line of which a part was written before is the same as one that is written at once, also if the format has changed in between.
+def someFields : List (String × Tsunagi.json.Value) := [("client", .text "a\"b\n"), ("n", .int (-3)), ("l", .list [.null, .bool true])]
+def ownFields : List (String × Tsunagi.json.Value) := [("status", .int 200), ("whole", .bool true)]
+#guard [Tsunagi.log.Format.text, .json].all fun was => [Tsunagi.log.Format.text, .json].all fun is => [[], someFields].all fun first => [[], ownFields].all fun own => [Tsunagi.log.Level.trace, .debug, .info, .warn, .error].all fun level =>
+  let e : Tsunagi.log.Event := { name := "a.b", level, message := "c", fields := own }
+  (e.lineWith (.of first was) is "now").data == (({ e with fields := first ++ own } : Tsunagi.log.Event).line is "now").data
+#guard [0, 7, 42, 999, 1000, 61042].all fun ms => (({} : Tsunagi.log.State).stamp ms) == s!"1970-01-01T00:00:00.{Tsunagi.digits.padded 3 (ms % 1000)}Z"

@@ -302,7 +302,7 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 | Ctrl-C and SIGTERM | `openSignals nextSignal` | `Store/` |
 | the terminal | `openTerminal windowSize rawOn rawOff receive` | `Meter/` |
 | to be careful | `confine harden limitMemory limitOpen limitProcesses limitFileSize limitProcessor nameProcess` | `Status/` |
-| the rest | `random clock clockMilliseconds after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage usageNow` | `Names/`, `Meter/` |
+| the rest | `random clock clockMilliseconds moment after afterMilliseconds now elapsed isOver sleepUntil systemInfo usage usageNow` | `Names/`, `Meter/` |
 
 `waitRead` works for all that something can come from, also for a `child`: it is readable when it has ended.
 

@@ -130,6 +130,8 @@ tsu part readHead (conn : connection, seconds : nat) -> got (conn : owing, reque
   owing.open it=conn
   firstLine
   httpLog.from_
+  httpLog.wanted
+    | no => owing.make it=conn; return got
   httpLog.begins request=asked
   owing.make it=conn
   return got

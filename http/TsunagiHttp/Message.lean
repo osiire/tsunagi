@@ -71,8 +71,8 @@ structure Note where
   /-- When the request was there. `none`: there will be no line. -/
   began : Option Time := none
   /-- What the lines about this request show. -/
-  fields : log.Fields := {}
-instance : log.Spread Note := ⟨(·.fields.all.get)⟩
+  made : log.Made := .nothing
+instance : log.Spread Note := ⟨(·.made.fields)⟩
 
 /-- What the library knows of a request that has no answer yet. -/
 structure Exchange where

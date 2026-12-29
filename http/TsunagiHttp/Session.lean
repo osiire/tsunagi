@@ -50,7 +50,10 @@ tsu function listens (key : nat) -> ok | no reads ending writes listening :=
 tsu function listensNoMore (key : nat) -> ok writes listening :=
   let n := listening.getD key 0
   ok (if n ≤ 1 then listening.erase key else listening.insert key (n - 1))
-tsu function lastOne (now : Exchange) -> ok (now : Exchange) reads ending := ok (if ending then { now with stays := false } else now)
+/-- a request that is there. `logged`: the access log wants to know. Both in one, as it is asked at each request -/
+tsu function lastOne (now : Exchange) -> ok (now : Exchange) | logged (now : Exchange) reads ending, log.state :=
+  let now := if ending then { now with stays := false } else now
+  if httpLog.wantedIn state then logged now else ok now
 tsu function endNow -> ok (key : nat, keys : Keys) reads listening writes ending := ok endKey (listening.toList.map (·.1)) true
 tsu function nextKey (keys : Keys) -> yes (key : nat, keys : Keys) | none := match keys with | k :: l => yes k l | [] => none
 tsu function anybody (tasks : nat) -> yes | no := if tasks == 0 then no else yes
@@ -298,7 +301,11 @@ tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : o
   nothingSeen
   repeat
     requestIn
-      | ok => lastOne; httpLog.begins; owing.make it=conn; return got
+      | ok =>
+        lastOne
+          | logged => httpLog.begins
+        owing.make it=conn
+        return got
       | bad => statusOf; peerOf; httpLog.refused; nobody; sayNo; return over
     net.receiveBy most=16384
       | eof => justGone; net.close; return over
