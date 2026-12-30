@@ -124,6 +124,8 @@ syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
 syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig (&" apart")? ppLine tsuBlock : command
 /-- How many threads there are for what is done `apart`. It is 4 if nothing is said. -/
 syntax (name := tsuThreads) (docComment)? "tsu " &"threads " num : command
+/-- `tsu main` of this file, or of one that takes it, writes no `main`, but `tsuMain`. So a file for each way to build can say `def main := tsuMain` or `tsu functions`. -/
+syntax (name := tsuWithout) "tsu " &"without " &"main" : command
 syntax (name := tsuMain) (docComment)? "tsu " &"main" (ppSpace tsuCtx)? ppLine tsuBlock : command
 
 /-! ## Names and types -/
@@ -705,6 +707,8 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   s!"({quote name}, (⟨⟨{ctxText sig.needs}, [{", ".intercalate (sig.outs.map fun (o, Γ) => s!"({quote o}, {ctxText Γ})")}]⟩, {
     ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' a} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl⟩ : _root_.Tsunagi.Core.Fn tsuTypes))"
 
+@[command_elab tsuWithout] def elabWithout : CommandElab := fun _ => do
+  elabCommand (← `(public def $(mkIdent `_root_.tsuWithoutMain) : _root_.Unit := ()))
 @[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
   unless (← getEnv).header.isModule do throwErrorAt x "write `module` in the first line of the file. Without it, all of Lean would be in the program"
@@ -737,9 +741,8 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   let g := mkIdent `tsuGraph; let f := mkIdent `tsuFunctions
   elabCommand (← `(public def $g : _root_.String := $(Syntax.mkStrLit p.text)))
   elabCommand (← `(public def $f : _root_.List (_root_.String × _root_.Tsunagi.Core.Fn $t) := [$own,*]))
-  -- A trial: `tsu functions` in another file makes the `main` then.
-  if (← getEnv).contains `tsuNoMain then return
-  elabCommand (← `(public def $(mkIdent `main) : _root_.IO _root_.UInt32 :=
+  let name := if (← getEnv).contains `tsuWithoutMain then `tsuMain else `main
+  elabCommand (← `(public def $(mkIdent name) : _root_.IO _root_.UInt32 :=
     _root_.Tsunagi.Core.serveText $t $f $(← term (ctxText cells)) $init $g))
 end Tsunagi.Core
 end

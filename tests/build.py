@@ -4,14 +4,14 @@ import contextlib, fcntl, os, re, shutil, subprocess, tempfile, threading, time
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/..")
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp\npublic section\nopen Tsunagi\n"
 ENV = {**os.environ, "PATH": f"{ROOT}/.toolchain/lean-{open(ROOT + "/lean-toolchain").read().split(":v")[1].strip()}-linux/bin:" + os.environ["PATH"], "LEAN_NUM_THREADS": "1"}
-def functions(parts, text):
+def functions(parts, text, more=""):
     """The program in two files: its parts, and `main` made of functions."""
     lines = text.split("\n"); last = max(i for i, l in enumerate(lines) if l.startswith(("import ", "public import "))) + 1
     if lines[last:last + 1] and lines[last].startswith("/-!"):
         while "-/" not in lines[last]: last += 1
         last += 1
-    lines.insert(last, "public def _root_.tsuNoMain : Unit := ()")
-    return "\n".join(lines), f"module\npublic import {parts}\npublic import Tsunagi.Run.Once\nimport Tsunagi.Functions\ntsu functions\npublic def main : IO UInt32 := do runs; return 0\n"
+    lines.insert(last, "tsu without main")
+    return "\n".join(lines), f"module\npublic import {parts}\n{more}public import Tsunagi.Run.Once\nimport Tsunagi.Functions\ntsu functions\n"
 @contextlib.contextmanager
 def slot():
     """To make functions takes much memory, so only three programs at a time, of all tests together."""

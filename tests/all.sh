@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18304 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18305 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -25,6 +25,7 @@ cd "$d/p" || exit 1
 sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch/Main.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
 port() { sed -i "s/$2/$3/" "$1.lean"; }
 port Files/Main 18080 18220; port Web/Main 18084 18263; port Shelf/Main 18093 18296; port Proxy/Main 18080 18222; port Proxy/Main 18081 18223; port Visits/Main 18080 18224; port Store/Main 18086 18235; port Memo/Pages 18088 18231; port Measured/Main 18095 18298; port Measured/Main 18096 18299; port Site/Main '1808\([0-2]\)' '1806\1'
+# With `FUNCTIONS=1` all programs are made by `tsu functions`. That takes long and some GB of memory, so it is only for changes there and in `Tsunagi/Run/`.
 if [ -n "$FUNCTIONS" ]; then (cd "$root" && $low lake build Tsunagi.Functions && python3 -B tests/functions.py "$d/p") || { echo "FAIL functions"; exit 1; }; fi
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
@@ -67,6 +68,7 @@ run headers python3 -B tests/headers.py
 run readjson python3 -B tests/readjson.py
 run exact python3 -B tests/exact.py
 run refuse python3 -B tests/refuse.py
+run released python3 -B tests/released.py 18305
 run places python3 -B tests/places.py
 run tasks python3 -B tests/network.py 18236
 run store python3 -B tests/store.py "$MADE/store" 18235

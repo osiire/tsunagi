@@ -157,6 +157,16 @@ The first two beside `net/http` of Go 1.25 and Spring Boot 4.2 (Tomcat, virtual 
 
 So this is 60 to 70% as fast as Go. Each number is the median of three runs. Spring Boot was warmed up for at least 10 seconds before each, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. With more cores it may look different: that was not measured.
 
+[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes a faster program of the same text, with a proof that it does the same. It takes some times as long to build, so it is for what is released. With 64 connections, except for the second line, on the same kind of core, the median of four or five runs:
+
+| Answers a second | `tsu main` | `tsu functions` |
+|---|---|---|
+| a short text | 46,300 | 53,800 |
+| a short text, 512 connections | 45,800 | 53,400 |
+| ten objects as JSON | 42,500 | 49,000 |
+| with numbers for Prometheus (`programs/Measured`) | 39,100 | 46,600 |
+| with a line in the log for each (`programs/Calendar`) | 30,700 | 35,600 |
+
 One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 328,000 short texts or 301,000 JSON answers a second. With 512 connections to one process, 99.9% of the short texts come within 13 ms, and if all 512 connect at once, each has its first answer within 0.1 seconds.
 
 ## What is checked, and what is proved

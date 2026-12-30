@@ -353,6 +353,49 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 - `Decimal.read "12.50"` reads a text, and is `none` for all but digits with perhaps a `-` and a point. `a.text` writes it, and what it writes is read as the same (`Decimal.read_text`). `a.whole` is the `Int`, if it is one.
 - In JSON it is a number: `.object [("price", price)]`. `j.asDecimal` reads any number exactly. Browsers calculate with numbers that are only near, so if it must be exact there too, send `price.text`.
 
+## A faster program, for what is released
+
+`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other.
+
+The program stands in a file without a `main` of its own, and two short files say which way it is made:
+
+```lean
+-- App.lean: all as before, with one line more
+tsu without main
+tsu main
+  ..
+```
+```lean
+-- Main.lean: for every day
+module
+public import App
+public def main : IO UInt32 := tsuMain
+```
+```lean
+-- Released.lean: this makes `main` itself
+module
+public import App
+public import Once
+import Tsunagi.Functions
+tsu functions
+```
+```lean
+-- Once.lean: the parts of the libraries, which are made once and not again when your program changes
+module
+public import Tsunagi
+public import TsunagiHttp
+public import Tsunagi.Run.Once
+import Tsunagi.Functions
+tsu once Tsunagi.net Tsunagi.gzip Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
+```
+
+In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`, and `App` and `Once` are the `roots` of a `[[lean_lib]]`.
+
+- `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. All of them are in [`tests/once/Once/`](../tests/once/Once), one file for each package, to copy from. Without `Once.lean` it works as well, but makes all of them again each time.
+- How long it takes: `programs/Calendar/Postgres.lean` is built in about 15 seconds with `tsu main` and in about 90 with `tsu functions`, on slow cores, after its libraries were made. `http` takes about 1.5 minutes once, and all libraries together 5 minutes and some 3 GB of memory.
+- `tsu once` without names makes all parts that were not made yet. It is for the files of a large application, so that they are made side by side. It does not help much after a change: what comes after the changed file is made again.
+- What it writes stands in the namespaces `Tsunagi.Core.Once_..` and `Tsunagi.Core.Released`. `#print axioms Tsunagi.Core.Released.start_at` shows what the proof stands on.
+
 ## Functions, cells, libraries
 
     def twice (n : Nat) : Nat := 2 * n

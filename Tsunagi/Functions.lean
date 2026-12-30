@@ -139,22 +139,16 @@ def fnCode (f slots : String) (args : List String) : String × String :=
   let s := s!"({slots} : Slots W.cells ({f}).cells)"
   let r := s!"(({f}).run {tupleS args} ({s}.open w'.all.cells).1)"
   (r ++ ".1", s!"(\{ w' with all := ⟨{s}.close {r}.2 ({s}.open w'.all.cells).2, w'.all.pools⟩ } : Around P)")
-initialize times : IO.Ref (List (String × Nat × Nat)) ← IO.mkRef []
-initialize texts : IO.Ref (Array String) ← IO.mkRef #[]
+/-- With `TSU_TIMES` in the environment, that file gets how long each took. -/
 def run (text : String) : CommandElabM Unit := do
-  texts.modify (·.push text)
-  if (← getOptions).getBool `trace.tsuFun then logInfo text
   match Parser.runParserCategory (← getEnv) `command text with
   | .ok s =>
     let a ← IO.monoMsNow
     -- What an editor wants to know of each word would be far too much here, and nobody looks at this text there.
     withEnableInfoTree false (elabCommand s)
-    let b ← IO.monoMsNow
     if let some f ← IO.getEnv "TSU_TIMES" then
-      let h ← IO.FS.Handle.mk f .append; h.putStrLn s!"{b} {b - a} {text.length} {(((text.replace "\n" " ").take 60).toString)}"
-    if b - a > 1500 then logInfo m!"SLOW {b - a} ms: {(text.take 160).toString}"
-    let kind := ((text.splitOn "_").headD "").trimAscii.toString
-    times.modify fun l => if l.any (·.1 == kind) then l.map fun (k, n, t) => if k == kind then (k, n + 1, t + (b - a)) else (k, n, t) else (kind, 1, b - a) :: l
+      let b ← IO.monoMsNow
+      (← IO.FS.Handle.mk f .append).putStrLn s!"{b} {b - a} {text.length} {(((text.replace "\n" " ").take 60).toString)}"
   | .error e => throwError "{e}\n{text}"
 
 /-! ## Parts that were made once -/
@@ -435,7 +429,8 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   let write (text : String) := run (place.text text)
   let plain (text : String) := run text
   for t in startsS do plain t
-  plain s!"namespace {space}"
+  -- Inside of `Tsunagi.Core`, so that no name of the program comes before one of ours.
+  plain s!"namespace Tsunagi.Core.{space}"
   plain "variable {T : Types} {W : World T} {P : Prog T} {N : Nat → Nat}"
   for i in here do write s!"@[reducible] def sig_{i} : Sig := {sigText bodies[i]!.sig}"
   -- What the library must be told.
@@ -645,7 +640,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     write s!"theorem doesstep_{p}{knows} : ∀ c i j env w, fs_{p} c i (j + ({head} i).toNat) env w = nodeOf (C c) (body_{p}.block i) (goOf (fs_{p} c) j) env w := fun c i => (steps_{p} C hC c).all i (Nat.zero_le _)"
     write s!"theorem doessame_{p} : ∀ (n : Nat) (e' : Env tsuTypes sig_{p}.needs) (w' : Around P), part_{p} n{spaced (fields "e'" needs)} w' = goOf (fs_{p} n) n body_{p}.entry.target (body_{p}.entry.fits.run e') w' := fun _ _ _ => same%"
     write s!"theorem does_{p}{knows} : Does body_{p} C ({partOf p}) := ⟨fs_{p}, {head}, {rank}, doeszero_{p}, doesstep_{p} C hC, falls_{p}, doessame_{p}⟩"
-  plain s!"end {space}"
+  plain s!"end Tsunagi.Core.{space}"
   plain "end"
   return { space, keys, parts := mine.map fun n => (n, needsOf (p.bodies.findIdx (·.name == n))) }
 
@@ -678,6 +673,8 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
 
 /-- The parts of the program, and then all of them joined. Only this knows the numbers. -/
 def functions (ref : Syntax) : CommandElabM Unit := do
+  if (← getEnv).contains `main then throwErrorAt ref "there is a `main` already. Write `tsu without main` before `tsu main`, so that this can make it"
+  unless (← known).any (·.name == "main") do throwErrorAt ref "there is no `tsu main` in the files that this one takes"
   let l := reached (← known)
   let before := (madeOnce.getState (← getEnv)).toList
   let c ← collect ref l false
@@ -692,6 +689,7 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   let run (text : String) := run (text.replace "tsuTypes" "allTypes")
   let write (text : String) := run (({ names, parts := bodies.map (·.name), made := places } : Place).text text)
   for t in startsS do run t
+  run "namespace Tsunagi.Core.Released"
   run s!"abbrev allTypes : Tsunagi.Core.Types := [{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
   for (b, i) in bodies.zipIdx do run s!"@[reducible] def sig_{i} : Sig := {sigText b.sig}"
   let states := names.states.filterMap (·.state); let duties := names.duties.map (·.duty); let pools := names.pools.map (·.pool)
@@ -731,9 +729,9 @@ def functions (ref : Syntax) : CommandElabM Unit := do
 def start : Live P := live P (as% {partOf main}) (as% part_{main}_same) 4611686018427387904"
   run "theorem start_at : start.at = P.start := live_at .."
   run "def runs : IO Unit := P.run cells0 start"
+  run "public def _root_.main : IO UInt32 := do runs; return 0"
+  run "end Tsunagi.Core.Released"
   run "end"
-  for (k, n, t) in ← times.get do logInfo m!"{t} ms, {n} times: {(k.take 40).toString}"
-  logInfo m!"{order.size} parts, {mine.length} of them written here, {(all.toList.map (·.1.size)).sum} nodes"
 
 elab "tsu " &"functions" : command => do functions (← getRef)
 elab "tsu " &"once" : command => do onceRest (← getRef)
