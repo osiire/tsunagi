@@ -420,6 +420,14 @@ def orderOf (all : Array (Array Made × Array Ctx × Out)) : Array Nat := Id.run
     if order.size == before then break
   return order
 
+/-- `on25` and so on, as `on24` in `Tsunagi/Run/Functions.lean`. So many outcomes are rare, so each file makes those that it needs. -/
+def onS (n : Nat) : List String :=
+  let each (sep : String) (f : Nat → String) := sep.intercalate ((List.range n).map f)
+  let rest (f : Nat → String) := String.join ((List.range (n - 1)).map fun i => " " ++ f (i + 1))
+  let sig := "{α : Type 1} {needs : Ctx} {" ++ each " " (s!"a{·}") ++ "} (d : Did T ⟨needs, [" ++ each ", " (s!"a{·}") ++ "]⟩)"
+  [s!"@[inline] def on{n} {sig} {each " " fun i => s!"(f{i} : Env T a{i}.2 → α)"} : α := onFirst d f0 fun d => on{n - 1} d{rest (s!"f{·}")}",
+   s!"theorem on{n}_eq {sig} {each " " fun i => "{f" ++ toString i ++ " : Env T a" ++ toString i ++ ".2 → α}"} \{g : Did T ⟨needs, [{each ", " (s!"a{·}")}]⟩ → α} {each " " fun i => s!"(h{i} : ∀ e, f{i} e = g ⟨⟨{i}, Nat.le_of_ble_eq_true rfl⟩, e⟩)"} : on{n} d {each " " (s!"f{·}")} = g d := onFirst_eq d h0 fun d => on{n - 1}_eq d (g := fun d => g (onUp d)){rest (s!"h{·}")}"]
+
 /-- Writes these parts in a namespace. All others that they ask for are already there. -/
 def writeParts (space : String) (mine : List String) (l : List Item) (c : Collected) (order : Array Nat) (places : Array (String × Nat)) : CommandElabM Made' := do
   let { names, fns, cells, p, fnSigs, fnCells, usedFns, usedActs, all } := c
@@ -433,6 +441,8 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   plain s!"namespace Tsunagi.Core.{space}"
   plain "variable {T : Types} {W : World T} {P : Prog T} {N : Nat → Nat}"
   for i in here do write s!"@[reducible] def sig_{i} : Sig := {sigText bodies[i]!.sig}"
+  let most := here.foldl (fun n i => all[i]!.1.foldl (fun n m => max n m.outs.length) n) 0
+  for n in [25:most + 1] do for t in onS n do plain t
   -- What the library must be told.
   let nameOf (i : Nat) := bodies[i]!.name
   let stateName (k : Nat) := (names.states[k]?.map (·.name)).getD ""
@@ -575,7 +585,8 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
         | .apart k => s!"({apartText k m m.args}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
         | .act => s!"(Tsunagi.Fun.act (P := P) {m.sigName} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
         | .other _ => s!"({otherText m (tupleS m.args)}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes {m.sigName})" "x'.1"}"
-      write s!"{if ways i ≤ 1 then "@[inline] " else ""}def node_{p}_{i} (c' : Nat){params}{binders ctxs[i]!} (w' : Around P) : {ret} :=\n  {code}"
+      -- A head is only used by its loop. Inside of it a loop calls itself at once, and C goes round without using up the stack.
+      write s!"{if isHead i || ways i ≤ 1 then "@[inline] " else ""}def node_{p}_{i} (c' : Nat){params}{binders ctxs[i]!} (w' : Around P) : {ret} :=\n  {code}"
     match heads with
     | [] => pure ()
     | [h] => write s!"def loop_{p}_{h} (c' : Nat) : Nat → {arrows ctxs[h]!}Around P → {ret}
@@ -644,11 +655,15 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   plain "end"
   return { space, keys, parts := mine.map fun n => (n, needsOf (p.bodies.findIdx (·.name == n))) }
 
+/-- What is written is public, so what it is made of has to be that too. -/
+def canWrite (ref : Syntax) : CommandElabM Unit := do
+  unless ((← getEnv).setExporting true).contains ``Does do throwErrorAt ref "write `public import Tsunagi.Run.Once` at the top of the file"
+
 /-- Where each part was made, or will be under `space`. -/
 def placesOf (ref : Syntax) (made : List Made') (space : String) (mine : List String) (names : List String) : CommandElabM (Array (String × Nat)) :=
   names.toArray.mapM fun n => do
     if let some i := mine.idxOf? n then return (space, i)
-    let some x := made.findSome? fun m => (m.parts.findIdx? (·.1 == n)).map (m.space, ·) | throwErrorAt ref "this needs {n}, so write `tsu once {homeOf n}` before"
+    let some x := made.findSome? fun m => (m.parts.findIdx? (·.1 == n)).map (m.space, ·) | throwErrorAt ref "this needs {n}, so write `tsu once {written (homeOf n)}` before"
     return x
 
 def makeOnce (ref : Syntax) (space : String) (mine : List String) : CommandElabM Unit := do
@@ -660,12 +675,14 @@ def makeOnce (ref : Syntax) (space : String) (mine : List String) : CommandElabM
   modifyEnv (madeOnce.addEntry · m)
 
 def once (ref : Syntax) (home : String) : CommandElabM Unit := do
-  let mine := (← known).filterMap fun | .part n .. => if homeOf n == home then some n else none | _ => none
+  canWrite ref
+  let mine := (← known).filterMap fun | .part n .. => if written (homeOf n) == home then some n else none | _ => none
   if mine.isEmpty then throwErrorAt ref "there is no part of {home}"
   makeOnce ref (spaceOf home) mine
 
 /-- All that nobody made yet, for the files of an application: their parts call each other without regard to the namespace. -/
 def onceRest (ref : Syntax) : CommandElabM Unit := do
+  canWrite ref
   let before := (madeOnce.getState (← getEnv)).toList
   let mine := (← known).filterMap fun | .part n .. => if n == "main" || before.any (·.parts.any (·.1 == n)) then none else some n | _ => none
   if mine.isEmpty then throwErrorAt ref "all parts were made already"
@@ -673,8 +690,7 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
 
 /-- The parts of the program, and then all of them joined. Only this knows the numbers. -/
 def functions (ref : Syntax) : CommandElabM Unit := do
-  if (← getEnv).contains `main then throwErrorAt ref "there is a `main` already. Write `tsu without main` before `tsu main`, so that this can make it"
-  unless (← known).any (·.name == "main") do throwErrorAt ref "there is no `tsu main` in the files that this one takes"
+  canMakeMain ref; canWrite ref
   let l := reached (← known)
   let before := (madeOnce.getState (← getEnv)).toList
   let c ← collect ref l false

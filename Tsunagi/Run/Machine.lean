@@ -182,7 +182,7 @@ def Machine.take : Machine P → Bool → Turn P (Live P) → Talk (Next P)
           none, todo, knock, ears, told, futures, came⟩
       | .exit status => .done (.exit status)
 
-/-- One node after the other, but not without end: a task that only calculates comes back here. -/
+/-- One node after the other, but in the graph not without end, so that each step of it is known to end. The same task goes on then: others have their turn only when it waits. -/
 def Machine.run : Machine P → Live P × Bool → Talk (Next P)
   | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, (a, counts) =>
     (Live.turns epoll id server.isSome all a).bind fun (all, turn) =>

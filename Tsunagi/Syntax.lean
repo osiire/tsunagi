@@ -124,8 +124,10 @@ syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
 syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig (&" apart")? ppLine tsuBlock : command
 /-- How many threads there are for what is done `apart`. It is 4 if nothing is said. -/
 syntax (name := tsuThreads) (docComment)? "tsu " &"threads " num : command
-/-- `tsu main` of this file, or of one that takes it, writes no `main`, but `tsuMain`. So a file for each way to build can say `def main := tsuMain` or `tsu functions`. -/
+/-- `tsu main` of this file, or of one that takes it, writes no `main`, but `tsuMain`. So a file for each way to build can say `tsu graph` or `tsu functions`. -/
 syntax (name := tsuWithout) "tsu " &"without " &"main" : command
+/-- Makes `main` of a program with `tsu without main`: the one that goes through its graph. It looks once more at what is in the program, as this file may take more than the other. -/
+syntax (name := tsuByGraph) "tsu " &"graph" : command
 syntax (name := tsuMain) (docComment)? "tsu " &"main" (ppSpace tsuCtx)? ppLine tsuBlock : command
 
 /-! ## Names and types -/
@@ -286,7 +288,7 @@ partial def wrongIn (all : List Name) (todo : List Name) : CommandElabM (List St
     seen := seen.insert n
     if n == ``sorryAx then out := "it uses `sorry`" :: out; continue
     if [``dbgTrace, ``dbgTraceVal, ``dbgTraceIfShared, ``dbgSleep, ``dbgStackTrace].contains n then out := s!"it uses `{n}`" :: out; continue
-    if [``Outside.given, ``Prog.start, ``Prog.boot, `Tsunagi.Outside.mk, `Tsunagi.Place.mk].contains (privateToUserName n) then
+    if [``Outside.given, ``mainEnv, `Tsunagi.Fun.live, ``Prog.start, ``Prog.boot, `Tsunagi.Outside.mk, `Tsunagi.Place.mk].contains (privateToUserName n) then
       out := "it makes a place out of nothing. Take `outside`, and use `placeOf` or `Place.of`" :: out; continue
     if ours n then continue
     let short := privateToUserName n
@@ -709,15 +711,26 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
 
 @[command_elab tsuWithout] def elabWithout : CommandElab := fun _ => do
   elabCommand (← `(public def $(mkIdent `_root_.tsuWithoutMain) : _root_.Unit := ()))
-@[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
-  let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
-  unless (← getEnv).header.isModule do throwErrorAt x "write `module` in the first line of the file. Without it, all of Lean would be in the program"
+/-- What would be in the program, or done by it, without anybody having looked at it. For the file that makes `main`, since only that takes all others. -/
+def onlyChecked (ref : Syntax) : CommandElabM Unit := do
   let env ← getEnv
+  unless env.header.isModule do throwErrorAt ref "write `module` in the first line of the file. Without it, all of Lean would be in the program"
   let early := "It would do things before the program begins, and nobody checks them"
   for m in env.header.moduleNames do
-    unless trusted m do if ← beginsEarly m then throwErrorAt x "the file {m} has an `initialize`. {early}"
+    unless trusted m do if ← beginsEarly m then throwErrorAt ref "the file {m} has an `initialize`. {early}"
   for a in [regularInitAttr, builtinInitAttr] do
-    unless (a.ext.getState env).2.isEmpty do throwErrorAt x "this file has an `initialize`. {early}"
+    unless (a.ext.getState env).2.isEmpty do throwErrorAt ref "this file has an `initialize`. {early}"
+/-- The same for a file that comes after `tsu main`. -/
+def canMakeMain (ref : Syntax) : CommandElabM Unit := do
+  onlyChecked ref
+  if (← getEnv).contains `main then throwErrorAt ref "there is a `main` already. Write `tsu without main` before `tsu main`, so that this can make it"
+  unless (← known).any (·.name == "main") do throwErrorAt ref "there is no `tsu main` in the files that this one takes"
+@[command_elab tsuByGraph] def elabByGraph : CommandElab := fun stx => do
+  canMakeMain stx
+  elabCommand (← `(public def $(mkIdent `_root_.main) : _root_.IO _root_.UInt32 := $(mkIdent `_root_.tsuMain)))
+@[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
+  onlyChecked x
   let needs ← readVars needs
   unless ["", "outside: outside"].contains needs do throwErrorAt x "`main` can only ask for `(outside : outside)`"
   addPart x "main" needs [] b

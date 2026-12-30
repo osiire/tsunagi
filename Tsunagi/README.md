@@ -355,7 +355,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 
 ## A faster program, for what is released
 
-`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other.
+`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)).
 
 The program stands in a file without a `main` of its own, and two short files say which way it is made:
 
@@ -369,13 +369,14 @@ tsu main
 -- Main.lean: for every day
 module
 public import App
-public def main : IO UInt32 := tsuMain
+tsu graph
 ```
 ```lean
 -- Released.lean: this makes `main` itself
 module
 public import App
 public import Once
+public import Tsunagi.Run.Once
 import Tsunagi.Functions
 tsu functions
 ```
@@ -391,7 +392,7 @@ tsu once Tsunagi.net Tsunagi.gzip Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
 
 In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`, and `App` and `Once` are the `roots` of a `[[lean_lib]]`.
 
-- `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. All of them are in [`tests/once/Once/`](../tests/once/Once), one file for each package, to copy from. Without `Once.lean` it works as well, but makes all of them again each time.
+- `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. All of them are in [`tests/once/Once/`](../tests/once/Once), one file for each package, to copy from. Without `Once.lean` and its `import` it works as well, but makes all of them again each time.
 - How long it takes: `programs/Calendar/Postgres.lean` is built in about 15 seconds with `tsu main` and in about 90 with `tsu functions`, on slow cores, after its libraries were made. `http` takes about 1.5 minutes once, and all libraries together 5 minutes and some 3 GB of memory.
 - `tsu once` without names makes all parts that were not made yet. It is for the files of a large application, so that they are made side by side. It does not help much after a change: what comes after the changed file is made again.
 - What it writes stands in the namespaces `Tsunagi.Core.Once_..` and `Tsunagi.Core.Released`. `#print axioms Tsunagi.Core.Released.start_at` shows what the proof stands on.
@@ -409,7 +410,7 @@ In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`
 - A `cell` is a value that all tasks share. Only functions that name it can see it.
 - A `function` is a Lean function as an operation. Each outcome is a function in it, which takes what it gives and then the new values of the cells in `writes`. After `->` come the outcomes, then `apart` if another thread is to do it, `reads a, b`, `writes c` and `steps 1000`, if wanted: it limits how long the function may run. A cell in `writes` can be read as well, so name it only there. With `steps` it is a `Work`: use `do`, `Work.spend` and `return`, and it has one more outcome, `tooLong`.
 - A function `next` is the Lean function `next.run`: it takes what the function needs, then the cells in `reads` and in `writes`. It gives the outcome (`Sum.inl` for the first, `Sum.inr (Sum.inl ..)` for the second, and so on) and the new cells. So one can prove things about it.
-- What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
+- What a function uses must not have `sorry`, an `axiom`, `unsafe`, `implemented_by`, `extern` or `native_decide`. A program must not have an `initialize`, and nothing may come after `tsu main`. With `tsu without main`, `tsu graph` and `tsu functions` look once more, as their file can take others too. So do not write `main` yourself there. If it uses definitions of another file, that file needs `@[expose] public section`, so that this can be looked at.
 - A macro of Lean can make parts, functions and all else, with `set_option hygiene false in` before it. `tsu plans` in `postgres/TsunagiPostgres/Db.lean` is one. What is wrong in it is shown where it is used.
 - A library is a file whose words stand in a namespace, without `tsu main`. The names get its prefix: `http.sendFile`, the cell `counts.table`. `tsu use counts as shop` takes a library once more, with cells, states and pools of its own. With `with`, something else takes the place of what it uses: `tsu use http as https with net as tlsServer, connection as served` is all that `http/TsunagiHttp/Https.lean` does, but for one part. What does not fit is an error there. Lean types stay what they are, also those of the library that is replaced. Put what serves a client into a namespace, and your program can do the same: `Memo/Postgres.lean` takes the memo program once more, but with the memos in a database. This package has `net` (TCP with the waiting done), `dns`, `log`, `metrics`, `schedule`, and `tls` and `tlsServer` (the same as `net` over TLS). `tsunagi-http` has `http` and `https`, `tsunagi-postgres` has `postgres`, `tsunagi-grpc` has `grpc`, `tsunagi-oidc` has `oidc`, `tsunagi-rabbitmq` has `rmq`, and `tsunagi-redis` has `redis`. `programs/Shared/Counts.lean` (counters in a file) and `programs/Front/Lines.lean` (connections that are used again) are examples of small ones.
 - **The nearest name wins**: first those of your own namespace, then those outside of it, then those of an opened one, and Tsunagi itself comes last. So you may call something `send` or `served`. From there on that name is yours, and `Tsunagi.send` is the operation. What is above it, and the libraries, still mean what they meant. `tsu help send` shows which one a name is. A new operation in Tsunagi therefore breaks no program.
