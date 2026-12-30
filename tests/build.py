@@ -11,7 +11,7 @@ def functions(parts, text):
         while "-/" not in lines[last]: last += 1
         last += 1
     lines.insert(last, "public def _root_.tsuNoMain : Unit := ()")
-    return "\n".join(lines), f"module\npublic import {parts}\npublic import Tsunagi.Run.Functions\nimport Tsunagi.Functions\ntsu functions\npublic def main : IO UInt32 := do runs; return 0\n"
+    return "\n".join(lines), f"module\npublic import {parts}\npublic import Tsunagi.Run.Once\nimport Tsunagi.Functions\ntsu functions\npublic def main : IO UInt32 := do runs; return 0\n"
 @contextlib.contextmanager
 def slot():
     """To make functions takes much memory, so only three programs at a time, of all tests together."""

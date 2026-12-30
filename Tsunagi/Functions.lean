@@ -1,8 +1,14 @@
 module
-public import Tsunagi.Run.Functions
+public import Tsunagi.Run.Once
 public meta import Tsunagi.Syntax
 public meta import Lean.Elab.Command
 /-! `tsu functions`, after `tsu main`: writes the program as a typed graph, each part as plain functions, and for each part the proof that both do the same.
+`tsu once A B`: the same for the parts of these libraries, once for all programs.
+
+A part is always written without the program around it. The numbers that a program gives to types, parts, states and cells are not known there. They come from one function `N`, which finds
+the number by the name. `Keys` says for a library, and `Needs` for one part, that there is at each number what the name says. Only at the end the parts are joined to a program, which gives its own `N`.
+So nothing but that looks at the whole program, and the parts of a library are the same for all.
+
 Nothing here is trusted: what it writes is checked by Lean. -/
 open Lean Elab Command Meta
 public meta section
@@ -92,7 +98,11 @@ def fitsV (any : Bool) : {Γ n : Ctx} → Fits Γ n → List String → List Str
 def fields (e : String) (Γ : Ctx) : List String := (List.range Γ.length).map fun i => e ++ String.join (List.replicate i ".2") ++ ".1"
 def tupleS (l : List String) : String := "(" ++ String.join (l.map (· ++ ", ")) ++ "())"
 
-inductive Kind | act | fn (name slots : String) (cells : Bool) | call (part : Nat) | apart (part : Nat) | other
+/-- What an operation is about, for a library that does not know its number. -/
+inductive About
+  | state (k : Nat) (opens : Bool) | duty (k : Nat) (opens : Bool) | pool (k : Nat) (takes : Bool) | later (word : String) (part : Nat)
+  deriving Inhabited
+inductive Kind | act | fn (name slots : String) (cells : Bool) | call (part : Nat) | apart (part : Nat) | other (about : About)
 structure Out where
   target : Nat ⊕ Nat
   names : Ctx
@@ -115,7 +125,7 @@ structure Made where
   /-- The same from other names of what there is. -/
   argsOf : List String → List String
   outs : List Out
-instance : Inhabited Made := ⟨⟨"", .other, false, false, ⟨[], []⟩, "", "", [], [], [], id, []⟩⟩
+instance : Inhabited Made := ⟨⟨"", .act, false, false, ⟨[], []⟩, "", "", [], [], [], id, []⟩⟩
 
 /-- One of `n` in a tuple. -/
 def at_ (n i : Nat) : String := String.join (List.replicate i ".2") ++ (if i + 1 == n then "" else ".1")
@@ -137,7 +147,8 @@ def run (text : String) : CommandElabM Unit := do
   match Parser.runParserCategory (← getEnv) `command text with
   | .ok s =>
     let a ← IO.monoMsNow
-    elabCommand s
+    -- What an editor wants to know of each word would be far too much here, and nobody looks at this text there.
+    withEnableInfoTree false (elabCommand s)
     let b ← IO.monoMsNow
     if let some f ← IO.getEnv "TSU_TIMES" then
       let h ← IO.FS.Handle.mk f .append; h.putStrLn s!"{b} {b - a} {text.length} {(((text.replace "\n" " ").take 60).toString)}"
@@ -145,6 +156,108 @@ def run (text : String) : CommandElabM Unit := do
     let kind := ((text.splitOn "_").headD "").trimAscii.toString
     times.modify fun l => if l.any (·.1 == kind) then l.map fun (k, n, t) => if k == kind then (k, n + 1, t + (b - a)) else (k, n, t) else (kind, 1, b - a) :: l
   | .error e => throwError "{e}\n{text}"
+
+/-! ## Parts that were made once -/
+
+/-- What a program must say of itself. The first four are for a library, the others for one part. -/
+inductive Key
+  | type (name : String) | state (name : String) | duty (name : String) | pool (name : String)
+  | part (name : String) | goes (name : String) | slots (cells : List String) | needs (name : String)
+  deriving Inhabited, BEq
+/-- Parts that were made once. They stand in the namespace `space`, with their place in `parts` as their number. -/
+structure Made' where
+  space : String
+  keys : List Key
+  parts : List (String × List Key)
+  deriving Inhabited
+initialize madeOnce : SimplePersistentEnvExtension Made' (Array Made') ←
+  registerSimplePersistentEnvExtension { addEntryFn := Array.push, addImportedFn := fun all => all.foldl (init := #[]) fun out l => out ++ l }
+def spaceOf (home : String) : String := "Once_" ++ home.replace "." "_"
+/-- The number by which `N` knows a name. Two names with the same one would only be an error. -/
+def idOf (kind name : String) : Nat := (hash (kind ++ " " ++ name)).toNat % 4611686018427387904
+
+/-- Where a text is written, and so what the names and numbers in it become. -/
+structure Place where
+  names : Names := {}
+  /-- The parts, by number, and where each of them was made: the namespace and the number in it. -/
+  parts : Array String := #[]
+  made : Array (String × Nat) := #[]
+  /-- The namespace that is written now, or nothing if it is the program that joins them. -/
+  here : Option String := none
+  /-- The part that is written now, and in which field it has what another part needs. -/
+  part : Nat := 0
+  field : Nat → String := fun _ => ""
+
+def kindsN := ["sig", "ctx", "ctxs"]
+def kindsF := ["fn", "run"]
+def kindsW := ["op", "block", "body"]
+def kindsP := ["node", "loop", "loops", "part", "table", "fs", "step", "zeros", "steps", "falls", "Knows", "doeszero", "doesstep", "doessame", "does"]
+def digits (s : String) : Option Nat := if s.isEmpty then none else s.toNat?
+/-- `node_3_1` as its kind and its numbers. -/
+def tokenOf (x : String) : Option (String × List Nat) := match x.splitOn "_" with
+  | [k, a] => (digits a).map fun a => (k, [a])
+  | [k, a, b] => (digits a).bind fun a => (digits b).map fun b => (k, [a, b])
+  | _ => none
+
+/-- One name in a text. `def_`: it is defined here. `inside`: the kind of what is defined around it. -/
+def Place.name (c : Place) (def_ : Bool) (inside x : String) : String := Id.run do
+  let parts := x.splitOn "."
+  let head := parts.headD ""; let tail := String.join ((parts.drop 1).map ("." ++ ·))
+  if c.here.isSome then
+    if head == "tsuTypes" then return "T" ++ tail
+    if head == "W" then return (if kindsP.contains inside then "P.world" else "W") ++ tail
+  let some (kind, numbers) := tokenOf head | return x
+  let isN := kindsN.contains kind; let isF := kindsF.contains kind; let isP := kindsP.contains kind
+  unless isN || isF || isP || kindsW.contains kind do return x
+  let some here := c.here |
+    if isN || def_ || isF then return x
+    let (space, n) := c.made[numbers[0]!]!
+    return s!"({space}.{"_".intercalate (kind :: toString n :: (numbers.drop 1).map toString)}{if isP then " (P := P)" else ""} needs_{numbers[0]!}){tail}"
+  -- Functions and operations have numbers of their own.
+  let own := isF || kind == "op"
+  let (space, n) := if own then (here, numbers[0]!) else c.made[numbers[0]!]!
+  let named := "_".intercalate (kind :: toString n :: (numbers.drop 1).map toString)
+  if def_ then return named ++ (if isN then " (N : Nat → Nat)" else if isF then " (k : Keys W N)" else s!" (k : Needs_{(c.made[c.part]!).2} {if isP then "P.world" else "W"} N)")
+  let named := if space == here then named else space ++ "." ++ named
+  return s!"({named} {if isN then "N" else if isF then (if kindsF.contains inside then "k" else "k.k") else if own || numbers[0]! == c.part then "k" else "k." ++ c.field numbers[0]!}){tail}"
+
+/-- The number after `Val.own` and the like, as the name behind it. -/
+def Place.number (c : Place) (word : String) (n : Nat) : String :=
+  if c.here.isNone then toString n else
+    let id (kind : String) (x : Option String) := s!"(N {idOf kind (x.getD "")})"
+    if word.endsWith "Val.own" then id "type" c.names.types[n]?
+    else if word.endsWith "Res.own" then id "state" (c.names.states[n]?.map (·.name))
+    else if word.endsWith "Ty.duty" then id "duty" (c.names.duties[n]?.map (·.name))
+    else id "part" c.parts[n]?
+
+/-- Goes through a text and leaves alone what is in quotes. -/
+def Place.text (c : Place) (s : String) : String := Id.run do
+  let l := s.toList.toArray
+  let letter (x : Char) := x.isAlphanum || x == '_' || x == '.' || x == '\''
+  let mut out := ""; let mut i := 0; let mut last := ""; let mut inside := ""
+  for _ in [0:l.size] do
+    if i ≥ l.size then break
+    let x := l[i]!
+    if x == '"' || x == '«' then
+      let close := if x == '"' then '"' else '»'
+      let mut j := i + 1
+      for _ in [0:l.size] do
+        if j ≥ l.size || l[j]! == close then break
+        j := if x == '"' && l[j]! == '\\' then j + 2 else j + 1
+      out := out ++ String.ofList (l.extract i (j + 1)).toList; i := j + 1; last := ""
+    else if letter x then
+      let mut j := i
+      for _ in [0:l.size] do if j < l.size && letter l[j]! then j := j + 1 else break
+      let word := String.ofList (l.extract i j).toList
+      let defines := ["def", "abbrev", "theorem", "structure"].contains last
+      if defines then inside := ((tokenOf word).map (·.1)).getD inside
+      let isNumber := word.toNat?.isSome && ["Val.own", "Res.own", "Ty.later", "Ty.duty"].any fun e => last.endsWith e
+      out := out ++ (if isNumber then c.number last word.toNat! else c.name defines inside word)
+      last := word; i := j
+    else
+      out := out.push x; i := i + 1
+      unless x == ' ' do last := ""
+  return out
 
 /-- What is reached from these names. -/
 def reachedFrom (start : List String) (l : List Item) : List Item := Id.run do
@@ -216,20 +329,20 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
         let part := (n.op.dropEnd word.length).toString
         if n.op.endsWith word && apart.contains part then if let some k := index part then
           let s := f bodies[k]!.sig k
-          cands := cands ++ [(s!"{word} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl{if word == ".forget" then "" else " rfl"}", .other, s, s!"({sigText s} : Sig)")]
+          cands := cands ++ [(s!"{word} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl{if word == ".forget" then "" else " rfl"}", .other (.later word k), s, s!"({sigText s} : Sig)")]
       for (s, k) in p.names.states.zipIdx do if let some t := s.state then
-        if n.op == s.name ++ ".make" then cands := cands ++ [(s!".make ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other, t.making k, s!"({sigText (t.making k)} : Sig)")]
-        if n.op == s.name ++ ".open" then cands := cands ++ [(s!".open_ ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other, t.opening k, s!"({sigText (t.opening k)} : Sig)")]
+        if n.op == s.name ++ ".make" then cands := cands ++ [(s!".make ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.state k false), t.making k, s!"({sigText (t.making k)} : Sig)")]
+        if n.op == s.name ++ ".open" then cands := cands ++ [(s!".open_ ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.state k true), t.opening k, s!"({sigText (t.opening k)} : Sig)")]
       for (s, k) in p.names.duties.zipIdx do
         let t := s.duty
-        if n.op == s.name ++ ".make" then cands := cands ++ [(s!".owe ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other, t.making k, s!"({sigText (t.making k)} : Sig)")]
-        if n.op == s.name ++ ".open" then cands := cands ++ [(s!".settle ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other, t.opening k, s!"({sigText (t.opening k)} : Sig)")]
+        if n.op == s.name ++ ".make" then cands := cands ++ [(s!".owe ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.duty k false), t.making k, s!"({sigText (t.making k)} : Sig)")]
+        if n.op == s.name ++ ".open" then cands := cands ++ [(s!".settle ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.duty k true), t.opening k, s!"({sigText (t.opening k)} : Sig)")]
       for (s, k) in p.names.pools.zipIdx do
         let t := s.pool
         let pool := s!"(p := ⟨{q t.home}, {reprStr t.res}, {t.most}⟩)"
         let seat := String.join (List.replicate k "(.skip ") ++ ".here" ++ String.join (List.replicate k ")")
-        if n.op == s.name ++ ".put" then cands := cands ++ [(s!".put {pool} {seat} rfl", .other, t.putting, s!"({sigText t.putting} : Sig)")]
-        if n.op == s.name ++ ".take" then cands := cands ++ [(s!".take {pool} {seat} rfl", .other, t.taking, s!"({sigText t.taking} : Sig)")]
+        if n.op == s.name ++ ".put" then cands := cands ++ [(s!".put {pool} {seat} rfl", .other (.pool k false), t.putting, s!"({sigText t.putting} : Sig)")]
+        if n.op == s.name ++ ".take" then cands := cands ++ [(s!".take {pool} {seat} rfl", .other (.pool k true), t.taking, s!"({sigText t.taking} : Sig)")]
       for ((x, ⟨s, _⟩), k) in acts.zipIdx do if x == n.op then cands := cands ++ [(s!".act act_{k}", .act, s, s!"act_{k}")]
       let name (x : String) := match n.args.lookup x with | some (.var y) => y | _ => x
       let mut done := false
@@ -276,72 +389,171 @@ def shapeOf (made : Array Made) (entry : Out) : (Nat → List Nat) × Array Nat 
 
   return (targets, nodes, heads)
 
-elab "tsu " &"functions" : command => do
-  let ref ← getRef
-  let l := reached (← known)
-  let { names, fns, cells, p, fnSigs, fnCells, usedFns, usedActs, all } ← collect ref l false
+/-- A function of a library where the numbers of the types are not known: at each value that has a type of its own the equation of `Keys` is used, which costs nothing when it runs. -/
+def wrappedOnce (type : Nat → String) (cells : Ctx) (sig : Sig) (lean : String) (reads writes : List String) : String :=
+  let vars (p : String) (n : Nat) := (List.range n).map (s!"{p}{·}")
+  let a := vars "a" sig.needs.length; let r := vars "r" reads.length; let w := vars "w" writes.length; let n := vars "n" writes.length
+  let tyOf (c : String) : Ty := (cells.lookup c).getD (.val .nat)
+  let cast (way : String) (t : Ty) (x : String) := match t with | .val (.own i) => s!"({type i}.{way} {x})" | _ => x
+  let into (Γ : List Ty) (l : List String) := (Γ.zip l).map fun (t, x) => cast "mp" t x
+  let call := " ".intercalate (s!"_root_.{(underDot lean `run)}" :: into (sig.needs.map (·.2)) a ++ into (reads.map tyOf) r ++ into (writes.map tyOf) w)
+  let after := tupleS (r ++ (writes.zip n).map fun (c, x) => cast "mpr" (tyOf c) x)
+  let arms := sig.outs.zipIdx.map fun ((_, Γ), i) =>
+    let g := if Γ.any fun | (_, .val (.own _)) => true | _ => false then tupleS ((Γ.zip (fields "g" Γ)).map fun ((_, t), x) => cast "mpr" t x) else "g"
+    (s!" | ({inject sig.outs.length i "g"}, {tuple' n}, ()) => (⟨{i}, {g}⟩, {after})").replace ", ()) => " ", _) => "
+  s!"fun {tuple' a} {tuple' (r ++ w)} => match {call} with{String.join arms}"
+
+/-- What there is for each number, as a tree, so that it is found with few comparisons. -/
+partial def treeS (none_ : String) (l : Array (Nat × String)) : String :=
+  if l.size == 0 then none_ else if l.size == 1 then l[0]!.2 else
+    let m := l.size / 2
+    s!"(bif Nat.ble {l[m]!.1} h then {treeS none_ (l.extract m l.size)} else {treeS none_ (l.extract 0 m)})"
+def tableS (l : List String) : String := s!"⟨#[{", ".intercalate (l.zipIdx.map fun (x, i) => s!"⟨⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩, {x}⟩")}], rfl, right_of rfl⟩"
+def targetS : Nat ⊕ Nat → String | .inl i => s!".node ⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩" | .inr i => s!".exit ⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩"
+def fieldS : Option (String × Val) → String | none => "none" | some (x, v) => s!"some ({q x}, {reprStr v})"
+def startsS : List String := ["@[expose] public section", "open Tsunagi.Core Tsunagi.Fun", "set_option maxRecDepth 10000", "set_option linter.all false", "set_option linter.defProp false"]
+
+/-- The parts that a part asks for, by number. -/
+def callsOf (made : Array Made) : List Nat := (made.toList.filterMap fun m => match m.kind with | .call k | .apart k => some k | _ => none).eraseDups
+/-- All parts, callees first. -/
+def orderOf (all : Array (Array Made × Array Ctx × Out)) : Array Nat := Id.run do
+  let calls := all.map fun a => callsOf a.1
+  let mut done : Array Bool := .replicate all.size false
+  let mut order : Array Nat := #[]
+  for _ in [0:all.size] do
+    let before := order.size
+    for i in [0:all.size] do if !done[i]! && calls[i]!.all (done[·]!) then order := order.push i; done := done.set! i true
+    if order.size == before then break
+  return order
+
+/-- Writes these parts in a namespace. All others that they ask for are already there. -/
+def writeParts (space : String) (mine : List String) (l : List Item) (c : Collected) (order : Array Nat) (places : Array (String × Nat)) : CommandElabM Made' := do
+  let { names, fns, cells, p, fnSigs, fnCells, usedFns, usedActs, all } := c
   let bodies := p.bodies.toArray
-  let states := p.names.states.filterMap (·.state)
-  let duties := p.names.duties.map (·.duty)
-  let pools := p.names.pools.map (·.pool)
-  run "@[expose] public section"
-  run "open Tsunagi.Core Tsunagi.Fun"
-  run "set_option maxRecDepth 10000"
-  run "set_option linter.all false"
-  -- The world.
-  for (b, i) in bodies.zipIdx do run s!"@[reducible] def sig_{i} : Sig := {sigText b.sig}"
-  let homes := ", ".intercalate (bodies.toList.map fun b => q (homeOf b.name))
-  let field : Option (String × Val) → String | none => "none" | some (x, v) => s!"some ({q x}, {reprStr v})"
-  run s!"@[reducible] def W : World tsuTypes := \{ states := [{", ".intercalate (states.map fun s => s!"⟨{q s.home}, {reprStr s.base}, {field s.field}, rfl⟩")}], duties := [{", ".intercalate (duties.map fun d => s!"⟨{q d.home}, {field d.field}⟩")}], pools := [{", ".intercalate (pools.map fun d => s!"⟨{q d.home}, {reprStr d.res}, {d.most}⟩")}], homes := fun i => [{homes}].getD i \"\", cells := {ctxText cells}, sigs := #[{", ".intercalate ((List.range bodies.size).map (s!"sig_{·}"))}] }"
-  for (f, k) in usedFns.zipIdx do
-    let own := l.findSome? fun | .fn n lean _ _ r w _ => if n == f then some (wrapped cells ((fns.lookup n).getD ⟨[], []⟩) n lean r w) else none | _ => none
-    let sig := (fnSigs.lookup f).getD ⟨[], []⟩
-    let used : Ctx := ((fnCells.lookup f).getD []).map fun x => (x, (cells.lookup x).getD (.val .nat))
+  let here := order.toList.filter fun i => mine.contains bodies[i]!.name
+  let place : Place := { names, parts := bodies.map (·.name), made := places, here := some space }
+  let write (text : String) := run (place.text text)
+  let plain (text : String) := run text
+  for t in startsS do plain t
+  plain s!"namespace {space}"
+  plain "variable {T : Types} {W : World T} {P : Prog T} {N : Nat → Nat}"
+  for i in here do write s!"@[reducible] def sig_{i} : Sig := {sigText bodies[i]!.sig}"
+  -- What the library must be told.
+  let nameOf (i : Nat) := bodies[i]!.name
+  let stateName (k : Nat) := (names.states[k]?.map (·.name)).getD ""
+  let dutyName (k : Nat) := (names.duties[k]?.map (·.name)).getD ""
+  let poolName (k : Nat) := (names.pools[k]?.map (·.name)).getD ""
+  let typeName (k : Nat) := names.types[k]?.getD ""
+  let stateText (k : Nat) := match names.states[k]?.bind (·.state) with | some s => s!"(⟨{q s.home}, {reprStr s.base}, {fieldS s.field}, rfl⟩ : State)" | none => "UNKNOWN"
+  let dutyText (k : Nat) := match names.duties[k]? with | some d => let d := d.duty; s!"(⟨{q d.home}, {fieldS d.field}⟩ : Owed)" | none => "UNKNOWN"
+  let poolText (k : Nat) := match names.pools[k]? with | some d => let d := d.pool; s!"(⟨{q d.home}, {reprStr d.res}, {d.most}⟩ : Pool)" | none => "UNKNOWN"
+  let cellsOf (f : String) : List String := (fnCells.lookup f).getD []
+  let cellCtx (l : List String) : Ctx := l.map fun x => (x, (cells.lookup x).getD (.val .nat))
+  let fnName (f : String) : String := (usedFns[((f.drop 3).toString.toNat?).getD 0]?).getD ""
+  let kinds (i : Nat) := all[i]!.1.toList.map (·.kind)
+  let mut keys : List Key := []
+  let fnsHere := (here.flatMap fun i => (kinds i).filterMap fun | .fn f .. => some f | _ => none).eraseDups
+  for f in fnsHere do
+    let sig := (fnSigs.lookup (fnName f)).getD ⟨[], []⟩
+    let own (Γ : Ctx) := Γ.filterMap fun | (_, .val (.own i)) => some (Key.type (typeName i)) | _ => none
+    keys := keys ++ own sig.needs ++ sig.outs.flatMap (fun o => own o.2) ++ own (cellCtx (cellsOf (fnName f)))
+  for i in here do keys := keys ++ (kinds i).filterMap fun
+    | .other (.state k _) => some (.state (stateName k)) | .other (.duty k _) => some (.duty (dutyName k)) | .other (.pool k _) => some (.pool (poolName k)) | _ => none
+  keys := keys.eraseDups
+  let no_ (x : Key) := (keys.idxOf? x).getD 0
+  let line (x : Key) (j : Nat) : String := match x with
+    | .type n => s!"\n  t{j} : T.getD (N {idOf "type" n}) Unit = _root_.{written n}"
+    | .state n => s!"\n  q{j} : N {idOf "state" n} < W.states.length\n  e{j} : W.states[(⟨N {idOf "state" n}, q{j}⟩ : Fin W.states.length)] = {stateText (names.states.findIdx (·.name == n))}"
+    | .duty n => s!"\n  q{j} : N {idOf "duty" n} < W.duties.length\n  e{j} : W.duties[(⟨N {idOf "duty" n}, q{j}⟩ : Fin W.duties.length)] = {dutyText (names.duties.findIdx (·.name == n))}"
+    | .pool n => s!"\n  l{j} : Seat W.pools {poolText (names.pools.findIdx (·.name == n))}"
+    | .part n => s!"\n  p{j} : N {idOf "part" n} < W.sigs.size\n  s{j} : W.sigs[(⟨N {idOf "part" n}, p{j}⟩ : Fin W.sigs.size)] = sig_{p.bodies.findIdx (·.name == n)}"
+    | .goes n => s!"\n  g{j} : Sig.goes W.bases sig_{p.bodies.findIdx (·.name == n)} = true"
+    | .slots c => s!"\n  c{j} : Slots W.cells {ctxText (cellCtx c)}"
+    | .needs n => let (s, i) := places[p.bodies.findIdx (·.name == n)]!; s!"\n  y{j} : {if s == space then "" else s ++ "."}Needs_{i} W N"
+  let lines (l : List Key) := String.join (l.zipIdx.map fun (x, j) => line x j)
+  write s!"/-- What a program must say of itself to have these parts. -/\nstructure Keys (W : World T) (N : Nat → Nat) where\n  one : True := trivial{lines keys}"
+  -- What each part needs beside that.
+  let needsOf (i : Nat) : List Key := ((kinds i).flatMap fun
+    | .call c => [.part (nameOf c), .needs (nameOf c)] | .apart c => [.part (nameOf c), .goes (nameOf c), .needs (nameOf c)]
+    | .other (.later w c) => if w == ".forget" then [.part (nameOf c)] else [.part (nameOf c), .goes (nameOf c)]
+    | .fn f _ true => [.slots (cellsOf (fnName f))] | _ => []).eraseDups
+  for i in here do write s!"structure Needs_{places[i]!.2} (W : World T) (N : Nat → Nat) where\n  k : Keys W N{lines (needsOf i)}"
+  for f in fnsHere do
+    let k := (f.drop 3).toString; let name := fnName f
+    let sig := (fnSigs.lookup name).getD ⟨[], []⟩
+    let text := (l.findSome? fun | .fn n lean _ _ r w _ => if n == name && (fns.lookup name).isSome then some (wrappedOnce (fun i => s!"k.t{no_ (.type (typeName i))}") cells sig lean r w) else none | _ => none).getD s!"Fn.run (fnOf% {q name} T)"
+    let used := ctxText (cellCtx (cellsOf name))
     -- What it calculates is nobody's business in the proofs. Without this Lean would try to run it there.
-    run s!"@[inline, irreducible] def run_{k} : Env tsuTypes {ctxText sig.needs} → Env tsuTypes {ctxText used} → Did tsuTypes {sigText sig} × Env tsuTypes {ctxText used} := Fn.run {match own with | some t => s!"({t}).2" | none => s!"(fnOf% {q f})"}"
-    run s!"abbrev fn_{k} : Fn tsuTypes := ⟨{sigText sig}, {ctxText used}, run_{k}, rfl⟩"
-  for k in usedActs do run s!"abbrev act_{k} := actOf% {k}"
-  let tgt : Nat ⊕ Nat → String | .inl i => s!".node ⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩" | .inr i => s!".exit ⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩"
-  let table (l : List String) := s!"⟨#[{", ".intercalate (l.zipIdx.map fun (x, i) => s!"⟨⟨{i}, (Nat.le_of_ble_eq_true rfl)⟩, {x}⟩")}], rfl, right_of rfl⟩"
-  -- What asks for another part, once with the type that it has: to find that in the world takes longer the more parts there are.
-  let mut ops : Std.HashMap (String × String) String := {}
-  let mut named := #[]
-  for ((made, ctxs, entry), p) in all.zipIdx do
-    let home := q (homeOf bodies[p]!.name)
+    write s!"@[inline, irreducible] def run_{k} : Env tsuTypes {ctxText sig.needs} → Env tsuTypes {used} → Did tsuTypes {sigText sig} × Env tsuTypes {used} := {text}"
+    write s!"abbrev fn_{k} : Fn tsuTypes := ⟨{sigText sig}, {used}, run_{k}, rfl⟩"
+  let actsHere := here.flatMap fun i => all[i]!.1.toList.map (·.op)
+  for k in usedActs do if actsHere.contains s!".act act_{k}" then plain s!"abbrev act_{k} := actOf% {k}"
+  let mut opsSoFar := 0
+  for p in here do
+    let needed := needsOf p
+    let at' (x : Key) := (needed.idxOf? x).getD 0
+    let place := { place with part := p, field := fun i => s!"y{at' (.needs (nameOf i))}" }
+    let write (text : String) := run (place.text text)
+    let (made, ctxs, entry) := all[p]!
+    let home := q (homeOf (nameOf p))
+    let calls := callsOf made
+    -- How the things of the program are written here.
+    let partKey (c : Nat) : String × String × String := let n := nameOf c; let j := at' (.part n); (s!"(⟨N {idOf "part" n}, k.p{j}⟩ : Fin W.sigs.size)", s!"k.s{j}", s!"k.g{at' (.goes n)}")
+    let stateKey (k : Nat) : String × String := let j := no_ (.state (stateName k)); (s!"(⟨N {idOf "state" (stateName k)}, k.k.q{j}⟩ : Fin W.states.length)", s!"k.k.e{j}")
+    let dutyKey (k : Nat) : String × String := let j := no_ (.duty (dutyName k)); (s!"(⟨N {idOf "duty" (dutyName k)}, k.k.q{j}⟩ : Fin W.duties.length)", s!"k.k.e{j}")
+    let word : About → String | .state _ o => if o then "open" else "make" | .duty _ o => if o then "settle" else "owe" | .later w _ => (w.drop 1).toString | .pool _ o => if o then "take" else "put"
+    let with_ (kind : Kind) (rfl_ : String) : String := match kind with
+      | .call c => let (i, s, _) := partKey c; s!"{i} {s}"
+      | .apart c => let (i, s, g) := partKey c; s!"{i} {s} {g}{rfl_}"
+      | .other (.later w c) => let (i, s, g) := partKey c; if w == ".forget" then s!"{i} {s} rfl" else s!"{i} {s} {g}{rfl_}"
+      | .other (.state k _) => let (i, e) := stateKey k; s!"{i} {e}"
+      | .other (.duty k _) => let (i, e) := dutyKey k; s!"{i} {e}"
+      | _ => ""
+    let homed : About → String | .later .. => s!"(home := {home}) " | _ => ""
+    let opText (m : Made) : String := match m.kind with
+      | .call _ => s!"opCall {with_ m.kind " rfl"}"
+      | .apart _ => s!"opApart {with_ m.kind " rfl"}"
+      | .other (.pool k t) => s!".{if t then "take" else "put"} (p := {poolText k}) k.k.l{no_ (.pool (poolName k))} rfl"
+      | .other a => s!"as% (op{(word a).capitalize} {homed a}{with_ m.kind " rfl"})"
+      | _ => m.op
+    -- The graph.
+    let mut ops : Std.HashMap String String := {}
     let mut made' := made
     for (m, i) in made.zipIdx do
       match m.kind with
-      | .act | .fn .. => pure ()
+      | .act => pure ()
+      | .fn f slots cells_ =>
+        let slots := if cells_ then s!"k.c{at' (.slots (cellsOf (fnName f)))}" else slots
+        made' := made'.set! i { m with kind := .fn f slots cells_, op := s!".fn {f} {slots}" }
       | _ =>
-        unless ops.contains (home, m.op) do
-          run s!"@[reducible] def op_{ops.size} : Op W {home} {m.sigName} := {m.op}"
-          ops := ops.insert (home, m.op) s!"op_{ops.size}"
-        made' := made'.set! i { m with op := ops[(home, m.op)]! }
-    named := named.push (made', ctxs, entry)
-  let all := named
-  -- The graph.
-  for ((made, ctxs, entry), p) in all.zipIdx do
-    let home := q (homeOf bodies[p]!.name)
-    for (Γ, i) in ctxs.zipIdx do run s!"@[reducible] def ctx_{p}_{i} : Ctx := {ctxText Γ}"
-    run s!"@[reducible] def ctxs_{p} : Array Ctx := #[{", ".intercalate ((List.range ctxs.size).map (s!"ctx_{p}_{·}"))}]"
+        unless ops.contains m.op do
+          write s!"@[reducible] def op_{opsSoFar} : Op W {home} {m.sigName} := {opText m}"
+          ops := ops.insert m.op s!"op_{opsSoFar}"; opsSoFar := opsSoFar + 1
+        made' := made'.set! i { m with op := ops[m.op]! }
+    let made := made'
+    let unsure (t : String) := t.replace "(.res rfl)" "(.res (by first | rfl | exact le_refl _))"
+    for (Γ, i) in ctxs.zipIdx do write s!"@[reducible] def ctx_{p}_{i} : Ctx := {ctxText Γ}"
+    write s!"@[reducible] def ctxs_{p} : Array Ctx := #[{", ".intercalate ((List.range ctxs.size).map (s!"ctx_{p}_{·}"))}]"
     for (m, i) in made.zipIdx do
-      let sig := match m.kind with | .act => none | _ => some m.sigName
-      let name := "fun " ++ String.join (m.name.map fun (a, b) => s!"| {q a} => {q b} ") ++ "| x => x"
-      let next := (table (m.outs.map fun o => s!"Edge.way _ _ _ ⟨{tgt o.target}, {o.fits}⟩"))
-      run s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
-  let take : Take ctx_{p}_{i} {match sig with | some s => s!"(Sig.needs {s})" | none => s!"({ctxText m.sig.needs})"} {ctxText m.rest} := {m.take}
-  \{ op := {m.op}, take, name := {name}, next := {next}, closed := {if m.closed then "fun _ => rfl" else "no rfl"}, whole := {if m.whole then "fun _ => rfl" else "no rfl"}, needs := take.needsPlan, left := take.leftPlan }"
-    run s!"def body_{p} : Body W {home} sig_{p} := \{ ctxs := ctxs_{p}, block := {table ((List.range ctxs.size).map (s!"block_{p}_{·}"))}, entry := ⟨{tgt entry.target}, {entry.fits}⟩, start := Fits.plan _ }"
-  let main := p.bodies.findIdx (·.name == "main")
-  let far := bodies[main]!.sig == mainSig true
-  run s!"def P : Prog tsuTypes := \{ world := W, body := {table ((List.range bodies.size).map (s!"body_{·}"))}, main := ⟨{main}, (Nat.le_of_ble_eq_true rfl)⟩, far := {far}, plain := rfl, threads := {if p.bodies.any (·.apart) then p.threads else 0} }"
-  -- The functions, callees first.
-  let calls (i : Nat) := (all[i]!.1.toList.filterMap fun m => match m.kind with | .call k | .apart k => some k | _ => none).eraseDups
-  let mut order : Array Nat := #[]
-  for _ in [0:bodies.size] do for i in [0:bodies.size] do
-    if !order.contains i && (calls i).all order.contains then order := order.push i
-  for p in order do
-    let (made, ctxs, entry) := all[p]!
+      let name := "fun " ++ String.join (m.name.map fun (a, b) => s!"| {q a} => {q b} ") ++ (if m.name.isEmpty then "x => x" else "| x => x")
+      let next := tableS (m.outs.map fun o => s!"Edge.way _ _ _ ⟨{targetS o.target}, {unsure o.fits}⟩")
+      let (closed, whole) := match m.kind with
+        | .call _ => ("no (by rw [forks_call]; rfl)", "no (whole_call _ _ rfl)")
+        | .apart _ => ("no (forks_apart ..)", "no (whole_apart ..)")
+        | .act | .fn .. | .other (.pool ..) | .other (.later ".forget" _) => ("no rfl", "no rfl")
+        | .other a => (s!"no (forks_{word a} {homed a}{with_ m.kind " rfl"})", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
+      write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
+  let take : Take ctx_{p}_{i} {match m.kind with | .act => s!"({ctxText m.sig.needs})" | _ => s!"(Sig.needs {m.sigName})"} {ctxText m.rest} := {unsure m.take}
+  \{ op := {m.op}, take, name := {name}, next := {next}, closed := {if m.closed then "fun _ => rfl" else closed}, whole := {if m.whole then "fun _ => rfl" else whole}, needs := take.needsPlan, left := take.leftPlan }"
+    write s!"def body_{p} : Body W {home} sig_{p} := \{ ctxs := ctxs_{p}, block := {tableS ((List.range ctxs.size).map (s!"block_{p}_{·}"))}, entry := ⟨{targetS entry.target}, {unsure entry.fits}⟩, start := Fits.plan _ }"
+    -- The functions.
+    let apartText (k : Nat) (m : Made) (args : List String) := s!"apartAt (P := P) {with_ m.kind ""} {tupleS args} (fun w' => part_{k} c'{spaced args} w') w'"
+    let otherText (m : Made) (args : String) := match m.kind with
+      | .other (.state k o) => s!"{if o then "openAt" else "makeAt"} (P := P) {(stateKey k).1} {stateText k} {args} w'"
+      | .other (.duty k o) => s!"{if o then "settleAt" else "oweAt"} (P := P) {(dutyKey k).1} {dutyText k} {args} w'"
+      | .other (.later w c) => let (i, s, g) := partKey c; s!"{(w.drop 1).toString}At (P := P) {i}{if w == ".forget" then "" else " " ++ s}{if w == ".begin" then " " ++ g else ""} {args} w'"
+      | _ => s!"Tsunagi.Fun.does (P := P) (base 0) (home := {home}) ({m.op} : Op P.world _ {m.sigName}) {args} w'"
+    let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
     let (targets, nodes, heads) := shapeOf made entry
     let isHead := heads.contains
     -- Where several ways meet, the code is there once.
@@ -365,40 +577,36 @@ elab "tsu " &"functions" : command => do
           if shared then s!"Tsunagi.Fun.owning (P := P) ({f}) {slots} {tupleS m.args} w' fun d' w' => {on "d'" "w'"}"
           else on s!"(({f}).run {tupleS m.args} ()).1" "w'"
         | .call k => s!"(part_{k} c'{spaced m.args} w').andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
-        | .apart k => s!"(Tsunagi.Fun.apart (P := P) ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl {tupleS m.args} (fun w' => part_{k} c'{spaced m.args} w') w').andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
+        | .apart k => s!"({apartText k m m.args}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
         | .act => s!"(Tsunagi.Fun.act (P := P) {m.sigName} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
-        | .other => s!"(Tsunagi.Fun.does (P := P) (base 0) (home := {q (homeOf bodies[p]!.name)}) ({m.op} : Op P.world _ {m.sigName}) {tupleS m.args} w').andThen fun x' => {on s!"(x'.2 : Did tsuTypes {m.sigName})" "x'.1"}"
-      run s!"{if ways i ≤ 1 then "@[inline] " else ""}def node_{p}_{i} (c' : Nat){params}{binders ctxs[i]!} (w' : Around P) : {ret} :=\n  {code}"
-    let loop (h : Nat) := s!"def loop_{p}_{h} (c' : Nat) : Nat → {arrows ctxs[h]!}Around P → {ret}
-  | 0{String.join (ctxs[h]!.map fun _ => ", _")}, w' => .done (.error w')
-  | j' + 1{String.join ((vars ctxs[h]!).map (", " ++ ·))}, w' => node_{p}_{h} c'{loops "j'" h}{spaced (vars ctxs[h]!)} w'"
+        | .other _ => s!"({otherText m (tupleS m.args)}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes {m.sigName})" "x'.1"}"
+      write s!"{if ways i ≤ 1 then "@[inline] " else ""}def node_{p}_{i} (c' : Nat){params}{binders ctxs[i]!} (w' : Around P) : {ret} :=\n  {code}"
     match heads with
     | [] => pure ()
-    | [h] => run (loop h)
+    | [h] => write s!"def loop_{p}_{h} (c' : Nat) : Nat → {arrows ctxs[h]!}Around P → {ret}
+  | 0{String.join (ctxs[h]!.map fun _ => ", _")}, w' => .done (.error w')
+  | j' + 1{String.join ((vars ctxs[h]!).map (", " ++ ·))}, w' => node_{p}_{h} c'{loops "j'" h}{spaced (vars ctxs[h]!)} w'"
     | _ =>
       -- All circles of a part as one recursion. Definitions that are mutual would not unfold in the proofs.
       let type (h : Nat) := s!"({arrows ctxs[h]!}Around P → {ret})"
       let from_ (h : Nat) := spaced (reach[h]!.map fun g => s!"(loops_{p} c' j'){at_ heads.length (heads.idxOf g)}")
       let binds (h : Nat) := spaced (vars ctxs[h]!)
-      run s!"def loops_{p} (c' : Nat) : Nat → {" × ".intercalate (heads.map type)}
+      write s!"def loops_{p} (c' : Nat) : Nat → {" × ".intercalate (heads.map type)}
   | 0 => ({", ".intercalate (heads.map fun h => s!"fun{String.join (ctxs[h]!.map fun _ => " _")} w' => .done (.error w')")})
   | j' + 1 => ({", ".intercalate (heads.map fun h => s!"fun{binds h} w' => node_{p}_{h} c'{from_ h}{binds h} w'")})"
-      for h in heads do run s!"abbrev loop_{p}_{h} (c' j' : Nat) : {type h} := (loops_{p} c' j'){at_ heads.length (heads.idxOf h)}"
+      for h in heads do write s!"abbrev loop_{p}_{h} (c' j' : Nat) : {type h} := (loops_{p} c' j'){at_ heads.length (heads.idxOf h)}"
     let start (t : Nat) (j : String) (args : List String) (w : String) := if isHead t then s!"loop_{p}_{t} c' {j}{spaced args} {w}" else s!"node_{p}_{t} c'{loops j t}{spaced args} {w}"
     let needs := bodies[p]!.sig.needs
     let gives := entry.gives [] (vars needs)
-    run s!"def part_{p} (c' : Nat){binders needs} (w' : Around P) : {ret} := {match entry.target with | .inr e => s!".done (.ok (w', ⟨⟨{e}, (Nat.le_of_ble_eq_true rfl)⟩, {tupleS gives}⟩))" | .inl t => start t "c'" gives "w'"}"
+    write s!"def part_{p} (c' : Nat){binders needs} (w' : Around P) : {ret} := {match entry.target with | .inr e => s!".done (.ok (w', ⟨⟨{e}, (Nat.le_of_ble_eq_true rfl)⟩, {tupleS gives}⟩))" | .inl t => start t "c'" gives "w'"}"
     -- The proof.
-    let _P' := s!"(P := P) ⟨{p}, (Nat.le_of_ble_eq_true rfl)⟩"
-    let P'' := s!"(P := P) (p := ⟨{p}, (Nat.le_of_ble_eq_true rfl)⟩)"
-    let here := s!"(⟨{p}, (Nat.le_of_ble_eq_true rfl)⟩ : Fin P.world.sigs.size)"
-    run s!"noncomputable abbrev table_{p} (c' : Nat) : Tab (n := ctxs_{p}.size) fun i => Nat → Env tsuTypes (there ctxs_{p} sig_{p}.outs (.node i)) → Around P → {ret} := {table ((List.range made.size).map fun i => s!"as% fun (j' : Nat) (e' : Env tsuTypes ctx_{p}_{i}) (w' : Around P) => {start i "j'" (fields "e'" ctxs[i]!) "w'"}")}"
-    run s!"noncomputable abbrev fs_{p} (c' : Nat) : (i : Fin ctxs_{p}.size) → Nat → Env tsuTypes (there ctxs_{p} sig_{p}.outs (.node i)) → Around P → {ret} := fun i => (table_{p} c').get i"
-    let one (k : Nat) := s!"(p := ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩) (f := fun n (e' : Env tsuTypes sig_{k}.needs) w' => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w')"
-    run s!"noncomputable def calls_{p} : Nat → Calls P := {(calls p).foldl (fun c k => s!"also ({c}) {one k}") "base"}"
-    run s!"theorem calls_{p}_same : ∀ p', Same p' fun n => calls_{p} n p' := {(calls p).foldl (fun c k => s!"also_same ({c}) (part_{k}_same)") "base_same"}"
+    write s!"noncomputable abbrev table_{p} (c' : Nat) : Tab (n := ctxs_{p}.size) fun i => Nat → Env tsuTypes (there ctxs_{p} sig_{p}.outs (.node i)) → Around P → {ret} := {tableS ((List.range made.size).map fun i => s!"as% fun (j' : Nat) (e' : Env tsuTypes ctx_{p}_{i}) (w' : Around P) => {start i "j'" (fields "e'" ctxs[i]!) "w'"}")}"
+    write s!"noncomputable abbrev fs_{p} (c' : Nat) : (i : Fin ctxs_{p}.size) → Nat → Env tsuTypes (there ctxs_{p} sig_{p}.outs (.node i)) → Around P → {ret} := fun i => (table_{p} c').get i"
     let head := s!"(fun i : Nat => [{", ".intercalate (heads.map toString)}].contains i)"
     let rank := s!"(fun i : Nat => [{", ".intercalate ((List.range made.size).map fun i => toString ((nodes.idxOf? i).getD 0))}].getD i 0)"
+    -- Not a structure: Lean takes much longer for one.
+    write s!"abbrev Knows_{p} (C : Nat → Calls P) : Prop := {if calls.isEmpty then "True" else " ∧ ".intercalate (calls.map fun c => let (i, s, _) := partKey c; s!"(∀ (n : Nat) (e' : Env tsuTypes sig_{c}.needs) (w' : Around P), callAt (C n) {i} {s} e' w' = part_{c} n{spaced (fields "e'" bodies[c]!.sig.needs)} w')")}"
+    let knows := s!" (C : Nat → Calls P) (hC : Knows_{p} C)"
     for (m, i) in made.zipIdx do
       let k := m.outs.length
       let old := fields "e'" ctxs[i]!
@@ -407,34 +615,114 @@ elab "tsu " &"functions" : command => do
       let sig := match m.kind with | .act | .fn .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let cases (d w : String) := if k == 0 then s!"on0_eq (α := {ret}) {d} (g := as% ({there_} (as% ({w}, {d}))))" else
         s!"on{k}_eq (α := {ret}) {d} (g := as% fun (d : Did tsuTypes {sig}) => {there_} (as% ({w}, d))){String.join (m.outs.zipIdx.map fun (o, n) => s!" (f{n} := fun e'' => {to (s!"(loop_{p}_{·} c' j')") o w old (fields "e''" o.names)})")}{String.join (List.replicate k " (fun _ => same%)")}"
-      let then_ (t s : String) := s!"Task.andThen_congr (t := {t}) (g := as% {there_}) fun x' => {cases s!"(x'.2 : Did tsuTypes {s})" "x'.1"}"
-      run s!"theorem step_{p}_{i} (c' j' : Nat) (e' : Env tsuTypes ctx_{p}_{i}) (w' : Around P) : {start i (if isHead i then "(j' + 1)" else "j'") old "w'"} = nodeOf (P := P) (calls_{p} c') block_{p}_{i} (goOf (P := P) (fs_{p} c') j') e' w' :=
-  as% ({match m.kind with
+      let then_ (t : String) :=
+        let b := s!"Task.andThen_congr (t := {t}) (g := as% {there_}) fun x' => {cases s!"(x'.2 : Did tsuTypes {sig})" "x'.1"}"
+        let hC (c : Nat) := "hC" ++ at_ calls.length (calls.idxOf c)
+        let all_ := with_ m.kind " rfl"
+        let eq := match m.kind with
+          | .call c => s!"(does_call (home := {home}) (C c') {all_} {args} w').trans ({hC c} c' {args} w')"
+          | .apart c => s!"(does_apart (home := {home}) (C c') {all_} {args} w').trans (congrArg (fun f => apartAt (P := P) {with_ m.kind ""} {args} f w') (funext fun w' => {hC c} c' {args} w'))"
+          | .other (.later w _) => s!"does_{(w.drop 1).toString} (home := {home}) (C c') {all_} {args} w'"
+          | .other (.pool ..) | .act | .fn .. => ""
+          | .other a => s!"does_{word a} (C c') {all_} {args} w'"
+        if eq.isEmpty then s!"as% ({b})" else
+          s!"Eq.trans (b := Tsunagi.Fun.Task.andThen ({t}) {there_}) (as% ({b})) (congrArg (fun t => Tsunagi.Fun.Task.andThen t {there_}) (as% ({eq}) : Tsunagi.Fun.does (P := P) (home := {home}) (C c') {m.op} {args} w' = {t}).symm)"
+      write s!"theorem step_{p}_{i}{knows} (c' j' : Nat) (e' : Env tsuTypes ctx_{p}_{i}) (w' : Around P) : {start i (if isHead i then "(j' + 1)" else "j'") old "w'"} = nodeOf (P := P) (C c') block_{p}_{i} (goOf (P := P) (fs_{p} c') j') e' w' :=
+  {match m.kind with
     | .fn f slots shared =>
       let (d, w) := if shared then fnCode f slots (m.argsOf old) else (s!"(({f}).run {args} ()).1", "w'")
-      cases s!"({d} : Did tsuTypes {sigText m.sig})" w
-    | .act => then_ s!"Tsunagi.Fun.act (P := P) {m.sigName} {args} w'" sig
-    | .call k => then_ s!"part_{k} c'{spaced (m.argsOf old)} w'" sig
-    | .apart k => then_ s!"Tsunagi.Fun.apart (P := P) ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl {args} (fun w' => part_{k} c'{spaced (m.argsOf old)} w') w'" sig
-    | .other => then_ s!"Tsunagi.Fun.does (P := P) (base 0) (home := {q (homeOf bodies[p]!.name)}) ({m.op} : Op P.world _ {m.sigName}) {args} w'" sig})"
+      "as% (" ++ cases s!"({d} : Did tsuTypes {sigText m.sig})" w ++ ")"
+    | .act => then_ s!"Tsunagi.Fun.act (P := P) {m.sigName} {args} w'"
+    | .call k => then_ s!"part_{k} c'{spaced (m.argsOf old)} w'"
+    | .apart k => then_ (apartText k m (m.argsOf old))
+    | .other _ => then_ (otherText m args)}"
     let each (l : List String) := l.foldr (fun x r => s!"(Each.cons (Nat.le_of_ble_eq_true rfl) {x} {r})") "Each.nil"
-    run s!"theorem zeros_{p} (c : Nat) : Each (fun i : Fin (P.body {here}).ctxs.size => {head} i = true → ∀ env w, fs_{p} c i 0 env w = .done (.error w)) 0 := {each ((List.range made.size).map fun i => if isHead i then "(fun _ _ _ => same%)" else "(no same%)")}"
-    run s!"theorem steps_{p} (c : Nat) : Each (fun i : Fin (P.body {here}).ctxs.size => ∀ j env w, fs_{p} c i (j + ({head} i).toNat) env w = node {P''} (calls_{p} c) (goOf (P := P) (fs_{p} c) j) i env w) 0 := {each ((List.range made.size).map fun i => s!"(as% (step_{p}_{i} c))")}"
-    run s!"theorem part_{p}_same : Same {here} (as% fun n (e' : Env tsuTypes sig_{p}.needs) (w' : Around P) => part_{p} n{spaced (fields "e'" needs)} w') :=
-  as% (same_of {P''} (calls_{p}) (calls_{p}_same) (fs_{p}) {head} {rank} (fun c i => (zeros_{p} c).all i (Nat.zero_le _)) (fun c i => (steps_{p} c).all i (Nat.zero_le _)) (by decide +kernel))"
+    write s!"theorem zeros_{p} (c : Nat) : Each (fun i : Fin body_{p}.ctxs.size => {head} i = true → ∀ env w, fs_{p} c i 0 env w = .done (.error w)) 0 := {each ((List.range made.size).map fun i => if isHead i then "(fun _ _ _ => same%)" else "(no same%)")}"
+    write s!"theorem steps_{p}{knows} (c : Nat) : Each (fun i : Fin body_{p}.ctxs.size => ∀ j env w, fs_{p} c i (j + ({head} i).toNat) env w = nodeOf (P := P) (C c) (body_{p}.block i) (goOf (P := P) (fs_{p} c) j) env w) 0 := {each ((List.range made.size).map fun i => s!"(as% (step_{p}_{i} C hC c))")}"
+    -- One after the other: as one term the kernel would look at far too much at once.
+    write s!"theorem falls_{p} : fallsIn (P := P) body_{p} {head} {rank} = true := same%"
+    write s!"theorem doeszero_{p} : ∀ c (i : Fin body_{p}.ctxs.size), {head} i = true → ∀ env w, fs_{p} c i 0 env w = .done (.error w) := fun c i => (zeros_{p} c).all i (Nat.zero_le _)"
+    write s!"theorem doesstep_{p}{knows} : ∀ c i j env w, fs_{p} c i (j + ({head} i).toNat) env w = nodeOf (C c) (body_{p}.block i) (goOf (fs_{p} c) j) env w := fun c i => (steps_{p} C hC c).all i (Nat.zero_le _)"
+    write s!"theorem doessame_{p} : ∀ (n : Nat) (e' : Env tsuTypes sig_{p}.needs) (w' : Around P), part_{p} n{spaced (fields "e'" needs)} w' = goOf (fs_{p} n) n body_{p}.entry.target (body_{p}.entry.fits.run e') w' := fun _ _ _ => same%"
+    write s!"theorem does_{p}{knows} : Does body_{p} C ({partOf p}) := ⟨fs_{p}, {head}, {rank}, doeszero_{p}, doesstep_{p} C hC, falls_{p}, doessame_{p}⟩"
+  plain s!"end {space}"
+  plain "end"
+  return { space, keys, parts := mine.map fun n => (n, needsOf (p.bodies.findIdx (·.name == n))) }
+
+/-- Where each part was made, or will be under `space`. -/
+def placesOf (ref : Syntax) (made : List Made') (space : String) (mine : List String) (names : List String) : CommandElabM (Array (String × Nat)) :=
+  names.toArray.mapM fun n => do
+    if let some i := mine.idxOf? n then return (space, i)
+    let some x := made.findSome? fun m => (m.parts.findIdx? (·.1 == n)).map (m.space, ·) | throwErrorAt ref "this needs {n}, so write `tsu once {homeOf n}` before"
+    return x
+
+def once (ref : Syntax) (home : String) : CommandElabM Unit := do
+  let known_ ← known
+  let mine := known_.filterMap fun | .part n .. => if homeOf n == home then some n else none | _ => none
+  if mine.isEmpty then throwErrorAt ref "there is no part of {home}"
+  let l := reachedFrom mine known_
+  let c ← collect ref l false
+  let places ← placesOf ref (madeOnce.getState (← getEnv)).toList (spaceOf home) mine (c.p.bodies.map (·.name))
+  let m ← writeParts (spaceOf home) mine l c (orderOf c.all) places
+  modifyEnv (madeOnce.addEntry · m)
+
+/-- The parts of the program, and then all of them joined. Only this knows the numbers. -/
+def functions (ref : Syntax) : CommandElabM Unit := do
+  let l := reached (← known)
+  let before := (madeOnce.getState (← getEnv)).toList
+  let c ← collect ref l false
+  let { names, cells, p, all, .. } := c
+  let bodies := p.bodies.toArray
+  let mine := (p.bodies.map (·.name)).filter fun n => !before.any fun m => m.parts.any (·.1 == n)
+  let order := orderOf all
+  let places ← placesOf ref before "Once_" mine (p.bodies.map (·.name))
+  let ownParts ← writeParts "Once_" mine l c order places
+  let made := (ownParts :: before).filter fun m => places.any (·.1 == m.space)
+  let write (text : String) := run (({ names, parts := bodies.map (·.name), made := places } : Place).text text)
+  for t in startsS do run t
+  for (b, i) in bodies.zipIdx do run s!"@[reducible] def sig_{i} : Sig := {sigText b.sig}"
+  let states := names.states.filterMap (·.state); let duties := names.duties.map (·.duty); let pools := names.pools.map (·.pool)
+  let homes := treeS "\"\"" (bodies.zipIdx.map fun (b, i) => (i, q (homeOf b.name)))
+  run s!"@[reducible] def W : World tsuTypes := \{ states := [{", ".intercalate (states.map fun s => s!"⟨{q s.home}, {reprStr s.base}, {fieldS s.field}, rfl⟩")}], duties := [{", ".intercalate (duties.map fun d => s!"⟨{q d.home}, {fieldS d.field}⟩")}], pools := [{", ".intercalate (pools.map fun d => s!"⟨{q d.home}, {reprStr d.res}, {d.most}⟩")}], homes := fun h => {homes}, cells := {ctxText cells}, sigs := #[{", ".intercalate ((List.range bodies.size).map (s!"sig_{·}"))}] }"
+  let ids := names.types.zipIdx.map (fun (n, i) => (idOf "type" n, i)) ++ names.states.zipIdx.map (fun (n, i) => (idOf "state" n.name, i))
+    ++ names.duties.zipIdx.map (fun (n, i) => (idOf "duty" n.name, i)) ++ p.bodies.zipIdx.map fun (n, i) => (idOf "part" n.name, i)
+  run s!"/-- The numbers by which the parts find what they need. -/\n@[reducible] def N : Nat → Nat := fun h => {treeS "0" ((ids.toArray.qsort fun a b => a.1 < b.1).map fun (a, b) => (a, toString b))}"
+  let lt := "Nat.le_of_ble_eq_true rfl"
+  let value (x : Key) (j : Nat) : CommandElabM String := match x with
+    | .type _ => pure s!"\n  t{j} := same%"
+    | .state _ | .duty _ | .part _ => pure s!"\n  {if x matches .part _ then "p" else "q"}{j} := {lt}\n  {if x matches .part _ then "s" else "e"}{j} := same%"
+    | .goes _ => pure s!"\n  g{j} := same%"
+    | .slots c => return s!"\n  c{j} := {slotsS (← say ref (slotsIn cells (c.map fun x => (x, (cells.lookup x).getD (.val .nat)))))}"
+    | .pool n => let k := names.pools.findIdx (·.name == n); pure s!"\n  l{j} := {String.join (List.replicate k "(.skip ")}.here{String.join (List.replicate k ")")}"
+    | .needs n => pure s!"\n  y{j} := needs_{p.bodies.findIdx (·.name == n)}"
+  for m in made do
+    run s!"def keys_{m.space} : {m.space}.Keys W N where\n  one := trivial{String.join (← m.keys.zipIdx.mapM fun (x, j) => value x j)}"
+  for i in order do
+    let (space, n) := places[i]!
+    let needs := ((made.findSome? fun m => if m.space == space then m.parts[n]? else none).map (·.2)).getD []
+    run s!"def needs_{i} : {space}.Needs_{n} W N where\n  k := keys_{space}{String.join (← needs.zipIdx.mapM fun (x, j) => value x j)}"
+  let main := p.bodies.findIdx (·.name == "main")
+  let far := bodies[main]!.sig == mainSig true
+  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {if p.bodies.any (·.apart) then p.threads else 0} }"
+  let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
+  for i in order do
+    let calls := callsOf all[i]!.1
+    let (space, n) := places[i]!
+    write s!"noncomputable def calls_{i} : Nat → Calls P := {calls.foldl (fun c k => s!"also ({c}) (p := ⟨{k}, ({lt})⟩) (f := as% {partOf k})") "base"}"
+    write s!"theorem calls_{i}_same : ∀ p', Same p' fun n => calls_{i} n p' := {calls.foldl (fun c k => s!"also_same ({c}) (part_{k}_same)") "base_same"}"
+    let knows := match calls.length with | 0 => "trivial" | 1 => "(fun _ _ _ => same%)" | _ => s!"⟨{", ".intercalate (calls.map fun _ => "fun _ _ _ => same%")}⟩"
+    write s!"theorem part_{i}_same : Same (⟨{i}, ({lt})⟩ : Fin P.world.sigs.size) (as% {partOf i}) :=\n  Does.same (as% ({space}.does_{n} (P := P) needs_{i} calls_{i} {knows})) (calls_{i}_same)"
   let init := s!"({String.join (l.filterMap fun | .cell _ l _ => some s!"_root_.{underDot l `init}, " | _ => none)}())"
   run s!"def cells0 : Env tsuTypes W.cells := {init}"
-  let needs := bodies[main]!.sig.needs
-  run s!"/-- `main` as a function. So often it goes round before it gives up: that is never. -/
-def start : Live P := live P (as% fun n (e' : Env tsuTypes sig_{main}.needs) (w' : Around P) => part_{main} n{spaced (fields "e'" needs)} w') (as% part_{main}_same) 4611686018427387904"
+  write s!"/-- `main` as a function. So often it goes round before it gives up: that is never. -/
+def start : Live P := live P (as% {partOf main}) (as% part_{main}_same) 4611686018427387904"
   run "theorem start_at : start.at = P.start := live_at .."
   run "def runs : IO Unit := P.run cells0 start"
   run "end"
   for (k, n, t) in ← times.get do logInfo m!"{t} ms, {n} times: {(k.take 40).toString}"
-  if let some file ← IO.getEnv "TSU_DUMP" then
-    let types := s!"abbrev tsuTypes : Tsunagi.Core.Types := [{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
-    let written_ ← texts.get
-    IO.FS.writeFile file ("\n".intercalate (written_[0]! :: types :: (written_.toList.drop 1).dropLast ++ ["end"]) ++ "\n")
-  logInfo m!"{order.size} parts of {bodies.size}, {(all.toList.map (·.1.size)).sum} nodes"
+  logInfo m!"{order.size} parts, {mine.length} of them written here, {(all.toList.map (·.1.size)).sum} nodes"
+
+elab "tsu " &"functions" : command => do functions (← getRef)
+elab "tsu " &"once" homes:(ppSpace ident)+ : command => do for h in homes do once h (h.getId.toString (escape := false))
 end Tsunagi.Fun
 end
