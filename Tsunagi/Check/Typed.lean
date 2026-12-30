@@ -70,7 +70,7 @@ def slotsIn (all : Ctx) : (Γ : Ctx) → Try (Slots all Γ)
   | (x, t) :: Γ => do let s ← slotIn all x t; return .more s (← slotsIn s.rest Γ)
 
 /-- Computes a function on `Fin n` once for all. -/
-def tabulate {β : Fin n → Type} (f : (i : Fin n) → Try (β i)) : Try ((i : Fin n) → β i) := do
+def tabulate {β : Fin n → Type} (f : (i : Fin n) → Try (β i)) : Try (Table β) := do
   let rec go (k : Nat) (a : Array (Sigma β)) (size : a.size = k) (le : k ≤ n)
       (right : ∀ i (h : i < a.size), ((a[i]'h).1 : Nat) = i) :
       Try { a : Array (Sigma β) // a.size = n ∧ ∀ i (h : i < a.size), ((a[i]'h).1 : Nat) = i } :=
@@ -84,10 +84,7 @@ def tabulate {β : Fin n → Type} (f : (i : Fin n) → Try (β i)) : Try ((i : 
         · simp at h ⊢; omega)
   termination_by n - k
   let ⟨a, size, right⟩ ← go 0 (Array.mkEmpty n) rfl (Nat.zero_le _) (by simp)
-  return fun i =>
-    have h : (i : Nat) < a.size := by omega
-    have e : (a[(i : Nat)]).1 = i := Fin.ext (right i h)
-    e ▸ (a[(i : Nat)]).2
+  return ⟨a, size, right⟩
 
 /-- Everything that has a name in a program. -/
 structure Named (T : Types) where
@@ -171,10 +168,10 @@ def blockIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (hom
     let ⟨rest, take⟩ ← takeIn n.args Γ sig.needs
     let next ← tabulate fun i => do
       let some t := n.next.lookup (sig.outs.get i).1 | throw s!"missing outcome '{(sig.outs.get i).1}'"
-      edgeIn index ctxs outs _ t
+      return (← edgeIn index ctxs outs _ t).way take _ name
     if closed : (sig.outs.isEmpty || op.forks) = true → rest.noRes = true then
       if whole : op.wholeTask = true → outs.isEmpty = true then
-        return { op, take, name, next, closed, whole }
+        return { op, take, name, next, closed, whole, needs := take.needsPlan, left := take.leftPlan }
     throw "something is left open") (← opsIn named W cells home n.op)
 
 def bodyIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (b : RawBody) (found : Inferred)
@@ -185,7 +182,8 @@ def bodyIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (b : 
   let block ← tabulate (β := fun i => Block W home ctxs s.outs ctxs[i]) fun i => do
     let n := nodes[i.val]?.getD default
     (blockIn named W cells home index ctxs s.outs ctxs[i] n).mapError fun e => s!"{b.name}, {n.name}: {e}"
-  return { ctxs, block, entry := ← edgeIn index ctxs s.outs s.needs b.entry }
+  let entry ← edgeIn index ctxs s.outs s.needs b.entry
+  return { ctxs, block, entry, start := entry.fits.plan }
 
 def RawBody.sig (b : RawBody) : Sig := ⟨b.needs, b.outs⟩
 

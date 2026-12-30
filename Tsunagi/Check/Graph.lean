@@ -1,5 +1,5 @@
 module
-public import Tsunagi.Check.Ctx
+public import Tsunagi.Check.Plan
 /-! Operations, functions and parts all have the same kind of type: what they need, and what they give
 at each outcome. -/
 
@@ -401,11 +401,6 @@ structure Fn (T : Types) where
   /-- It gets and gives only values. So it cannot invent something open. -/
   plain : sig.plain = true
 
-/-- Where a value is in a context. -/
-inductive Slot : Ctx → Ty → Type
-  | here {x t Γ} : Slot ((x, t) :: Γ) t
-  | skip {y t Γ} (at_ : Slot Γ t) : Slot (y :: Γ) t
-
 variable {T : Types}
 
 /-- What is there without it. -/
@@ -638,9 +633,45 @@ def there (ctxs : Array Ctx) (outs : List (String × Ctx)) : Target ctxs.size ou
   | .node i => ctxs[i]
   | .exit e => (outs.get e).2
 
+/-- A function on `Fin n` that was computed once for all. It is read without calling anything. -/
+structure Table {n : Nat} (β : Fin n → Type) where
+  all : Array (Sigma β)
+  size : all.size = n
+  right : ∀ i (h : i < all.size), ((all[i]'h).1 : Nat) = i
+@[inline] def Table.get {n : Nat} {β : Fin n → Type} (t : Table β) (i : Fin n) : β i :=
+  have h : (i : Nat) < t.all.size := Nat.lt_of_lt_of_eq i.2 t.size.symm
+  have e : (t.all[(i : Nat)]).1 = i := Fin.ext (t.right i h)
+  e ▸ (t.all[(i : Nat)]).2
+instance {n : Nat} {β : Fin n → Type} : CoeFun (Table β) fun _ => (i : Fin n) → β i := ⟨Table.get⟩
+
 structure Edge (ctxs : Array Ctx) (outs : List (String × Ctx)) (Γ : Ctx) where
   target : Target ctxs.size outs.length
   fits : Fits Γ (there ctxs outs target)
+
+/-- An edge for an outcome with the results `Ρ`, and how one collects what the next node has: from the results and what was left (`late`), or what was there before the node (`soon`). -/
+structure Way (T : Types) (ctxs : Array Ctx) (outs : List (String × Ctx)) {Γ needs rest : Ctx} (take : Take Γ needs rest) (Ρ : Ctx) (name : String → String) extends Edge ctxs outs (Ρ.rename name ++ rest) where
+  late : { p : Plan T Ρ rest Ρ rest (there ctxs outs target) // ∀ r e, p.run r e = fits.run (r.renameJoin name e) }
+  soon : { p : Plan T Ρ Γ Ρ Γ (there ctxs outs target) // ∀ r e, p.run r e = fits.run (r.renameJoin name (take.run e).2) }
+def Edge.way {ctxs : Array Ctx} {outs : List (String × Ctx)} {Γ needs rest : Ctx} (take : Take Γ needs rest) (Ρ : Ctx) (name : String → String) (edge : Edge ctxs outs (Ρ.rename name ++ rest)) : Way T ctxs outs take Ρ name :=
+  { edge with
+    late := ⟨(edge.fits.sources (.news name .all Ρ fun _ s => s)).plan .here .here, fun r e => by
+      rw [Sources.plan_run, Fits.sources_run, Sources.news_run name _ r e Ρ _ r fun _ _ => rfl, Sources.all_run]⟩
+    soon := ⟨(edge.fits.sources (.news name (take.sources .all).2 Ρ fun _ s => s)).plan .here .here, fun r e => by
+      rw [Sources.plan_run, Fits.sources_run, Sources.news_run name _ r e Ρ _ r fun _ _ => rfl]
+      have := congrArg Prod.snd (Take.sources_run r e take .all)
+      rw [Sources.all_run] at this
+      exact congrArg (fun x => edge.fits.run (r.renameJoin name x)) this⟩ }
+/-- What an operation takes, and what it leaves. -/
+def Take.needsPlan {Γ needs rest : Ctx} (take : Take Γ needs rest) : { p : Plan T [] Γ [] Γ needs // ∀ e, p.run () e = (take.run e).1 } :=
+  ⟨(take.sources .all).1.plan .here .here, fun e => by
+    have := congrArg Prod.fst (Take.sources_run (T := T) (Ρ := []) () e take .all)
+    rw [Sources.all_run] at this; rw [Sources.plan_run]; exact this⟩
+def Take.leftPlan {Γ needs rest : Ctx} (take : Take Γ needs rest) : { p : Plan T [] Γ [] Γ rest // ∀ e, p.run () e = (take.run e).2 } :=
+  ⟨(take.sources .all).2.plan .here .here, fun e => by
+    have := congrArg Prod.snd (Take.sources_run (T := T) (Ρ := []) () e take .all)
+    rw [Sources.all_run] at this; rw [Sources.plan_run]; exact this⟩
+def Fits.plan {Γ needs : Ctx} (fits : Fits Γ needs) : { p : Plan T [] Γ [] Γ needs // ∀ e, p.run () e = fits.run e } :=
+  ⟨(fits.sources .all).plan .here .here, fun e => by rw [Sources.plan_run, Fits.sources_run, Sources.all_run]⟩
 
 /-- One node: an operation, where it takes what it needs, and an edge for every outcome. -/
 structure Block (W : World T) (home : String) (ctxs : Array Ctx) (outs : List (String × Ctx)) (Γ : Ctx) where
@@ -650,25 +681,28 @@ structure Block (W : World T) (home : String) (ctxs : Array Ctx) (outs : List (S
   take : Take Γ sig.needs rest
   /-- The names of the results here. -/
   name : String → String
-  next : (i : Fin sig.outs.length) → Edge ctxs outs ((sig.outs.get i).2.rename name ++ rest)
+  next : Table fun i : Fin sig.outs.length => Way T ctxs outs take (sig.outs.get i).2 name
   /-- Where a task ends or begins, nothing is open but what the operation knows of. -/
   closed : (sig.outs.isEmpty || op.forks) = true → rest.noRes = true
   /-- Only a graph without exits may end or double its task, or call a part that has no exits. Whoever
   calls such a part leaves nothing open behind, by `closed`. So nothing open is forgotten in the
   callers either, however many there are. -/
   whole : op.wholeTask = true → outs.isEmpty = true
+  needs : { p : Plan T [] Γ [] Γ sig.needs // ∀ e, p.run () e = (take.run e).1 }
+  left : { p : Plan T [] Γ [] Γ rest // ∀ e, p.run () e = (take.run e).2 }
 
 structure Body (W : World T) (home : String) (s : Sig) where
   ctxs : Array Ctx
-  block : (i : Fin ctxs.size) → Block W home ctxs s.outs ctxs[i]
+  block : Table fun i : Fin ctxs.size => Block W home ctxs s.outs ctxs[i]
   entry : Edge ctxs s.outs s.needs
+  start : { p : Plan T [] s.needs [] s.needs (there ctxs s.outs entry.target) // ∀ e, p.run () e = entry.fits.run e }
 
 def mainSig (far : Bool) : Sig := ⟨if far then [("outside", .val .outside)] else [], []⟩
 @[no_expose] def mainEnv : (far : Bool) → Env T (mainSig far).needs | true => (.given, ()) | false => ()
 
 structure Prog (T : Types) where
   world : World T
-  body : (i : Fin world.sigs.size) → Body world (world.homes i) world.sigs[i]
+  body : Table fun i : Fin world.sigs.size => Body world (world.homes i) world.sigs[i]
   main : Fin world.sigs.size
   /-- Whether it asks for `outside`. -/
   far : Bool

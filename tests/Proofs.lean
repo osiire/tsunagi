@@ -20,6 +20,10 @@ open Tsunagi Tsunagi.Core
 #print axioms Linux.Runs.apart
 #print axioms Linux.replaceFile_safe
 #print axioms Slots.open_close
+#print axioms Sources.plan_run
+#print axioms At.turn_fast
+#print axioms At.turns_fast
+#print axioms Did.go_fast
 #print axioms http.fieldValue_fieldText
 #print axioms http.plainHeader_fast
 #print axioms json.quotedChars_safe
