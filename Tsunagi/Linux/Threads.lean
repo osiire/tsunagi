@@ -143,7 +143,7 @@ theorem failed_within {α : Type} (c : Call α) (e : UInt32) (h : k.within g) (m
 
 /-- Each has what it still has to say, and what it holds. -/
 structure Side where
-  {α : Type}
+  {α : Type 1}
   talk : Talk α
   has : Kernel
   post : α → Kernel → Prop

@@ -449,8 +449,8 @@ def stmts (b : TSyntax ``tsuBlock) : Array (TSyntax `tsuStmt) := match b with
   | `(tsuBlock| $[$s]*) => s
   | _ => (b.raw[0].getSepArgs).map (⟨·⟩)
 
-abbrev Around := Option (String × Option String)
-partial def first (s : TSyntax `tsuStmt) (loop : Around) : CommandElabM String := do
+abbrev InPart := Option (String × Option String)
+partial def first (s : TSyntax `tsuStmt) (loop : InPart) : CommandElabM String := do
   match s with
   | `(tsuStmt| return $x:ident) => return s!"exit.{x.getId.toString (escape := false)}"
   | `(tsuStmt| repeat $b) => match (stmts b).find? (fun s => !s.raw.isOfKind ``tsuHere) with
@@ -473,7 +473,7 @@ def oneLine (l : List Ident) : Make Unit := do
 
 mutual
 /-- `after`: where it goes on at the end, if anything says so. Returns where the block begins. -/
-partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (after : Option String) (loop : Around) : Make String := do
+partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (after : Option String) (loop : InPart) : Make String := do
   let mut after := after
   let all := l; let l := all.filter fun s => !s.raw.isOfKind ``tsuHere
   for s in all do if s.raw.isOfKind ``tsuHere then
@@ -496,7 +496,7 @@ partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (aft
     after := some (← first s loop)
   match after with | some a => return a | none => throwErrorAt ref "there is nothing in it"
 /-- Whether nothing comes after it. -/
-partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop : Around) : Make Bool := do
+partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop : InPart) : Make Bool := do
   let `(tsuStmt| $x:ident $args:tsuArg* $arms:tsuArm*) := s | throwUnsupportedSyntax
   let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
     | throwErrorAt x "there is no operation, function or part '{x.getId}'"
@@ -737,6 +737,8 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   let g := mkIdent `tsuGraph; let f := mkIdent `tsuFunctions
   elabCommand (← `(public def $g : _root_.String := $(Syntax.mkStrLit p.text)))
   elabCommand (← `(public def $f : _root_.List (_root_.String × _root_.Tsunagi.Core.Fn $t) := [$own,*]))
+  -- A trial: `tsu functions` in another file makes the `main` then.
+  if (← getEnv).contains `tsuNoMain then return
   elabCommand (← `(public def $(mkIdent `main) : _root_.IO _root_.UInt32 :=
     _root_.Tsunagi.Core.serveText $t $f $(← term (ctxText cells)) $init $g))
 end Tsunagi.Core

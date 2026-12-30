@@ -686,16 +686,17 @@ def Reason.text : Reason → String
 
 /-- Asks one thing after the other, and decides by the answers. As this is a value and nothing happens
 in it, one can prove things about every way that it can go. -/
-inductive Talk (α : Type) : Type 1
+inductive Talk (α : Type u) : Type (max 1 u)
   | done (a : α)
   | call {β : Type} (c : Call β) (next : Except UInt32 β → Talk α)
 
 namespace Talk
-variable {α β : Type}
+universe u v
+variable {α : Type u} {β : Type v}
 def bind : Talk α → (α → Talk β) → Talk β
   | .done a, f => f a
   | .call c next, f => .call c fun r => (next r).bind f
-instance : Monad Talk where
+instance : Monad Talk.{u} where
   pure := .done
   bind := .bind
 
@@ -720,7 +721,7 @@ theorem safe_mono {t : Talk α} {k : Kernel} {p q : α → Kernel → Prop} (h :
 
 @[simp] theorem safe_done {a : α} {k : Kernel} {p : α → Kernel → Prop} : (Talk.done a).safe k p ↔ p a k := .rfl
 @[simp] theorem safe_pure {a : α} {k : Kernel} {p : α → Kernel → Prop} : (pure a : Talk α).safe k p ↔ p a k := .rfl
-@[simp] theorem safe_bind' {t : Talk α} {f : α → Talk β} {k : Kernel} {post : β → Kernel → Prop} :
+@[simp] theorem safe_bind' {α β : Type u} {t : Talk α} {f : α → Talk β} {k : Kernel} {post : β → Kernel → Prop} :
     (t >>= f).safe k post ↔ t.safe k fun a k' => (f a).safe k' post := safe_bind
 end Talk
 

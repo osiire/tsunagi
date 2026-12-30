@@ -37,7 +37,7 @@ def Streams.failed (s : Streams) : {α : Type} → Call α → UInt32 → Stream
   | _, _, _ => s
 
 /-- One way that a talk can go: Linux gives answers that the table allows, and at the end there is `b`. -/
-def Talk.goes {β : Type} : Talk β → Kernel → Streams → β → Kernel → Streams → Prop
+def Talk.goes {β : Type u} : Talk β → Kernel → Streams → β → Kernel → Streams → Prop
   | .done a, k, s, b, k', s' => a = b ∧ k = k' ∧ s = s'
   | .call c next, k, s, b, k', s' =>
     (∃ a k₁, after k c a = some k₁ ∧ (next (.ok a)).goes k₁ (s.after c a) b k' s') ∨
@@ -162,7 +162,7 @@ theorem Kept.failed {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c 
   all_goals exact h
 
 /-- **Whatever Linux answers: if all calls are allowed, the other side gets what we asked for.** -/
-theorem Talk.safe_kept {β : Type} {t : Talk β} {post : β → Kernel → Prop} (safe : t.safe k post) (h : Kept k s)
+theorem Talk.safe_kept {β : Type u} {t : Talk β} {post : β → Kernel → Prop} (safe : t.safe k post) (h : Kept k s)
     {b : β} {s' : Streams} (g : t.goes k s b k' s') : Kept k' s' ∧ post b k' := by
   induction t generalizing k s with
   | done a => obtain ⟨rfl, rfl, rfl⟩ := g; exact ⟨h, safe⟩

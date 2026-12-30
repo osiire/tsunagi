@@ -25,6 +25,7 @@ cd "$d/p" || exit 1
 sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch/Main.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
 port() { sed -i "s/$2/$3/" "$1.lean"; }
 port Files/Main 18080 18220; port Web/Main 18084 18263; port Shelf/Main 18093 18296; port Proxy/Main 18080 18222; port Proxy/Main 18081 18223; port Visits/Main 18080 18224; port Store/Main 18086 18235; port Memo/Pages 18088 18231; port Measured/Main 18095 18298; port Measured/Main 18096 18299; port Site/Main '1808\([0-2]\)' '1806\1'
+if [ -n "$FUNCTIONS" ]; then (cd "$root" && $low lake build Tsunagi.Functions && python3 -B tests/functions.py "$d/p") || { echo "FAIL functions"; exit 1; }; fi
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 export MADE="$d/p/.lake/build/bin"
