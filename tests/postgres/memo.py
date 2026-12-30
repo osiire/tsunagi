@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
     try:
         # The port is fixed, so that it is the same after a new start.
         for i, n in enumerate(NAMES):
-            r = docker("run", "-d", "--pull", "never", "--name", n, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", f"127.0.0.1:{PORT + 2 + i}:5432", "postgres:18")
+            r = docker("run", "-d", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", n, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", f"127.0.0.1:{PORT + 2 + i}:5432", "postgres:18")
             if r.returncode: print("FAIL no server:", r.stderr); sys.exit(1)
         both = [f.result() for f in both]
         for _, ok, out in both: check("the program", ok, out[-3000:])

@@ -16,7 +16,7 @@ def ask(path, cookies={}, method="GET", **headers):
 with tempfile.TemporaryDirectory() as d:
     server = None
     try:
-        r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=secret", "-p", f"127.0.0.1:{PORT + 1}:5432", "postgres:18")
+        r = docker("run", "-d", "--rm", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", NAME, "-e", "POSTGRES_PASSWORD=secret", "-p", f"127.0.0.1:{PORT + 1}:5432", "postgres:18")
         if r.returncode: print("FAIL no server:", r.stderr); sys.exit(1)
         r = subprocess.run(["nice", "-n", "19", "lake", "build", "staff"], cwd=build.ROOT + "/programs", env=build.ENV, capture_output=True, text=True); check("the program", r.returncode == 0, r.stdout[-3000:])
         for _ in range(300):

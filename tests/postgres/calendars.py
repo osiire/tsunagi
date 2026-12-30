@@ -52,7 +52,7 @@ def between():
 program = second = None
 with tempfile.TemporaryDirectory() as d:
     try:
-        r = docker("run", "-d", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=secret", "-p", f"127.0.0.1:{PORT}:5432", "postgres:18")
+        r = docker("run", "-d", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", NAME, "-e", "POSTGRES_PASSWORD=secret", "-p", f"127.0.0.1:{PORT}:5432", "postgres:18")
         if r.returncode: print("FAIL no server:", r.stderr); sys.exit(1)
         check("the server", wait())
         for n in ("a", "b", "c", "own", "alien"): sql("create database " + n)

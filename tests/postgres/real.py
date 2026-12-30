@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as d:
         listen_ = pool.submit(build.build, d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/Listen.lean").read(), HEAD)
         line_ = pool.submit(build.build, d, "line", open(os.path.dirname(os.path.abspath(__file__)) + "/Line.lean").read().replace("PORT", str(PORT)), HEAD.replace("public section", "public import TsunagiHttp\npublic section"))
         ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger/Main.lean").read(), "")
-        r = docker("run", "-d", "--rm", "--pull", "never", "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
+        r = docker("run", "-d", "--rm", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:
         for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result()), ("the program with a line", line_.result())]:
