@@ -42,6 +42,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Decimal.read_text
 #print axioms http.Html.esc_safe
 #print axioms log.Event.line_one
+#print axioms log.put_fast
 #print axioms log.Event.lineWith_one
 #print axioms log.State.add_fits
 #print axioms log.State.add_counts

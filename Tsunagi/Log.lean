@@ -106,6 +106,81 @@ def putMarked : List UInt8 → ByteArray → ByteArray
   | c :: rest, b => putMarked rest (if c == 34 || c == 92 then (b.push 92).push c else if c < 32 || c == 127 then mark b c else b.push c)
 /-- Mostly there is nothing to mark, and then all is copied at once. -/
 def put (b : ByteArray) (s : String) : ByteArray := let bytes := s.toUTF8; if plainFrom bytes 0 then b ++ bytes else putMarked bytes.toList b
+
+/-! ### The same, written faster
+
+`put` says what is written, and all theorems are about it. With one sign to mark, it makes a list of the whole text and goes on byte by byte, and a text with JSON or several lines in it has many. So what runs then copies all that stands between two signs at once. `put_fast` shows that it is the same, and only for that reason the compiler takes it. -/
+
+/-- What `mark` writes for each byte, made once. -/
+def marks : Array ByteArray := Array.ofFn (n := 256) fun c => mark .empty (UInt8.ofNat c)
+theorem marks_size : marks.size = 256 := Array.size_ofFn
+def markFast (b : ByteArray) (c : UInt8) : ByteArray := b ++ marks[c.toNat]'(marks_size ▸ c.toNat_lt)
+@[csimp] theorem mark_fast : @mark = @markFast := by
+  funext b c; apply ByteArray.ext; apply Array.toList_inj.1; simp [mark, markFast, marks, ByteArray.push]
+/-- `b`, and the bytes of `s` from `start` to `i` behind it. -/
+def copied (s : ByteArray) (start i : Nat) (b : ByteArray) : ByteArray := s.copySlice start b b.size (i - start) false
+/-- From `start` to `i` there is nothing to mark, and it is not copied yet. -/
+def putFrom (s : ByteArray) (start i : Nat) (b : ByteArray) : ByteArray :=
+  if h : i < s.size then
+    if isPlain s[i] then putFrom s start (i + 1) b
+    else if s[i] == 0xC2 then
+      if g : i + 1 < s.size then
+        if 0x80 ≤ s[i + 1] && s[i + 1] ≤ 0x9f then putFrom s (i + 2) (i + 2) (mark (copied s start i b) s[i + 1]) else putFrom s start (i + 1) b
+      else putFrom s start (i + 1) b
+    else if s[i] == 34 || s[i] == 92 then putFrom s (i + 1) (i + 1) (((copied s start i b).push 92).push s[i])
+    else putFrom s (i + 1) (i + 1) (mark (copied s start i b) s[i])
+  else copied s start i b
+termination_by s.size - i
+def putFast (b : ByteArray) (s : String) : ByteArray := let bytes := s.toUTF8; if plainFrom bytes 0 then b ++ bytes else putFrom bytes 0 0 b
+
+theorem toList_loop (s : ByteArray) (i : Nat) (r : List UInt8) : ByteArray.toList.loop s i r = r.reverse ++ s.data.toList.drop i := by
+  fun_induction ByteArray.toList.loop s i r with
+  | case1 i r h ih =>
+    have h : i < s.data.toList.length := h
+    rw [ih, List.drop_eq_getElem_cons h]
+    have : s.get! i = s.data.toList[i] := by simp [ByteArray.get!, getElem!_pos s.data i h]
+    simp [this]
+  | case2 i r h => rw [List.drop_eq_nil_of_le (Nat.le_of_not_lt h)]; simp
+theorem toList_eq (s : ByteArray) : s.toList = s.data.toList := by simp [ByteArray.toList, toList_loop]
+theorem copied_eq (s : ByteArray) (start i : Nat) (b : ByteArray) (le : start ≤ i) : copied s start i b = ⟨b.data ++ s.data.extract start i⟩ := by
+  have all : b.data.extract 0 b.size = b.data := Array.extract_size
+  have rest (n : Nat) : b.data.extract (b.size + n) b.data.size = #[] := Array.extract_empty_of_stop_le_start (Nat.le_add_right ..)
+  simp only [copied, ByteArray.copySlice, all, rest, Array.append_empty, Nat.add_sub_cancel' le]
+theorem copied_none (s : ByteArray) (i : Nat) (b : ByteArray) : copied s i i b = b := by
+  rw [copied_eq _ _ _ _ (Nat.le_refl i), Array.extract_empty_of_stop_le_start (Nat.le_refl i), Array.append_empty]
+theorem copied_push (s : ByteArray) (start i : Nat) (b : ByteArray) (le : start ≤ i) (h : i < s.size) : copied s start (i + 1) b = (copied s start i b).push s[i] := by
+  rw [copied_eq _ _ _ _ le, copied_eq _ _ _ _ (Nat.le_succ_of_le le)]
+  simp only [ByteArray.push, ByteArray.mk.injEq]
+  have := @Array.push_extract_getElem _ s.data start i h
+  rw [Nat.min_eq_left le] at this
+  exact (congrArg (b.data ++ ·) this.symm).trans Array.append_push
+theorem putMarked_plain (c : UInt8) (rest : List UInt8) (b : ByteArray) (h : isPlain c = true) : putMarked (c :: rest) b = putMarked rest (b.push c) := by
+  simp only [isPlain, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at h
+  rw [putMarked.eq_3 _ _ _ fun _ _ e => absurd e h.2]
+  simp [h, UInt8.not_lt.2 h.1.1.1.1]
+theorem putFrom_eq (s : ByteArray) (start i : Nat) (b : ByteArray) (le : start ≤ i) : putFrom s start i b = putMarked (s.data.toList.drop i) (copied s start i b) := by
+  have at_ (i : Nat) (h : i < s.size) : s.data.toList.drop i = s[i] :: s.data.toList.drop (i + 1) := List.drop_eq_getElem_cons (l := s.data.toList) h
+  fun_induction putFrom s start i b with
+  | case1 start i b h plain ih => rw [ih (by omega), at_ i h, putMarked_plain _ _ _ plain, copied_push _ _ _ _ le h]
+  | case2 start i b h _ two g sign ih =>
+    rw [ih (Nat.le_refl _), at_ i h, at_ (i + 1) g, eq_of_beq two, putMarked, ite_eq_left sign, copied_none]
+  | case3 start i b h _ two g sign ih =>
+    rw [ih (by omega), at_ i h, copied_push _ _ _ _ le h, at_ (i + 1) g, eq_of_beq two, putMarked, ite_eq_right sign]
+  | case4 start i b h _ two g ih =>
+    rw [ih (by omega), at_ i h, copied_push _ _ _ _ le h, eq_of_beq two, List.drop_eq_nil_of_le (Nat.le_of_not_lt g)]; rfl
+  | case5 start i b h _ two sign ih =>
+    rw [ih (Nat.le_refl _), at_ i h, copied_none, putMarked.eq_3 _ _ _ fun _ _ e => absurd (beq_iff_eq.2 e) two, ite_eq_left sign]
+  | case6 start i b h plain two sign ih =>
+    have low : (s[i] < 32 || s[i] == 127) = true := by
+      simp only [isPlain, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne, beq_iff_eq, ← UInt8.not_lt] at plain two sign ⊢
+      grind
+    rw [ih (Nat.le_refl _), at_ i h, copied_none, putMarked.eq_3 _ _ _ fun _ _ e => absurd (beq_iff_eq.2 e) two, ite_eq_right sign, ite_eq_left low]
+  | case7 start i b h => rw [List.drop_eq_nil_of_le (Nat.le_of_not_lt h)]; rfl
+/-- **What runs writes what `put` says.** -/
+@[csimp] theorem put_fast : @put = @putFast := by
+  funext b s
+  simp only [put, putFast, putFrom_eq _ _ _ _ (Nat.le_refl 0), copied_none, toList_eq, List.drop_zero]
+
 def quote (b : ByteArray) (s : String) : ByteArray := (put (b.push 34) s).push 34
 def key (b : ByteArray) (name : String) : ByteArray := (quote b name).push 58
 

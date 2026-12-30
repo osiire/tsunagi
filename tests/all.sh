@@ -47,6 +47,7 @@ run calendarkeep python3 -B tests/calendars.py 18265 keep
 run calendartls python3 -B tests/calendars.py 18267 talk tls
 run site python3 -B "$d/site.py" "$MADE/site" 0
 run log python3 -B tests/log.py
+run logmarks python3 -B tests/logmarks.py
 run schedule python3 -B tests/schedule.py
 run metrics python3 -B tests/metrics.py "$MADE/measured" 18298
 run config python3 -B tests/config.py
