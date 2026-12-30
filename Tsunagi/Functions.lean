@@ -3,7 +3,7 @@ public import Tsunagi.Run.Once
 public meta import Tsunagi.Syntax
 public meta import Lean.Elab.Command
 /-! `tsu functions`, after `tsu main`: writes the program as a typed graph, each part as plain functions, and for each part the proof that both do the same.
-`tsu once A B`: the same for the parts of these libraries, once for all programs.
+`tsu once A B`: the same for the parts of these libraries, once for all programs. `tsu once` alone: for all parts that were not made yet, for the files of an application.
 
 A part is always written without the program around it. The numbers that a program gives to types, parts, states and cells are not known there. They come from one function `N`, which finds
 the number by the name. `Keys` says for a library, and `Needs` for one part, that there is at each number what the name says. Only at the end the parts are joined to a program, which gives its own `N`.
@@ -656,15 +656,25 @@ def placesOf (ref : Syntax) (made : List Made') (space : String) (mine : List St
     let some x := made.findSome? fun m => (m.parts.findIdx? (·.1 == n)).map (m.space, ·) | throwErrorAt ref "this needs {n}, so write `tsu once {homeOf n}` before"
     return x
 
-def once (ref : Syntax) (home : String) : CommandElabM Unit := do
+def makeOnce (ref : Syntax) (space : String) (mine : List String) : CommandElabM Unit := do
   let known_ ← known
-  let mine := known_.filterMap fun | .part n .. => if homeOf n == home then some n else none | _ => none
-  if mine.isEmpty then throwErrorAt ref "there is no part of {home}"
   let l := reachedFrom mine known_
   let c ← collect ref l false
-  let places ← placesOf ref (madeOnce.getState (← getEnv)).toList (spaceOf home) mine (c.p.bodies.map (·.name))
-  let m ← writeParts (spaceOf home) mine l c (orderOf c.all) places
+  let places ← placesOf ref (madeOnce.getState (← getEnv)).toList space mine (c.p.bodies.map (·.name))
+  let m ← writeParts space mine l c (orderOf c.all) places
   modifyEnv (madeOnce.addEntry · m)
+
+def once (ref : Syntax) (home : String) : CommandElabM Unit := do
+  let mine := (← known).filterMap fun | .part n .. => if homeOf n == home then some n else none | _ => none
+  if mine.isEmpty then throwErrorAt ref "there is no part of {home}"
+  makeOnce ref (spaceOf home) mine
+
+/-- All that nobody made yet, for the files of an application: their parts call each other without regard to the namespace. -/
+def onceRest (ref : Syntax) : CommandElabM Unit := do
+  let before := (madeOnce.getState (← getEnv)).toList
+  let mine := (← known).filterMap fun | .part n .. => if n == "main" || before.any (·.parts.any (·.1 == n)) then none else some n | _ => none
+  if mine.isEmpty then throwErrorAt ref "all parts were made already"
+  makeOnce ref (spaceOf ("of." ++ (← getEnv).mainModule.toString (escape := false))) mine
 
 /-- The parts of the program, and then all of them joined. Only this knows the numbers. -/
 def functions (ref : Syntax) : CommandElabM Unit := do
@@ -726,6 +736,7 @@ def start : Live P := live P (as% {partOf main}) (as% part_{main}_same) 46116860
   logInfo m!"{order.size} parts, {mine.length} of them written here, {(all.toList.map (·.1.size)).sum} nodes"
 
 elab "tsu " &"functions" : command => do functions (← getRef)
+elab "tsu " &"once" : command => do onceRest (← getRef)
 elab "tsu " &"once" homes:(ppSpace ident)+ : command => do for h in homes do once h (h.getId.toString (escape := false))
 end Tsunagi.Fun
 end
