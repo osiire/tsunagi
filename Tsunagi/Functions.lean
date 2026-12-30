@@ -678,8 +678,11 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   let places ← placesOf ref before "Once_" mine (p.bodies.map (·.name))
   let ownParts ← writeParts "Once_" mine l c order places
   let made := (ownParts :: before).filter fun m => places.any (·.1 == m.space)
+  -- The list that `tsu main` made may be shorter: files that came after it have types too.
+  let run (text : String) := run (text.replace "tsuTypes" "allTypes")
   let write (text : String) := run (({ names, parts := bodies.map (·.name), made := places } : Place).text text)
   for t in startsS do run t
+  run s!"abbrev allTypes : Tsunagi.Core.Types := [{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
   for (b, i) in bodies.zipIdx do run s!"@[reducible] def sig_{i} : Sig := {sigText b.sig}"
   let states := names.states.filterMap (·.state); let duties := names.duties.map (·.duty); let pools := names.pools.map (·.pool)
   let homes := treeS "\"\"" (bodies.zipIdx.map fun (b, i) => (i, q (homeOf b.name)))
