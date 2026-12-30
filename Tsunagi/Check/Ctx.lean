@@ -237,19 +237,27 @@ def Res.thing : (r : Res) → r.den T → Handle
   | .own _ (some _), (h, _) => h
   | .own _ none, h | .base _, h => h
 
-def Res.pass {r r' : Res} (le : r.le r' = true) (a : r.den T) : r'.den T :=
-  if e : r = r' then e ▸ a else
-    have : r' = .handle := by simp [Res.le, e] at le; exact le.1
-    this ▸ r.thing a
+/-- Only a state is what stands for a state. -/
+theorem Res.own_of_le {r : Res} {i v} (le : r.le (.own i v) = true) : r = .own i v := by simpa [Res.le] using le
+/-- For a state nothing is compared. So this goes through as well where the number of the state is not known. -/
+def Res.pass : {r r' : Res} → (le : r.le r' = true) → (a : r.den T) → r'.den T
+  | _, .own _ _, le, a => own_of_le le ▸ a
+  | r, .base t, le, a =>
+    if e : r = .base t then e ▸ a else
+      have : .base t = Res.handle := by simp [Res.le, e] at le; simpa using le.1
+      this ▸ r.thing a
 
 theorem Res.thing_pass {r r' : Res} (le : r.le r' = true) (a : r.den T) :
     r'.thing (Res.pass le a) = r.thing a := by
-  unfold Res.pass
-  split
-  · next e => subst e; rfl
-  · next e =>
-    have h : r' = .handle := by simp [Res.le, e] at le; exact le.1
-    subst h; rfl
+  cases r' with
+  | own i v => have e := own_of_le le; subst e; rfl
+  | base t =>
+    simp only [Res.pass]
+    split
+    · next e => subst e; rfl
+    · next e =>
+      have h : t = .handle := by simp [Res.le, e] at le; exact le.1
+      subst h; rfl
 
 abbrev Ty.den (T : Types) : Ty → Type
   | .val v => v.den T
