@@ -25,9 +25,9 @@ def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
       accepted := (s fd).accepted ++ bytes.extract sent (sent + n.toNat) }
   | _, .socket .., fd | _, .accept _, fd | _, .epollCreate, fd | _, .openFile .., fd | _, .create _, fd
   | _, .openDir .., fd | _, .openData .., fd | _, .createIn .., fd | _, .openInput, fd | _, .signals, fd | _, .spawn .., fd
-  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) => s.at fd {}
+  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) | _, .enlist _, fd | _, .openBox .., (fd, _) => s.at fd {}
   | _, .pipe, (read, write) => (s.at read {}).at write {}
-  | _, @Call.nextJob _ _ _ _, job => s.come (Carried.opens job)
+  | _, @Call.nextJob _ _ _ _ _ _ _, job => s.come (Carried.opens job)
   | _, @Call.reports .., l => s.come (l.flatMap Carried.opens)
   | _, _, _ => s
 /-- After an error. If it only says "later", we have begun to send, and Linux has taken nothing. -/
@@ -133,12 +133,12 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     · exact h
     · exact h.change _ _ fun _ => rfl
   all_goals simp only [Linux.after.eq_def, Option.some.injEq] at e
-  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices | crew => exact h.give rfl e
+  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices | crew | enlist | openBox => exact h.give rfl e
   case send way fd bytes sent fresh =>
     split at e <;> cases e
     next few => exact h.sends allowed _ few
-  case close => subst e; exact h.close _
-  case hand | report => subst e; exact h.without _
+  case close | closeBox => subst e; exact h.close _
+  case hand | report | park => subst e; exact h.without _
   case nextJob | reports => exact h.come e
   case recv | read | write | readAt | writeAt | output | random | sendTo | receiveFrom => split at e <;> cases e; exact h
   all_goals first
@@ -156,7 +156,7 @@ theorem Kept.failed {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c 
       · simpa [p, Streams.at_same] using this
       · simpa [p] using this
     · simp only [p]; exact h.change _ _ fun _ => rfl
-  case close => exact h.close _
+  case close | closeBox => exact h.close _
   case connect | recv => split <;> first | exact h | exact h.change _ _ fun _ => rfl
   case endSending | outcome | rawOff => exact h.change _ _ fun _ => rfl
   all_goals exact h

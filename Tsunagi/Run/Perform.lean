@@ -650,6 +650,7 @@ def Thing.holds : Thing → Open → Bool
   | .signals, o => o.phase == .signals && o.nonblocking
   | .child, o => o.phase == .child
   | .udp, o => o.phase == .udp && o.nonblocking
+  | .inbox _, o => o.phase == .inbox && o.nonblocking
   | .terminal, o => o.phase == .terminal && o.nonblocking
   | .screen, o => o.phase == .rawTerminal && o.nonblocking
   | .notices, o => o.phase == .notices && o.nonblocking

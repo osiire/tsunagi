@@ -18,7 +18,7 @@ can be anything, and what is left belongs to the first thread or is not in use y
 
 def Thing.goes : Thing → Bool
   | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .file | .data | .input | .output
-  | .unsentOutput | .child | .udp | .notices => true
+  | .unsentOutput | .child | .udp | .notices | .inbox _ => true
   | _ => false
 /-- What it is in the kernel. `bases` are what the states of libraries are made of. -/
 def Res.core (bases : List Res) : Res → Option Thing
@@ -577,6 +577,23 @@ def Pool.take {ps : List Pool} (p : Pool) (s : Seat ps p) : Env T p.taking.needs
     | some (a, all) => (⟨(0 : Fin 2), a, ()⟩, all)
     | none => (⟨(1 : Fin 2), ()⟩, all)
 
+/-! ## Queues: what others send to an actor -/
+
+/-- A kind of inbox. While the program runs, there can be any number of each. -/
+structure Queue where
+  val : Val
+  /-- No more than so many lie in one. -/
+  most : Nat
+
+def Queue.opening (i : Nat) : Sig := ⟨[], [("ok", [b "inbox" (.inbox i), v "to" (.to i)])]⟩
+def Queue.closing (i : Nat) : Sig := ⟨[b "inbox" (.inbox i)], [("ok", [])]⟩
+def Queue.sending (q : Queue) (i : Nat) : Sig := ⟨[v "to" (.to i), v "data" q.val], [("ok", []), ("full", []), ("gone", [])]⟩
+def Queue.receiving (q : Queue) (i : Nat) : Sig := ⟨[b "inbox" (.inbox i)], [("got", [b "inbox" (.inbox i), v "data" q.val])]⟩
+def Queue.receivingBy (q : Queue) (i : Nat) : Sig :=
+  ⟨[b "inbox" (.inbox i), v "deadline" .time], [("got", [b "inbox" (.inbox i), v "data" q.val]), ("late", [b "inbox" (.inbox i)])]⟩
+/-- A part that goes on by itself, and nobody waits for it. -/
+def Sig.spawning (s : Sig) : Sig := ⟨s.needs, [("ok", [])]⟩
+
 /-! ## What another thread will say. The numbers are the place of the part. -/
 
 def Sig.beginning (s : Sig) (part : Nat) : Sig := ⟨s.needs, [("ok", [("it", .later part)])]⟩
@@ -590,6 +607,7 @@ structure World (T : Types) where
   states : List State := []
   duties : List Owed := []
   pools : List Pool := []
+  queues : List Queue := []
   /-- The library of each part. -/
   homes : Nat → String := fun _ => ""
   cells : Ctx
@@ -619,6 +637,14 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- The same is true of a pool. -/
   | put {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.putting
   | take {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.taking
+  /-- An inbox belongs to the task that has it, so all libraries may use a queue. -/
+  | openBox (i : Fin W.queues.length) : Op W home (Queue.opening i)
+  | closeBox (i : Fin W.queues.length) : Op W home (Queue.closing i)
+  | post (i : Fin W.queues.length) : Op W home (W.queues[i].sending i)
+  | receive (i : Fin W.queues.length) : Op W home (W.queues[i].receiving i)
+  | receiveBy (i : Fin W.queues.length) : Op W home (W.queues[i].receivingBy i)
+  /-- What is open in its needs goes with it. Nothing open can come back, or it would be lost. -/
+  | spawn (part : Fin W.sigs.size) (plain : W.sigs[part].outs.all (·.2.noRes) = true) : Op W home W.sigs[part].spawning
 
 def Op.forks {W : World T} {home : String} {s : Sig} : Op W home s → Bool | .act a => a.forks | _ => false
 def Op.wholeTask {W : World T} {home : String} {s : Sig} : Op W home s → Bool

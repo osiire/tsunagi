@@ -33,6 +33,14 @@ inductive Ask (P : Prog T) : Type → Type
   | begin (job : Job P) : Ask P Unit
   | await (id : Nat) (part : Fin P.world.sigs.size) : Ask P (Did T P.world.sigs[part])
   | forget (id : Nat) : Ask P Unit
+  | openBox (queue most : Nat) : Ask P (Handle × To)
+  | closeBox (box : Handle) : Ask P Unit
+  /-- 0: ok, 1: full, 2: gone. -/
+  | post (to : Nat) (what : Letter P) : Ask P (Fin 3)
+  | receive (box : Handle) (queue : Fin P.world.queues.length) : Ask P (P.world.queues[queue].val.den T)
+  /-- `none`: it is late. -/
+  | receiveBy (box : Handle) (queue : Fin P.world.queues.length) (until_ : Nat) : Ask P (Option (P.world.queues[queue].val.den T))
+  | spawn (new : At P) : Ask P Unit
   | finish : Ask P Empty
   | exit (status : UInt8) : Ask P Empty
 def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A) → Turn P A
@@ -46,6 +54,12 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
   | _, .begin job, g => .begin job (g ())
   | _, .await id part, g => .await id part g
   | _, .forget id, g => .forget id (g ())
+  | _, .openBox q most, g => .openBox q most fun box to => g (box, to)
+  | _, .closeBox box, g => .closeBox box (g ())
+  | _, .post to what, g => .post to what (g 0) (g 1) (g 2)
+  | _, .receive box q, g => .receive box q g none none
+  | _, .receiveBy box q until_, g => .receive box q (fun a => g (some a)) (some (until_, g none)) none
+  | _, .spawn new, g => .spawn new (g ())
   | _, .finish, _ => .finish
   | _, .exit status, _ => .exit status
 def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A → Turn P B
@@ -61,10 +75,20 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .begin job a => .begin job (f a)
   | .await id part back => .await id part fun d => f (back d)
   | .forget id a => .forget id (f a)
+  | .openBox q most back => .openBox q most fun box to => f (back box to)
+  | .closeBox box a => .closeBox box (f a)
+  | .post to what a b c => .post to what (f a) (f b) (f c)
+  | .receive box q got late self => .receive box q (fun a => f (got a)) (late.map fun x => (x.1, f x.2)) (self.map f)
+  | .spawn new a => .spawn new (f a)
   | .finish => .finish
   | .exit status => .exit status
 theorem Ask.map_turn {P : Prog T} {A : Type u} {B : Type v} (f : A → B) {ι : Type} (q : Ask P ι) (g : ι → A) : (q.turn g).map f = q.turn fun i => f (g i) := by
   cases q <;> rfl
+
+/-- What a function knows of it. -/
+def Turn.stays {P : Prog T} {A : Type u} : Turn P A → Turn P A
+  | .receive box q got late _ => .receive box q got late none
+  | t => t
 
 /-- What there is around a task that runs. `id` is the number under which it would wait. -/
 structure Around (P : Prog T) where
@@ -95,8 +119,8 @@ inductive Follows : Around P → Talk (Shared P × Turn P (At P)) → Whole P �
   | none (w u left) : Follows w u (.done (.error left))
   | go {w : Around P} {all a t} (h : Follows w (Around.turn { w with all } a) t) : Follows w (.done (all, .go a)) t
   | call {w : Around P} {β : Type} (c : Call β) {g f} (h : ∀ r, Follows w (g r) (f r)) : Follows w (.call c g) (.call c f)
-  | stop {w : Around P} {ι : Type} (q : Ask P ι) (left : Around P) (g : ι → At P) {f} (h : ∀ i w', Follows w' (w'.turn (g i)) (f i w')) :
-      Follows w (.done (left.all, q.turn g)) (.stop q left f)
+  | stop {w : Around P} {ι : Type} (q : Ask P ι) (left : Around P) (g : ι → At P) {t : Turn P (At P)} (e : t.stays = q.turn g) {f} (h : ∀ i w', Follows w' (w'.turn (g i)) (f i w')) :
+      Follows w (.done (left.all, t)) (.stop q left f)
   | report {w : Around P} (w' : Around P) (r : Report P) : Follows w (.done (w'.all, .report r)) (.done (.ok (w', r)))
 /-- Going through nodes that ask nobody. -/
 inductive Leads (w : Around P) : Talk (Shared P × Turn P (At P)) → Talk (Shared P × Turn P (At P)) → Prop
@@ -111,11 +135,11 @@ theorem Follows.of_call {w : Around P} {u} {β : Type} {c : Call β} {f} (h : Fo
   | call c h => cases e; exact ⟨_, .here _, h⟩
   | _ => cases e
 theorem Follows.of_stop {w : Around P} {u} {ι : Type} {q : Ask P ι} {left} {f} (h : Follows w u (.stop q left f)) :
-    ∃ g : ι → At P, Leads w u (.done (left.all, q.turn g)) ∧ ∀ i w', Follows w' (w'.turn (g i)) (f i w') := by
+    ∃ g : ι → At P, (∃ t : Turn P (At P), t.stays = q.turn g ∧ Leads w u (.done (left.all, t))) ∧ ∀ i w', Follows w' (w'.turn (g i)) (f i w') := by
   generalize e : Fun.Task.stop q left f = t at h
   induction h with
-  | go _ ih => obtain ⟨g, l, h⟩ := ih e; exact ⟨g, .go l, h⟩
-  | stop q left g h => cases e; exact ⟨g, .here _, h⟩
+  | go _ ih => obtain ⟨g, ⟨t, s, l⟩, h⟩ := ih e; exact ⟨g, ⟨t, s, .go l⟩, h⟩
+  | stop q left g s h => cases e; exact ⟨g, ⟨_, s, .here _⟩, h⟩
   | _ => cases e
 theorem Follows.of_report {w : Around P} {u} {w' : Around P} {r : Report P} (h : Follows w u (.done (.ok (w', r)))) : Leads w u (.done (w'.all, .report r)) := by
   generalize e : (Fun.Task.done (.ok (w', r)) : Whole P) = t at h

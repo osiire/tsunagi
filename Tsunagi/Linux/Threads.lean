@@ -21,17 +21,17 @@ def Step (k g k' g' : Kernel) : Prop :=
 
 /-- What a call puts into the line between the threads. -/
 def Call.gives : {α : Type} → Call α → List (UInt32 × Open)
-  | _, @Call.hand _ _ _ _ what | _, @Call.report _ _ _ _ what => Carried.opens what
+  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what => Carried.opens what
   | _, _ => []
 /-- What comes out of it with an answer. -/
 def Call.takes : {α : Type} → Call α → α → List (UInt32 × Open)
-  | _, @Call.nextJob _ _ _ _, job => Carried.opens job
+  | _, @Call.nextJob _ _ _ _ _ _ _, job => Carried.opens job
   | _, @Call.reports .., l => l.flatMap Carried.opens
   | _, _, _ => []
 /-- Whether a call is about the line at all. -/
 def Call.lines : {α : Type} → Call α → Option Bool
-  | _, @Call.hand .. | _, @Call.report .. => some true
-  | _, @Call.nextJob _ _ _ _ | _, @Call.reports .. => some false
+  | _, @Call.hand .. | _, @Call.report .. | _, @Call.park .. => some true
+  | _, @Call.nextJob .. | _, @Call.reports .. => some false
   | _, _ => none
 
 variable {k g : Kernel}
@@ -117,7 +117,7 @@ theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.wit
     split at e <;> cases e
     rename_i q; simp only [q, ite_true]
     exact ⟨_, rfl, .change h (mine m)⟩
-  case hand | report | nextJob | reports => simp [Call.lines] at own
+  case hand | report | nextJob | reports | park => simp [Call.lines] at own
   case epollCtl =>
     simp only [may.eq_def, Bool.and_eq_true] at m
     simp only [after.eq_def, Option.some.injEq] at e ⊢; subst e

@@ -5,7 +5,7 @@ PORT = int(sys.argv[1]); failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500])
 # What a program gets with `open Tsunagi`. Each more can clash with a Lean definition of a program, so think first.
-OPEN = {"Address", "Outside", "Place", "Time", "Work"}
+OPEN = {"Address", "Outside", "Place", "Time", "To", "Work"}
 ASK = '''open Lean in
 run_meta do
   let mut l : List String := []

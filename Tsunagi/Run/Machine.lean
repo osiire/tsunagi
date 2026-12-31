@@ -18,6 +18,18 @@ variable {P : Prog T}
 /-- So many connections are taken at most before the others have their turn again. With only one, many that come at once would wait for as many rounds. -/
 def atOnce : Nat := 64
 
+/-- Where jobs, reports and letters lie. -/
+abbrev Post (P : Prog T) := Crew (Errand P) (Report P) (Letter P)
+
+/-- What a task waits for that wants a letter. -/
+structure Wanted (P : Prog T) where
+  box : UInt32
+  queue : Fin P.world.queues.length
+  got : P.world.queues[queue].val.den T → Live P
+
+/-- What programs take as a key is mostly small, or a hash of 64 bits. If one of them is that of an inbox all the same, a task looks once more than it must. -/
+def boxKey (box : UInt32) : Nat := 2 ^ 64 + box.toNat
+
 structure Parked (P : Prog T) where
   /-- Where it goes on. `none`: this is not what it waits for. -/
   go : How → Option (Live P)
@@ -27,11 +39,19 @@ structure Parked (P : Prog T) where
   key : Option Nat := none
   /-- Whether it began with a connection of the server. -/
   counts : Bool
+  /-- If somebody tells it something, it looks there, and goes on only if there is a letter. -/
+  wants : Option (Wanted P) := none
 
 def onEvent (ready timeout told : Live P) : How → Option (Live P)
   | .ready => some ready
   | .late => some timeout
   | .told => some told
+/-- What waits for a letter goes on without one only when it is late. -/
+def onLate (late : Option (Live P)) : How → Option (Live P) | .late => late | _ => none
+/-- If it can go on in another thread. What is a function cannot: nobody but itself knows what is open in it. -/
+def Live.free : Live P → Option { a : At P // a.goes = true }
+  | .graph a => if h : a.goes = true then some ⟨a, h⟩ else none
+  | .fn .. => none
 /-- Another thread is never late: it takes as long as it takes. In milliseconds, this is after the end of the world. -/
 def never : Nat := 2 ^ 62
 
@@ -76,9 +96,13 @@ def Server.hears (key : Nat) (s : Server P) : Server P := if s.key == some key t
 inductive Role (P : Prog T)
   | alone
   /-- The first thread, if there are others. The bell rings when there is a report. -/
-  | first (crew : Crew (Job P) (Report P)) (bell : UInt32)
-  | other (crew : Crew (Job P) (Report P))
-def Role.bell : Role P → Option UInt32 | .first _ bell => some bell | _ => none
+  | first (crew : Post P) (bell : UInt32)
+  /-- Its bell rings when it has nothing to do and there is a job, or when a letter has come for one of its tasks. `took`: it has had a job since it has looked at epoll. -/
+  | other (crew : Post P) (bell : UInt32) (took : Bool := false)
+def Role.bell : Role P → Option UInt32 | .first _ bell | .other _ bell _ => some bell | _ => none
+def Role.post : Role P → Option (Post P × UInt32) | .first crew bell | .other crew bell _ => some (crew, bell) | .alone => none
+/-- Whether its tasks can go on elsewhere. -/
+def Role.shares : Role P → Bool | .other .. => true | _ => false
 
 structure Machine (P : Prog T) where
   epoll : UInt32
@@ -107,6 +131,12 @@ inductive Next (P : Prog T) | go (m : Machine P) | over (left : Store T P.world.
 /-- What cannot happen as long as the table is right and each number is used once. To go on would lose something that is open. -/
 def broken (what : String) : Talk (Next P) := .call (.print s!"Tsunagi: {what}. This is a mistake in Tsunagi.\n".toUTF8) fun _ => .done (.exit 1)
 
+/-- This is done with the others, so there must be some. -/
+def Role.with (role : Role P) (f : Post P → UInt32 → Talk (Next P)) : Talk (Next P) := match role.post with
+  | some (crew, bell) => f crew bell
+  | none => broken "there is no post"
+
+
 /-- The epoll of this thread forgets all that is open there, and then the call is made that gives it away. -/
 def giveAway (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Next P) : Talk (Next P) :=
   (unwatch epoll l).bind fun
@@ -131,28 +161,28 @@ def Machine.hear (m : Machine P) (r : Report P) : Talk (Next P) := match m.settl
 def Machine.take : Machine P → Bool → Turn P (Live P) → Talk (Next P)
   | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, counts, turn => match role, turn with
     | .first crew _, .apart job back _ =>
-      giveAway epoll job.env.handles (.hand crew job)
-        (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give job.part back, none, counts⟩, id + 1, server, none, todo, knock, ears, told, futures.insert id (.awaited id), came⟩)
+      giveAway epoll job.env.handles (.hand crew (.job job))
+        (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give job.part back, none, counts, none⟩, id + 1, server, none, todo, knock, ears, told, futures.insert id (.awaited id), came⟩)
     | .first crew _, .begin job a =>
-      giveAway epoll job.env.handles (.hand crew job)
+      giveAway epoll job.env.handles (.hand crew (.job job))
         (.go ⟨epoll, role, all, loop, id + 1, server, some (a, counts), todo, knock, ears, told, futures.insert id .running, came⟩)
-    | .other crew, .report r =>
+    | .other crew _ _, .report r =>
       if r.here then Machine.hear ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ r else
       giveAway epoll r.did.env.handles (.report crew r)
         (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
     | _, turn => match turn with
       | .go a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩
       | .wait until_ ready timeout => .done <|
-        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout timeout, fun _ => none, none, counts⟩, id + 1, server, none, todo, knock, ears, told, futures, came⟩
+        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout timeout, fun _ => none, none, counts, none⟩, id + 1, server, none, todo, knock, ears, told, futures, came⟩
       | .listen until_ key ready heard timeout => .done <|
-        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout heard, fun _ => none, some key, counts⟩, id + 1, server, none, todo, knock, ears.add key id, told, futures, came⟩
+        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout heard, fun _ => none, some key, counts, none⟩, id + 1, server, none, todo, knock, ears.add key id, told, futures, came⟩
       | .tell key a => .done <|
         match ears[key]? with
         | none => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, counts), todo, knock, ears, told, futures, came⟩
         | some ids => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, counts), todo, knock, ears.erase key, ids.fold (fun l i => i :: l) told, futures, came⟩
       -- The new task waits for nothing, so it runs as soon as this one waits.
       | .split here new => .done <|
-        .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent new new new, fun _ => none, none, false⟩, id + 1, server, some (here, counts), todo, knock, ears, told, futures, came⟩
+        .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent new new new, fun _ => none, none, false, none⟩, id + 1, server, some (here, counts), todo, knock, ears, told, futures, came⟩
       -- All others wait now, so they are all there.
       | .count a => .done <|
         .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.counts then n + 1 else n) 0), counts), todo, knock, ears, told, futures, came⟩
@@ -163,10 +193,10 @@ def Machine.take : Machine P → Bool → Turn P (Live P) → Talk (Next P)
       -- Without other threads, or in one of them, it is a task of its own here.
       | .begin job a =>
         let new := Live.graph (job.start true)
-        .done <| .go ⟨epoll, role, all, loop.park (id + 1) 0 ⟨onEvent new new new, fun _ => none, none, false⟩, id + 1 + 1, server, some (a, counts), todo, knock, ears, told, futures.insert id .running, came⟩
+        .done <| .go ⟨epoll, role, all, loop.park (id + 1) 0 ⟨onEvent new new new, fun _ => none, none, false, none⟩, id + 1 + 1, server, some (a, counts), todo, knock, ears, told, futures.insert id .running, came⟩
       | .await future part back => match futures[future]? with
         | some .running => .done <|
-          .go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give part back, none, counts⟩, id + 1, server, none, todo, knock, ears, told, futures.insert future (.awaited id), came⟩
+          .go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give part back, none, counts, none⟩, id + 1, server, none, todo, knock, ears, told, futures.insert future (.awaited id), came⟩
         | some (.done r) => match r.give part back with
           | some a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures.erase future, came⟩
           | none => broken "an answer is for somebody else"
@@ -177,6 +207,31 @@ def Machine.take : Machine P → Bool → Turn P (Live P) → Talk (Next P)
             .done <| .go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures.erase future, came⟩
           else broken "a task forgets something open"
         | _ => broken "a task forgets nothing"
+      | .openBox queue most back => role.with fun crew _ => .call (.openBox crew most.toUInt32) fun
+        | .ok (box, to) => .done (.go ⟨epoll, role, all, loop, id, server, some (back { fd := box } ⟨queue, to⟩, counts), todo, knock, ears, told, futures, came⟩)
+        | .error _ => broken "there is no inbox"
+      | .closeBox box a => role.with fun crew _ => .call (.closeBox crew box.fd) fun _ =>
+        .done (.go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩)
+      | .post to what ok full gone => role.with fun crew _ => .call (.post crew to what) fun n =>
+        .done (.go ⟨epoll, role, all, loop, id, server, some (match n with | .ok 0 => ok | .ok 1 => full | _ => gone, counts), todo, knock, ears, told, futures, came⟩)
+      | .receive box queue got late self => role.with fun crew bell => .call (.poll crew box.fd) fun
+        | .error _ => broken "there is no inbox"
+        | .ok (some letter) => match letter.give queue got with
+          | some a => .done (.go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩)
+          | none => broken "a letter is for somebody else"
+        | .ok none => match self.bind Live.free, role.shares && !counts with
+          -- It goes on in whichever thread has time when there is a letter.
+          | some ⟨a, goes⟩, true => giveAway epoll a.handles (.park crew box.fd (.task a goes))
+            (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+          | _, _ => .call (.expect crew box.fd bell) fun there =>
+            .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), counts, some ⟨box.fd, queue, got⟩⟩, id + 1, server, none, todo, knock,
+              ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, futures, came⟩)
+      | .spawn new a => match role.post, Live.free (.graph new) with
+        | some (crew, _), some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))
+          (.go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩)
+        -- Without other threads, it is a task of its own here.
+        | _, _ => .done <|
+          .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new) (.graph new), fun _ => none, none, false, none⟩, id + 1, server, some (a, counts), todo, knock, ears, told, futures, came⟩
       | .finish => .done <|
         .go ⟨epoll, role, all, loop, id, if counts then server.map fun s => { s with live := s.live - 1, paused := false } else server,
           none, todo, knock, ears, told, futures, came⟩
@@ -218,23 +273,47 @@ def orElse {α} (a : α) : Except UInt32 α → α | .ok a => a | .error _ => a
 def Machine.settleAll (m : Machine P) : List (Report P) → Option (Machine P)
   | [] => some m
   | r :: l => (m.settle r.arrived).bind (·.settleAll l)
+/-- Whoever waits for something from these inboxes looks there. -/
+def Machine.heed (m : Machine P) (boxes : List UInt32) : Machine P := boxes.foldl (init := m) fun m box => match m.ears[boxKey box]? with
+  | none => m
+  | some ids => { m with ears := m.ears.erase (boxKey box), told := ids.fold (fun l i => i :: l) m.told }
+def Machine.hearNews (m : Machine P) (crew : Post P) (bell : UInt32) : Talk (Next P) := .call (.news crew bell) fun
+  | .ok boxes => .done (.go (m.heed boxes))
+  | .error _ => .done (.go m)
+/-- The next job, or `none_` if there is none. -/
+def Machine.nextJob (m : Machine P) (crew : Post P) (bell : UInt32) (rest : Bool) (none_ : Talk (Next P)) : Talk (Next P) := .call (.nextJob crew bell rest) fun
+  | .ok (some e) => .done (.go { m with role := .other crew bell true, current := some (.graph e.at, false) })
+  | .ok none => none_
+  | .error _ => broken "a thread cannot have jobs"
 /-- What other threads have done, if the bell has rung. -/
 def Machine.fetch (m : Machine P) (rung : Bool) : Talk (Next P) :=
   match rung, m.role with
   | true, .first crew bell => .call (.reports crew bell) fun
     | .ok l => match m.settleAll l with
-      | some m => .done (.go m)
+      | some m => m.hearNews crew bell
       | none => broken "there is an answer that nobody has asked for"
-    | .error _ => .done (.go m)
+    | .error _ => m.hearNews crew bell
+  -- It has something to do now, so it takes a job at once, or says that the next one is not for it. A bell for news rings on until somebody fetches them.
+  | _, .other crew bell _ => m.nextJob crew bell false (if rung then m.hearNews crew bell else .done (.go m))
   | _, _ => .done (.go m)
 
-def Machine.sleep (m : Machine P) : Talk (Next P) :=
-  .call .now fun before => .call (.epollWait m.epoll (.ofNat (if m.told.isEmpty then m.loop.sleep (orElse 0 before) else 0))) fun ids => .call .now fun now =>
+/-- `rest`: there is nothing that it could do in place of this. -/
+def Machine.sleep (m : Machine P) (rest : Bool := true) : Talk (Next P) :=
+  .call .now fun before => .call (.epollWait m.epoll (.ofNat (if m.told.isEmpty && rest then m.loop.sleep (orElse 0 before) else 0))) fun ids => .call .now fun now =>
     let ids := (orElse #[] ids).toList
     let (late, loop) := m.loop.late (orElse 0 now)
     Machine.fetch { m with
       loop, knock := if ids.contains 0 then atOnce else 0, told := []
       todo := (ids.filter (· > 1)).map (·, .ready) ++ late.map (·, .late) ++ m.told.map (·, .told) } (ids.contains 1)
+
+/-- The task `n` waits for a letter, and there may be one. -/
+def Machine.search (m : Machine P) (n : Nat) (key : Option Nat) (counts : Bool) (w : Wanted P) : Talk (Next P) := m.role.with fun crew bell => .call (.poll crew w.box) fun
+  | .error _ => broken "there is no inbox"
+  | .ok (some letter) => match letter.give w.queue w.got with
+    | some a => .done (.go { m with loop := (m.loop.wake n).2, current := some (a, counts), ears := match key with | some key => m.ears.drop key n | none => m.ears })
+    | none => broken "a letter is for somebody else"
+  | .ok none => .call (.expect crew w.box bell) fun there =>
+    .done (.go { m with ears := m.ears.add (boxKey w.box) n, told := if there matches .ok false then m.told else n :: m.told })
 
 def Machine.step (m : Machine P) : Talk (Next P) :=
   match m with
@@ -242,7 +321,9 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
     Machine.run ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ task
   | ⟨epoll, role, all, loop, id, server, none, (n, how) :: todo, knock, ears, told, futures, came⟩ =>
     match loop.tasks[n]?.bind fun w => (w.task.go how).map fun a => (a, w.task.key, w.task.counts) with
-    | none => .done (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+    | none => match loop.tasks[n]? with
+      | some ⟨_, ⟨_, _, key, counts, some w⟩⟩ => Machine.search ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ n key counts w
+      | _ => .done (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
     | some (a, key, counts) =>
       let ears := match key with | some key => ears.drop key n | none => ears
       .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩)
@@ -254,14 +335,14 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
     | _, _ => broken "nobody waits for an answer"
   | m => match m.server with
     | some s => if s.stopping then m.stop s .told else if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
-    | none => if m.loop.tasks.isEmpty && m.futures.isEmpty then idle m else m.look.bind Machine.sleep
+    | none => match m.role with
+      | .other crew bell took => work m crew bell took
+      | _ => if m.loop.tasks.isEmpty && m.futures.isEmpty then .done (.over m.all.pools) else m.look.bind Machine.sleep
 where
-  /-- There is no task any more, and nothing that one has asked for. A thread that does jobs waits for the next one. -/
-  idle (m : Machine P) : Talk (Next P) := match m.role with
-    | .other crew => .call (.nextJob crew) fun
-      | .ok job => .done (.go { m with current := some (.graph (job.arrived.start false), false) })
-      | .error _ => .done (.over m.all.pools)
-    | _ => .done (.over m.all.pools)
+  /-- A thread that does jobs takes the next one. If it has tasks that wait for something, epoll has its turn after each job. -/
+  work (m : Machine P) (crew : Post P) (bell : UInt32) (took : Bool) : Talk (Next P) :=
+    if took && !m.loop.tasks.isEmpty then Machine.sleep { m with role := .other crew bell false } false else
+    m.nextJob crew bell m.told.isEmpty m.sleep
 
 /-- The first node of the program. -/
 def Prog.start (P : Prog T) : At P :=
@@ -275,23 +356,27 @@ def hire {α : Type u} (duty : Duty) (a : α) : Nat → Talk (Option α)
   | n + 1 => .call (.thread duty) fun | .ok _ => hire duty a n | .error _ => .done none
 
 /-- `start` is `P.start`, perhaps as a function. `duty` is what the other threads do, see `Prog.other`. -/
-def Prog.boot (P : Prog T) (start : Live P) (cells : Env T P.world.cells) (duty : Crew (Job P) (Report P) → Duty) : Talk (Option (Machine P)) :=
+def Prog.boot (P : Prog T) (start : Live P) (cells : Env T P.world.cells) (duty : Post P → Duty) : Talk (Option (Machine P)) :=
   .call .epollCreate fun
     | .error _ => .done none
     | .ok epoll =>
       let m (role : Role P) : Machine P := { epoll, role, all := { cells, pools := .empty _ }, current := some (start, false) }
       if P.threads = 0 then .done (some (m .alone)) else
-      .call (.crew (Job P) (Report P)) fun
+      .call (.crew (Errand P) (Report P) (Letter P)) fun
         | .error _ => .done none
         | .ok (crew, bell) => .call (.epollCtl epoll .add bell 1 1) fun
           | .error _ => .done none
           | .ok _ => hire (duty crew) (m (.first crew bell)) P.threads
 
 /-- Another thread begins with nothing to do. It has cells of its own, which nobody uses: `RawProg.problems` looks after that. -/
-def Prog.other (P : Prog T) (cells : Env T P.world.cells) (crew : Crew (Job P) (Report P)) : Talk (Option (Machine P)) :=
+def Prog.other (P : Prog T) (cells : Env T P.world.cells) (crew : Post P) : Talk (Option (Machine P)) :=
   .call .epollCreate fun
     | .error _ => .done none
-    | .ok epoll => .done (some { epoll, role := .other crew, all := { cells, pools := .empty _ } })
+    | .ok epoll => .call (.enlist crew) fun
+      | .error _ => .done none
+      | .ok bell => .call (.epollCtl epoll .add bell 1 1) fun
+        | .error _ => .done none
+        | .ok _ => .done (some { epoll, role := .other crew bell, all := { cells, pools := .empty _ } })
 
 /-! What is not proved: this, `Tsunagi/Linux/Sys.lean` and `Tsunagi/Linux/sys.c`. -/
 
@@ -313,7 +398,7 @@ unsafe def keepUnsafe {α : Type u} (a : α) : BaseIO Unit := discard (Runtime.m
 def Prog.run (P : Prog T) (cells : Env T P.world.cells) (start : Live P := .graph P.start) : IO Unit := do
   -- All threads look at the program at each step. If they counted that, they would wait for each other all the time.
   keep P
-  let duty (crew : Crew (Job P) (Report P)) : Duty := ⟨discard (driveAll
+  let duty (crew : Post P) : Duty := ⟨discard (driveAll
     -- Its jobs would never be done.
     (discard (IO.eprintln "Linux gives no epoll for a thread" *> IO.Process.exit 1 : IO Unit).toBaseIO) (P.other cells crew)).toBaseIO⟩
   driveAll (throw (.userError "Linux gives no epoll, or no threads")) (P.boot start cells duty)

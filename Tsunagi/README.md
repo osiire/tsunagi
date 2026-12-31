@@ -107,7 +107,7 @@ All tasks run in one thread. What takes long there holds up the others: a calcul
 - Four threads are started with the program, if anything in it is `apart`, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
 - What is open can go to another thread and come back, `tsu part talk (conn : connection) -> ok (conn : connection) | gone apart`. While it is there, nobody here has it. It goes as it is, also in the middle: what one thread has begun to send as `unsent`, another can send to its end.
 - These can go: connections of all kinds, also with TLS, `file data input output unsentOutput child udp notices`, and the states that libraries make of them. These cannot: `socket bound listener signals terminal screen`, a future, and `handle`, since nobody there would know what it is. So a part that fails closes the connection itself and gives only `why`.
-- A part there can also open files, connections and programs of its own, and wait for them. Its thread does nothing else meanwhile: with four threads, four slow clients hold up all others that need one. So do the waiting here, and give away only what takes long. `tlsServer.agreeApart` in `Tsunagi/Tls.lean` is an example: one step of the agreement at a time goes to another thread.
+- A part there can also open files, connections and programs of its own, and wait for them. Its thread takes other work meanwhile, but the part goes on in that same thread. So if that calculates for long just then, the part has to wait for it. `write` and a slow disk still keep the whole thread. So do the waiting for clients here, and give away only what takes long. `tlsServer.agreeApart` in `Tsunagi/Tls.lean` is an example: one step of the agreement at a time goes to another thread.
 - There are no cells and no pools in another thread, since these belong to the tasks of the first one. Give it what it needs, and put what comes back into the cell. In between other tasks may have changed the cell.
 - To go on at once, ask with `shrink.begin`, and take the outcome later:
 
@@ -124,6 +124,58 @@ All tasks run in one thread. What takes long there holds up the others: a calcul
 - What is `apart` inside of something that is `apart` is an ordinary call: it is in another thread already. With `begin` it is one more task of that thread, so it can wait for two connections at once there, but not calculate two things at once.
 - Nothing stops what another thread does, and `await` has no time limit. A `steps` limits a function there too, and a part has its `after`.
 - To hand something over and get the answer takes about a hundredth of a millisecond, so it is not worth it for what is short.
+
+## Actors
+
+An actor is a task with an inbox. Others send it values, and it takes them out one after the other. What it knows, such as `total` here, is its own, so nothing is shared and there is nothing to lock.
+
+    tsu queue answers of nat most 10
+    /-- What a counter can be told: add something, or say to this address how much there is. -/
+    inductive Ask where | add (n : Nat) | total (to : To)
+    tsu queue asks of Ask most 1000
+    tsu function read (data : Ask) -> add (n : nat) | total (to : answers.to) := match data with
+      | .add n => add n
+      | .total to => total to
+    tsu function plus (total : nat, n : nat) -> ok (total : nat) := ok (total + n)
+    tsu function told (n : nat) -> ok (text : text) := ok s!"{n}\n"
+    tsu function adds -> ok (data : Ask) := ok (.add 3)
+    tsu function asksTotal (reply : answers.to) -> ok (data : Ask) := ok (.total reply)
+
+    /-- An actor: it alone knows the total. -/
+    tsu part counter (inbox : asks.inbox, total : nat) -> never apart
+      repeat
+        asks.receive
+        read
+          | add => plus
+          | total => answers.send data=total
+            | ok | full | gone =>
+
+    tsu main
+      asks.open
+      counter.spawn total=0
+      adds
+      asks.send
+        | full | gone => exit status=1
+      answers.open to=reply
+      asksTotal
+      asks.send
+        | full | gone => answers.close; exit status=1
+      answers.receive data=n
+      answers.close
+      told
+      print
+      exit status=0
+
+- `tsu queue asks of Ask most 1000` declares a kind of inbox: what is sent, and for how much of it there is room. `asks.open` makes one. It gives `inbox`, for who receives, and `to`, the address, for who sends. Each actor has its own.
+- `asks.inbox` is something open, like a connection: one task has it, and on every way it is handed on or closed with `asks.close`. `asks.to` is a plain value. It can be copied, lie in a cell and be sent itself, so that somebody can answer. In a Lean type its name is `To`. Do not make one up: if something of another kind comes into an inbox, the program ends with an error.
+- `asks.send` never waits, and all three outcomes must be handled: `ok`, `full` if there is no room, and `gone` if the inbox was closed. `ok` says that it lies there, not that somebody has read it. What one task sends to one inbox arrives in that order.
+- `asks.receive` gives `data`. If there is nothing, the task sleeps and its thread does other work. It waits without a limit. `asks.receiveBy deadline=end` has the outcomes `got` and `late`.
+- `counter.spawn` begins a part as a task of its own. The part must be `apart`, and what it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never apart` is the usual kind.
+- Which thread does it is not yours to choose, and changes: an actor that slept in `receive` goes on in whichever thread has time. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others.
+- It stays in its thread while it waits for a connection or a time, in `receiveBy`, while it holds a future, and in a `receive` within a part that a program of `tsu functions` calls from its first thread. All tasks that begin in the first thread stay there. This changes nothing in what the program does, only how well the threads are used.
+- As in all that is `apart`, there are no cells, no pools and no log.
+- **Actors do not keep the program alive.** It ends when the tasks of the first thread are over, or with `exit`, whatever still lies in an inbox. To wait for an actor, let it send you an answer.
+- Two actors that wait for each other wait for ever, and nothing tells you. Where that could be, use `receiveBy`. If one does not get on, its inbox runs `full`: decide there what is to happen.
 
 ## Logging
 
@@ -322,7 +374,7 @@ To run a program and take what it writes:
         | late | tooMuch => ...
         | failed => ...
 
-After it there are `status`, `output` and `errors`. That it ended does not say that all went well: look at `status`, which is 0 then. It is `apart`, so other tasks go on, but each program that runs keeps one of the threads busy: with four, the fifth waits for its turn. `tsu threads 8` makes more.
+After it there are `status`, `output` and `errors`. That it ended does not say that all went well: look at `status`, which is 0 then. It is `apart`, so other tasks go on. To wait for a program keeps no thread busy: five can run at once with four threads.
 
 ## Calculations: `Tsunagi.Data`
 
@@ -485,6 +537,7 @@ PDF needs none, as it is plain Lean. A library that you took once more with `tsu
 
 - `tsu state owing of connection` makes a state of something open, and `tsu state sending of connection with left : nat` one with a value that belongs to it. `owing.make it=conn` puts a connection into the state, and `sending.make it=conn left=size` takes the value too. `sending.open it=conn` gives both back. Only the parts of the same namespace can use these two.
 - `tsu state call of nothing with at : Ref` makes a state of nothing that is open. It is for what must be done just once and is not the business of Linux, such as an answer to one of many calls that come over the same connection. All else is as with other states: it must be handed on, on every way, until a part of its library opens it. `call.make at=ref` makes one, and `call.open` gives the value back. It cannot lie in a pool, and stays in the first thread. `nothing` is only this word if you have no type of that name.
+- `tsu queue asks of Ask most 1000` makes a kind of inbox for values, see "Actors". The room is from 1 to 1000000.
 - `tsu pool idle of connection most 50` is a place for open things that no task holds, such as connections for the next who needs one. `idle.put it=conn key=0` puts one in, or gives it back at `full`. `idle.take it=conn key=0` takes the last one with this key out, or goes to `none`. The key is a number of your choice, for example one for each address. Only the parts of the same namespace can use a pool. What lies in it may be old: a connection there can be broken already. `programs/Front/Lines.lean` is an example.
 - A `cell` is a value that all tasks share. Only functions that name it can see it.
 - A `function` is a Lean function as an operation. Each outcome is a function in it, which takes what it gives and then the new values of the cells in `writes`. After `->` come the outcomes, then `apart` if another thread is to do it, `reads a, b`, `writes c` and `steps 1000`, if wanted: it limits how long the function may run. A cell in `writes` can be read as well, so name it only there. With `steps` it is a `Work`: use `do`, `Work.spend` and `return`, and it has one more outcome, `tooLong`.

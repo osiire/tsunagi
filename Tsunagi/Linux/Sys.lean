@@ -88,12 +88,20 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_notices"] opaque notices : Out UInt32
 @[extern "tsunagi_linux_watch_dir"] opaque watchDir (fd dir : UInt32) : Out UInt32
 /-- C does not look into jobs and answers. Their types are those of the line. -/
-@[extern "tsunagi_linux_crew"] opaque crew {job answer : Type} : Out (Crew job answer × UInt32)
+@[extern "tsunagi_linux_crew"] opaque crew {job answer letter : Type} : Out (Crew job answer letter × UInt32)
 @[extern "tsunagi_linux_thread"] opaque thread (work : BaseIO Unit) : Out UInt32
-@[extern "tsunagi_linux_hand"] opaque hand {job answer : Type} (crew : @& Crew job answer) (what : job) : Out UInt32
-@[extern "tsunagi_linux_next_job"] opaque nextJob {job answer : Type} (crew : @& Crew job answer) : Out job
-@[extern "tsunagi_linux_report"] opaque report {job answer : Type} (crew : @& Crew job answer) (what : answer) : Out UInt32
-@[extern "tsunagi_linux_reports"] opaque reports {job answer : Type} (crew : @& Crew job answer) (bell : UInt32) : Out (List answer)
+@[extern "tsunagi_linux_hand"] opaque hand {job answer letter : Type} (crew : @& Crew job answer letter) (what : job) : Out UInt32
+@[extern "tsunagi_linux_next_job"] opaque nextJob {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) (rest : Bool) : Out (Option job)
+@[extern "tsunagi_linux_report"] opaque report {job answer letter : Type} (crew : @& Crew job answer letter) (what : answer) : Out UInt32
+@[extern "tsunagi_linux_reports"] opaque reports {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List answer)
+@[extern "tsunagi_linux_enlist"] opaque enlist {job answer letter : Type} (crew : @& Crew job answer letter) : Out UInt32
+@[extern "tsunagi_linux_open_box"] opaque openBox {job answer letter : Type} (crew : @& Crew job answer letter) (most : UInt32) : Out (UInt32 × Nat)
+@[extern "tsunagi_linux_close_box"] opaque closeBox {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out UInt32
+@[extern "tsunagi_linux_post"] opaque post {job answer letter : Type} (crew : @& Crew job answer letter) (to : @& Nat) (what : letter) : Out UInt32
+@[extern "tsunagi_linux_poll"] opaque poll {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (Option letter)
+@[extern "tsunagi_linux_expect"] opaque expect {job answer letter : Type} (crew : @& Crew job answer letter) (box bell : UInt32) : Out Bool
+@[extern "tsunagi_linux_news"] opaque news {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List UInt32)
+@[extern "tsunagi_linux_park"] opaque park {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) (what : job) : Out UInt32
 @[extern "tsunagi_linux_tls_trust"] opaque tlsTrust (pem : @& ByteArray) : Out Trust
 @[extern "tsunagi_linux_tls_begin"] opaque tlsBegin (trust : @& Trust) (host : @& String) : Out Session
 @[extern "tsunagi_linux_tls_identity"] opaque tlsIdentity (certificates key : @& ByteArray) : Out Identity
@@ -196,12 +204,20 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .space dir => Sys.space dir
   | _, .notices => Sys.notices
   | _, .watchDir fd dir => Sys.watchDir fd dir
-  | _, .crew _ _ => Sys.crew
+  | _, .crew _ _ _ => Sys.crew
   | _, .thread duty => Sys.thread duty.run
-  | _, @Call.hand _ _ _ line what => Sys.hand line what
-  | _, @Call.nextJob _ _ _ line => Sys.nextJob line
-  | _, @Call.report _ _ _ line what => Sys.report line what
-  | _, @Call.reports _ _ _ line bell => Sys.reports line bell
+  | _, @Call.hand _ _ _ _ line what => Sys.hand line what
+  | _, @Call.nextJob _ _ _ _ line bell rest => Sys.nextJob line bell rest
+  | _, @Call.report _ _ _ _ line what => Sys.report line what
+  | _, @Call.reports _ _ _ _ line bell => Sys.reports line bell
+  | _, .enlist line => Sys.enlist line
+  | _, .openBox line most => Sys.openBox line most
+  | _, .closeBox line box => Sys.closeBox line box
+  | _, .post line to what => Sys.post line to what
+  | _, .poll line box => Sys.poll line box
+  | _, .expect line box bell => Sys.expect line box bell
+  | _, .news line bell => Sys.news line bell
+  | _, @Call.park _ _ _ _ line box what => Sys.park line box what
   | _, .tlsTrust pem => Sys.tlsTrust pem
   | _, .tlsBegin trust host => Sys.tlsBegin trust host
   | _, .tlsIdentity certificates key => Sys.tlsIdentity certificates key

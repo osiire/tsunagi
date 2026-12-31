@@ -31,6 +31,8 @@ inductive Val
   | trust
   /-- What a server shows of itself for TLS: a certificate, and its key. -/
   | identity
+  /-- Where an actor can be reached: the address of an inbox, with the place of its kind in the list of queues. -/
+  | to (queue : Nat)
   /-- A Lean type of the program, by its place in the list of these types. -/
   | own (index : Nat)
   deriving DecidableEq, Repr
@@ -79,6 +81,8 @@ inductive Thing
   | screen
   /-- Tells what changes in a directory. -/
   | notices
+  /-- What an actor gets what others send it from, with the place of its kind in the list of queues. Nothing of Linux, but it is there once all the same. -/
+  | inbox (queue : Nat)
   /-- Any of those above that can be closed. -/
   | handle
   deriving DecidableEq, Repr
@@ -89,7 +93,7 @@ def Thing.names : List (String × Thing) :=
    ("greeting", .securing .anybody), ("served", .secure .anybody), ("unsentServed", .unsentSecure .anybody), ("file", .file), ("data", .data), ("input", .input), ("output", .output),
    ("unsentOutput", .unsentOutput), ("signals", .signals), ("child", .child), ("udp", .udp), ("terminal", .terminal),
    ("screen", .screen), ("notices", .notices), ("handle", .handle)]
-def Thing.closable : Thing → Bool | .child | .screen => false | _ => true
+def Thing.closable : Thing → Bool | .child | .screen | .inbox _ => false | _ => true
 /-- Whether one can wait for it. -/
 def Thing.waits : Thing → Bool
   | .listener | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .input | .output | .unsentOutput | .signals | .child | .udp | .screen | .notices => true
@@ -143,6 +147,11 @@ end Tsunagi.Core
 namespace Tsunagi
 
 structure Time where ms : Nat
+/-- The address of an inbox. `tsu` gives them out, and they are never used again. Do not make one up: a program that sends something to an inbox of another kind ends with an error. -/
+structure To where
+  /-- Which kind of queue. -/
+  queue : Nat
+  box : Nat
 structure Address where
   ip : Linux.Ip
   port : UInt16
@@ -161,6 +170,7 @@ end Tsunagi
 namespace Tsunagi.Core
 
 deriving instance DecidableEq for Address
+deriving instance DecidableEq, Repr, Inhabited for To
 
 /-- What the kernel knows by a number, and whether epoll knows it. `Tsunagi/Run/Perform.lean` proves that this stays true. -/
 structure Handle where
@@ -222,7 +232,7 @@ abbrev Val.den (T : Types) : Val → Type
   | .path => { b : ByteArray // safe b.data.toList = true }
   | .ownFile => { s : String // isOwnFile s = true }
   | .place => Place | .outside => Outside
-  | .time => Time | .address => Address | .reason => Tsunagi.Linux.Reason
+  | .time => Time | .address => Address | .reason => Tsunagi.Linux.Reason | .to _ => Tsunagi.To
   | .texts => List String | .entries => List Tsunagi.Linux.Entry
   | .trust => Tsunagi.Linux.Trust
   | .identity => Tsunagi.Linux.Identity
@@ -237,11 +247,16 @@ def Res.thing : (r : Res) → r.den T → Handle
   | .own _ (some _), (h, _) => h
   | .own _ none, h | .base _, h => h
 
+theorem inbox_of_le {r : Res} {i : Nat} (h : r.le (.base (.inbox i)) = true) : r = .base (.inbox i) := by
+  simpa [Res.le] using h
+
 /-- Only a state is what stands for a state. -/
 theorem Res.own_of_le {r : Res} {i v} (le : r.le (.own i v) = true) : r = .own i v := by simpa [Res.le] using le
 /-- For a state nothing is compared. So this goes through as well where the number of the state is not known. -/
 def Res.pass : {r r' : Res} → (le : r.le r' = true) → (a : r.den T) → r'.den T
   | _, .own _ _, le, a => own_of_le le ▸ a
+  -- Apart from the others, as the number of a queue is not known where a library is made: Lean could not say there whether two are the same.
+  | _, .base (.inbox _), le, a => inbox_of_le le ▸ a
   | r, .base t, le, a =>
     if e : r = .base t then e ▸ a else
       have : .base t = Res.handle := by simp [Res.le, e] at le; simpa using le.1
@@ -251,13 +266,15 @@ theorem Res.thing_pass {r r' : Res} (le : r.le r' = true) (a : r.den T) :
     r'.thing (Res.pass le a) = r.thing a := by
   cases r' with
   | own i v => have e := own_of_le le; subst e; rfl
-  | base t =>
-    simp only [Res.pass]
-    split
-    · next e => subst e; rfl
-    · next e =>
-      have h : t = .handle := by simp [Res.le, e] at le; exact le.1
-      subst h; rfl
+  | base t => cases t with
+    | inbox i => have e := inbox_of_le le; subst e; rfl
+    | _ =>
+      simp only [Res.pass]
+      split
+      · next e => subst e; rfl
+      · next e => first
+        | rfl
+        | (have h := le; simp [Res.le, e] at h)
 
 abbrev Ty.den (T : Types) : Ty → Type
   | .val v => v.den T
@@ -320,7 +337,7 @@ abbrev Val.Lit : Val → Type
 
 def Val.Lit.den : {v : Val} → v.Lit → v.den T
   | .nat, a | .text, a | .bytes, a | .path, a | .ownFile, a => a
-  | .place, a | .outside, a | .time, a | .address, a | .reason, a | .texts, a | .entries, a | .trust, a | .identity, a | .own _, a => a.elim
+  | .place, a | .outside, a | .time, a | .address, a | .reason, a | .texts, a | .entries, a | .trust, a | .identity, a | .to _, a | .own _, a => a.elim
 
 /-- Collects what an operation needs. Only `rest` is left. -/
 inductive Take : (Γ needs rest : Ctx) → Type

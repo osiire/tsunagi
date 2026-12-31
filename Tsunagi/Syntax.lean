@@ -28,6 +28,7 @@ inductive Item
   /-- Made of nothing that is open. -/
   | duty (name field : String)
   | pool (name of : String) (most : Nat)
+  | queue (name of : String) (most : Nat)
   /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
   | cell (name lean type : String)
   | fn (name lean needs : String) (outs : Named') (reads writes : List String) (steps : Option Nat)
@@ -47,16 +48,17 @@ initialize halfDone : EnvExtension (List String) ← registerEnvExtension (pure 
 initialize lookedAt : IO.Ref (Std.HashMap Name (List String)) ← IO.mkRef {}
 
 def Item.name : Item → String
-  | .type n | .state n .. | .duty n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
+  | .type n | .state n .. | .duty n .. | .pool n .. | .queue n .. | .cell n .. | .fn n .. | .part n .. => n
   | .threads _ => ""
 
 def namesOf (l : List Item) : Except String Names := do
   let types := (l.filterMap fun | .type n => some n | _ => none).eraseDups
-  let states ← l.filterMapM fun | .state n b f => some <$> readState types n b f | _ => pure none
-  let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states } n r m | _ => pure none
-  let duties ← l.filterMapM fun | .duty n f => some <$> readDuty types n f | _ => pure none
+  let { queues, .. } ← readQueues { types } (l.filterMap fun | .queue n t m => some (n, t, m) | _ => none)
+  let states ← l.filterMapM fun | .state n b f => some <$> readState { types, queues } n b f | _ => pure none
+  let pools ← l.filterMapM fun | .pool n r m => some <$> readPool { types, states, queues } n r m | _ => pure none
+  let duties ← l.filterMapM fun | .duty n f => some <$> readDuty { types, queues } n f | _ => pure none
   let futures := ((l.filterMap fun | .part n _ _ _ _ apart => some (n, apart) | _ => none).zipIdx).filterMap fun ((n, apart), i) => if apart then some (n, i) else none
-  return ⟨types, states, pools, futures, duties⟩
+  return { types, states, pools, futures, duties, queues }
 /-- The part of `shrink.future`, `shrink.begin` and so on. -/
 def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
@@ -118,6 +120,8 @@ syntax tsuExit := ident (ppSpace tsuCtx)?
 syntax tsuSig := ident (ppSpace tsuCtx)? " -> " sepBy1(tsuExit, " | ")
 syntax (name := tsuState) (docComment)? "tsu " &"state " ident &" of " ident (" with " tsuVar)? : command
 syntax (name := tsuPool) (docComment)? "tsu " &"pool " ident &" of " ident &" most " num : command
+/-- A kind of inbox: what can be sent to it, and how much may lie in one. `NAME.open` makes one while the program runs. -/
+syntax (name := tsuQueue) (docComment)? "tsu " &"queue " ident &" of " ident &" most " num : command
 syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " term " := " term : command
 syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
 /-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
@@ -200,6 +204,8 @@ def typeName (x : Ident) : CommandElabM String := do
   for n in ← meanings x.getId do if let some part := ofFuture ["future"] n then
     if l.any fun | .part p _ _ _ _ apart => apart && p == part | _ => false then return n
     if l.any fun | .part p .. | .fn p .. => p == part | _ => false then throwErrorAt x "`{written part}` is not `apart`, so it has no future"
+  for n in ← meanings x.getId do if let some q := ofFuture ["inbox", "to"] n then
+    if l.any fun | .queue p .. => p == q | _ => false then return n
   -- A function called `text` does not hide the type `text`.
   let all := if builtIn.isSome then all.filter fun n => ((env.find? n).map (·.type.isSort)).getD false else all
   let lean (n : Name) : CommandElabM String := do
@@ -349,7 +355,7 @@ def valText (names : Names) : Ty → Except String String
     | .path => "{ b : _root_.ByteArray // _root_.Tsunagi.Core.safe b.data.toList = true }" | .ownFile => "{ s : _root_.String // _root_.Tsunagi.Core.isOwnFile s = true }"
     | .place => "_root_.Tsunagi.Place" | .outside => "_root_.Tsunagi.Outside"
     | .time => "_root_.Tsunagi.Time" | .address => "_root_.Tsunagi.Address" | .reason => "_root_.Tsunagi.Linux.Reason"
-    | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .own i => "_root_." ++ written (names.types.getD i "?"))
+    | .texts => "_root_.List _root_.String" | .entries => "_root_.List _root_.Tsunagi.Linux.Entry" | .trust => "_root_.Tsunagi.Linux.Trust" | .identity => "_root_.Tsunagi.Linux.Identity" | .to _ => "_root_.Tsunagi.To" | .own i => "_root_." ++ written (names.types.getD i "?"))
   | .res r => .error s!"a function can only use values, and {showTy names (.res r)} is something open"
   | .duty i v => .error s!"only parts can have a {showTy names (.duty i v)}, not a function or a cell"
   | .later i => .error s!"only parts can have a {showTy names (.later i)}, not a function or a cell"
@@ -452,6 +458,12 @@ def openType (t : Ident) : CommandElabM String := do
   let i := Item.pool (← newName x) (← openType t) n.getNat
   discard <| say t (namesOf ((← known) ++ [i])); add i
 
+@[command_elab tsuQueue] def elabQueue : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu queue $x:ident of $t:ident most $n:num) := stx | throwUnsupportedSyntax
+  unless 1 ≤ n.getNat && n.getNat ≤ 1000000 do throwErrorAt n "an inbox can have room for 1 to 1000000"
+  let i := Item.queue (← newName x) (← typeOf ⟨t.raw⟩) n.getNat
+  discard <| say t (namesOf ((← known) ++ [i])); add i
+
 /-! ## Parts: from statements to nodes -/
 
 structure Making where
@@ -535,6 +547,9 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
   let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
     | -- What is wrong was said there.
       if ← (← meanings x.getId).anyM fun n => isBroken n then throwAbortCommand
+      for n in ← meanings x.getId do if let some p := ofFuture ["spawn", "begin", "await", "forget"] n then
+        if (← known).any fun | .part q _ _ _ _ apart => q == p && !apart | _ => false then
+          throwErrorAt x "`{written p}` is not `apart`. Write `apart` after its outcomes, and it can go on by itself"
       throwErrorAt x "there is no operation, function or part '{x.getId}'"
   if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
     throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
@@ -623,8 +638,8 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     match instead.find? fun (a, _) => s == a || s.startsWith (a ++ ".") with
     | some (a, b) => b ++ (s.drop a.length).toString
     | none => s
-  -- Also `lib.shrink.future`, if `lib.shrink` moves.
-  let move (s : String) := match ofFuture ["future"] s with | some p => if own.contains p then s!"{move p}.future" else move s | none => move s
+  -- Also `lib.shrink.future`, if `lib.shrink` moves, and `lib.orders.to`.
+  let move (s : String) := match ofFuture ["future", "inbox", "to"] s with | some p => if own.contains p then s!"{move p}.{lastPart s}" else move s | none => move s
   let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with
     | [x, t] => s!"{x}: {if lean.contains t && !lean.contains (move t) then t else move t}"
     | _ => v)
@@ -634,6 +649,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   | .state n b f => .state (move n) (move b) (types f)
   | .duty n f => .duty (move n) (types f)
   | .pool n o m => .pool (move n) (move o) m
+  | .queue n t m => .queue (move n) (if lean.contains t && !lean.contains (move t) then t else move t) m
   | .cell n l t => .cell (move n) l t
   | .fn n l i o r w s => .fn (move n) l (types i) (outs o) (r.map move) (w.map move) s
   | .threads n => .threads n
@@ -678,7 +694,6 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   -- `never` is no outcome: whoever calls this has nothing to say about what comes after it.
   let never := exits.map (·.1) == ["never"]
   if never && !(exits.all (·.2.isEmpty)) then throwErrorAt x "what never returns gives nothing back"
-  if never then if let some a := apart then throwErrorAt a "it would never come back from the other thread"
   addPart x (← newName x) needs (if never then [] else exits) b apart.isSome
 
 @[command_elab tsuThreads] def elabThreads : CommandElab := fun stx => do
@@ -718,6 +733,21 @@ initialize addLinter { run := fun stx => do
 
 /-! ## The program -/
 
+/-- Without the queues that nothing here speaks of. One of them can only speak of those before it. -/
+def usedQueues (l : List Item) : List Item :=
+  let types (s : String) := (s.splitOn ", ").map fun v => (v.splitOn ": ").getLast!
+  let said : Item → List String
+    | .part _ needs exits _ nodes _ => (needs :: exits.map (·.2)).flatMap types ++ nodes.map (·.op)
+    | .fn _ _ needs outs .. => (needs :: outs.map (·.2)).flatMap types
+    | .state _ base field => base :: types field
+    | .duty _ field => types field
+    | .pool _ of _ | .queue _ of _ => [of]
+    | .cell _ _ type => [type]
+    | .type _ | .threads _ => []
+  let all := (l.filter fun i => !(i matches .queue ..)).flatMap said
+  (l.foldr (init := (all, [])) fun i (all, out) => match i with
+    | .queue n .. => if all.any (·.startsWith (n ++ ".")) then (said i ++ all, i :: out) else (all, out)
+    | _ => (all, i :: out)).2
 /-- What `main` uses. The rest of the libraries stays outside. -/
 def reached (l : List Item) : List Item := Id.run do
   let mut have_ : List String := []; let mut todo := ["main"]
@@ -729,10 +759,10 @@ def reached (l : List Item) : List Item := Id.run do
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
     | some (.part _ needs exits _ nodes _) =>
       let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
-      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["begin", "await", "forget"] n.op).toList) ++ types ++ todo
+      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget"] n.op).toList) ++ types ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
-  return l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true
+  return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
 
 
 def ctxText (Γ : Ctx) : String := "[" ++ ", ".intercalate (Γ.map fun (x, t) => s!"({quote x}, {reprStr t})") ++ "]"

@@ -16,7 +16,7 @@ def Thing.phase : Thing → Phase
   | .connecting => .connecting
   | .connection | .unsent | .securing _ | .secure _ | .unsentSecure _ => .connected
   | .receiving => .receiving | .file => .file | .data => .data | .input => .pipeIn | .output | .unsentOutput => .pipeOut
-  | .child => .child | .udp => .udp | .notices => .notices
+  | .child => .child | .udp => .udp | .notices => .notices | .inbox _ => .inbox
   | _ => .epoll
 /-- What the kernel knows of it when it comes. -/
 def Thing.now (t : Thing) (h : Handle) : Open where

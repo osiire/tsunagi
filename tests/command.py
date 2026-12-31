@@ -67,5 +67,5 @@ with tempfile.TemporaryDirectory() as d:
     for what, text in (("output", "exec yes"), ("errors", "exec yes >&2")): r = sh(text, most=100000); check(f"too much {what}", r.returncode == 5, r.returncode)
     r = sh("printf 12345", most=5); check("just as much", r.stdout == b"ended 0 5 0\n12345|", r); r = sh("printf 123456", most=5); check("one more", r.returncode == 5, r)
     r = run("/missing"); check("missing", r.returncode == 6, r); r = run("/etc/passwd"); check("not a program", r.returncode == 7 and b"not allowed" in r.stderr, r)
-    s = time.time(); r = subprocess.run([d + "/app", "many"], timeout=30, capture_output=True); s = time.time() - s; check("five at once with four threads", r.returncode == 0 and 1.9 < s < 4, (r, s))
+    s = time.time(); r = subprocess.run([d + "/app", "many"], timeout=30, capture_output=True); s = time.time() - s; check("five at once with four threads: to wait for a program keeps none of them busy", r.returncode == 0 and .9 < s < 1.9, (r, s))
 sys.exit(failed > 0)
