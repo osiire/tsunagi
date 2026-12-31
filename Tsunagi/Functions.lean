@@ -3,7 +3,7 @@ public import Tsunagi.Run.Once
 public meta import Tsunagi.Syntax
 public meta import Lean.Elab.Command
 /-! `tsu functions`, after `tsu main`: writes the program as a typed graph, each part as plain functions, and for each part the proof that both do the same.
-`tsu once A B`: the same for the parts of these libraries, once for all programs. `tsu once` alone: for all parts that were not made yet, for the files of an application.
+`tsu once A B`: the same for the parts of these libraries, once for all programs. `tsu once` alone: for all parts that were not made yet, for the files of an application. `tsu once 1 of 3`: for a third of those.
 
 A part is always written without the program around it. The numbers that a program gives to types, parts, states and cells are not known there. They come from one function `N`, which finds
 the number by the name. `Keys` says for a library, and `Needs` for one part, that there is at each number what the name says. Only at the end the parts are joined to a program, which gives its own `N`.
@@ -104,12 +104,14 @@ inductive About
   deriving Inhabited
 inductive Kind | act | fn (name slots : String) (cells : Bool) | call (part : Nat) | apart (part : Nat) | other (about : About)
 structure Out where
+  /-- What there is on the way: the results by their names here, and what was left. -/
+  there : Ctx
   target : Nat ⊕ Nat
   names : Ctx
   fits : String
   /-- What the target gets, from the names of what comes and what was there. -/
   gives : List String → List String → List String
-instance : Inhabited Out := ⟨⟨.inl 0, [], "", fun _ => id⟩⟩
+instance : Inhabited Out := ⟨⟨[], .inl 0, [], "", fun _ => id⟩⟩
 structure Made where
   op : String
   kind : Kind
@@ -348,7 +350,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
         for (o, Ρ) in sig.outs do
           let some t := n.next.lookup o | continue
           let (.ok target, .ok ⟨_, f⟩) := edge (Ρ.rename name ++ rest) t | continue
-          outs := outs ++ [{ target, names := Ρ, fits := fitsS f, gives := fun old new => fitsV any f (new ++ (takeV any take old).2) }]
+          outs := outs ++ [{ there := Ρ.rename name ++ rest, target, names := Ρ, fits := fitsS f, gives := fun old new => fitsV any f (new ++ (takeV any take old).2) }]
         if outs.length != sig.outs.length then continue
         let renamed := (sig.outs.flatMap (·.2.map (·.1))).eraseDups.filterMap fun x => if name x == x then none else some (x, name x)
         let act : Option (Bool × Bool) := match kind with | .act => (acts[((op.drop ".act act_".length).toString).toNat!]?.map fun (a : String × Sigma Act) => (a.2.2.forks, a.2.2.wholeTask)) | _ => none
@@ -359,7 +361,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
         done := true
       unless done do throwErrorAt ref "{b.name}, {n.name}: no operation fits"
     let (.ok target, .ok ⟨_, f⟩) := edge b.needs b.entry | throwErrorAt ref "{b.name}: no entry"
-    all := all.push (made, ctxs, { target, names := [], fits := fitsS f, gives := fun _ new => fitsV any f new })
+    all := all.push (made, ctxs, { there := b.needs, target, names := [], fits := fitsS f, gives := fun _ new => fitsV any f new })
   return { names, fns, cells, p, fnSigs, fnCells, usedFns, usedActs, all }
 
 /-- Where the ways go, the nodes with those that come later first, and the heads: where a way comes back to a node that it has come from. -/
@@ -541,15 +543,17 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     write s!"@[reducible] def ctxs_{p} : Array Ctx := #[{", ".intercalate ((List.range ctxs.size).map (s!"ctx_{p}_{·}"))}]"
     for (m, i) in made.zipIdx do
       let name := "fun " ++ String.join (m.name.map fun (a, b) => s!"| {q a} => {q b} ") ++ (if m.name.isEmpty then "x => x" else "| x => x")
-      let next := tableS (m.outs.map fun o => s!"Edge.way _ _ _ ⟨{targetS o.target}, {unsure o.fits}⟩")
+      -- All types are written out. Lean knows them too, but needs longer to find them than to look at them.
+      let ends : Nat ⊕ Nat → String | .inl t => s!"ctx_{p}_{t}" | .inr e => ctxText ((bodies[p]!.sig.outs[e]?.map (·.2)).getD [])
+      let edges := ", ".intercalate (m.outs.zipIdx.map fun (o, j) => s!"⟨⟨{j}, (Nat.le_of_ble_eq_true rfl)⟩, ⟨{targetS o.target}, as% ({unsure o.fits} : Fits {ctxText o.there} {ends o.target})⟩⟩")
+      let sig := match m.kind with | .act | .fn .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let (closed, whole) := match m.kind with
         | .call _ => ("no (by rw [forks_call]; rfl)", "no (whole_call _ _ rfl)")
         | .apart _ => ("no (forks_apart ..)", "no (whole_apart ..)")
         | .act | .fn .. | .other (.pool ..) | .other (.later ".forget" _) => ("no rfl", "no rfl")
         | .other a => (s!"no (forks_{word a} {homed a}{with_ m.kind " rfl"})", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
       write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
-  let take : Take ctx_{p}_{i} {match m.kind with | .act => s!"({ctxText m.sig.needs})" | _ => s!"(Sig.needs {m.sigName})"} {ctxText m.rest} := {unsure m.take}
-  \{ op := {m.op}, take, name := {name}, next := {next}, closed := {if m.closed then "fun _ => rfl" else closed}, whole := {if m.whole then "fun _ => rfl" else whole}, needs := take.needsPlan, left := take.leftPlan }"
+  blockOf (s := {sig}) (rest := {ctxText m.rest}) ({m.op}) (as% ({unsure m.take} : Take ctx_{p}_{i} {ctxText m.sig.needs} {ctxText m.rest})) ({name}) [{edges}] same% ({if m.closed then "fun _ => rfl" else closed}) ({if m.whole then "fun _ => rfl" else whole})"
     write s!"def body_{p} : Body W {home} sig_{p} := \{ ctxs := ctxs_{p}, block := {tableS ((List.range ctxs.size).map (s!"block_{p}_{·}"))}, entry := ⟨{targetS entry.target}, {unsure entry.fits}⟩, start := Fits.plan _ }"
     -- The functions.
     let apartText (k : Nat) (m : Made) (args : List String) := s!"apartAt (P := P) {with_ m.kind ""} {tupleS args} (fun w' => part_{k} c'{spaced args} w') w'"
@@ -688,6 +692,44 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
   if mine.isEmpty then throwErrorAt ref "all parts were made already"
   makeOnce ref (spaceOf ("of." ++ (← getEnv).mainModule.toString (escape := false))) mine
 
+/-- The parts that nobody made yet in `n` groups of about the same size, so that Lean can make them side by side. No group needs a part of another. A part that would need several of them, or make one too large, is in none: it is left for a file that takes these groups. Every file that says this must come to the same groups, so nothing here depends on more than the parts. -/
+def groupsOf (n : Nat) (l : List Item) (made : String → Bool) : Array (List String) := Id.run do
+  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (ofFuture ["begin", "await", "forget"] n.op).toList, nodes.length) | _ => none
+  let names := parts.map (·.1)
+  -- Even a part with one node takes Lean as long as some nodes.
+  let mut left := parts.filterMap fun (x, ops, size) => if x == "main" || made x then none else some (x, (ops.filter fun o => names.contains o && !made o).eraseDups, size + 4)
+  let most := left.foldl (fun k x => k + x.2.2) 0 / n
+  -- What belongs together, as one that needs the other. Callees come first, and what is not `placed` when nothing changes any more is left.
+  let mut together : List (List String × Nat) := []
+  for _ in [0:left.length] do
+    let placed := together.flatMap (·.1)
+    let (ready, later) := left.partition fun x => x.2.1.all placed.contains
+    if ready.isEmpty then break
+    left := later
+    for (x, calls, size) in ready do
+      let (needed, others) := together.partition fun g => calls.any g.1.contains
+      let size := needed.foldl (fun k g => k + g.2) size
+      if needed.isEmpty || size ≤ most then together := others ++ [(needed.flatMap (·.1) ++ [x], size)]
+  -- The largest first, each to the group that has least.
+  let mut groups : Array (List String × Nat) := .replicate n ([], 0)
+  for g in (together.toArray.qsort fun a b => b.2 < a.2 || a.2 == b.2 && a.1.headD "" < b.1.headD "") do
+    let least := (List.range n).foldl (fun k i => if groups[i]!.2 < groups[k]!.2 then i else k) 0
+    groups := groups.modify least fun h => (h.1 ++ g.1, h.2 + g.2)
+  return groups.map (·.1)
+/-- Group `i` of `n`. If there are fewer groups, there is nothing to make, and that is no mistake: the program may have become smaller. -/
+def onceGroup (ref i n : Syntax) : CommandElabM Unit := do
+  canWrite ref
+  let some i' := i.isNatLit? | throwUnsupportedSyntax
+  let some n' := n.isNatLit? | throwUnsupportedSyntax
+  unless 1 ≤ i' && i' ≤ n' do throwErrorAt i "write a number from 1 to {n'}"
+  let l ← known
+  let l := if l.any (·.name == "main") then reached l else l
+  let before := (madeOnce.getState (← getEnv)).toList
+  let mine := (groupsOf n' l fun x => before.any (·.parts.any (·.1 == x)))[i' - 1]!
+  -- In the order in which they are known, as for all others.
+  let mine := l.filterMap fun | .part x .. => if mine.contains x then some x else none | _ => none
+  unless mine.isEmpty do makeOnce ref (spaceOf ("of." ++ (← getEnv).mainModule.toString (escape := false))) mine
+
 /-- The parts of the program, and then all of them joined. Only this knows the numbers. -/
 def functions (ref : Syntax) : CommandElabM Unit := do
   canMakeMain ref; canWrite ref
@@ -750,6 +792,7 @@ def start : Live P := live P (as% {partOf main}) (as% part_{main}_same) 46116860
   run "end"
 
 elab "tsu " &"functions" : command => do functions (← getRef)
+elab "tsu " &"once" i:(ppSpace num) &" of " n:num : command => do onceGroup (← getRef) i n
 elab "tsu " &"once" : command => do onceRest (← getRef)
 elab "tsu " &"once" homes:(ppSpace ident)+ : command => do for h in homes do once h (h.getId.toString (escape := false))
 end Tsunagi.Fun

@@ -425,6 +425,13 @@ theorem right_of {n : Nat} {β : Fin n → Type u} {all : Array (Sigma β)} (h :
   intro i hi
   have := congrArg (·[i]?) h
   simpa [hi] using this
+/-- A block of its edges, which say nothing of `take`. In `Way` the type of each edge does, and Lean would look at that again for each. -/
+def blockOf {W : World T} {home : String} {ctxs : Array Ctx} {outs : List (String × Ctx)} {Γ : Ctx} {s : Sig} {rest : Ctx} (op : Op W home s) (take : Take Γ s.needs rest) (name : String → String)
+    (next : List (Sigma fun i : Fin s.outs.length => Edge ctxs outs ((s.outs.get i).2.rename name ++ rest))) (right : next.map (fun x => (x.1 : Nat)) = List.range s.outs.length)
+    (closed : (s.outs.isEmpty || op.forks) = true → rest.noRes = true) (whole : op.wholeTask = true → outs.isEmpty = true) : Block W home ctxs outs Γ :=
+  have len : next.length = s.outs.length := by simpa using congrArg List.length right
+  { op, take, name, closed, whole, needs := take.needsPlan, left := take.leftPlan
+    next := ⟨⟨next.map fun x => ⟨x.1, Edge.way _ _ _ x.2⟩⟩, by simpa using len, right_of (by simpa [Function.comp_def, len] using right)⟩ }
 /-- As `Table`, for functions. -/
 structure Tab {n : Nat} (β : Fin n → Type 1) where
   all : Array (Sigma β)

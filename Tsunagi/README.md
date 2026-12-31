@@ -393,8 +393,21 @@ tsu once Tsunagi.net Tsunagi.gzip Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
 In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`, and `App` and `Once` are the `roots` of a `[[lean_lib]]`.
 
 - `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. All of them are in [`tests/once/Once/`](../tests/once/Once), one file for each package, to copy from. Without `Once.lean` and its `import` it works as well, but makes all of them again each time.
-- How long it takes: `programs/Calendar/Postgres.lean` is built in about 15 seconds with `tsu main` and in about 90 with `tsu functions`, on slow cores, after its libraries were made. `http` takes about 1.5 minutes once, and all libraries together 5 minutes and some 3 GB of memory.
-- `tsu once` without names makes all parts that were not made yet. It is for the files of a large application, so that they are made side by side. It does not help much after a change: what comes after the changed file is made again.
+- How long it takes: `programs/Calendar/Postgres.lean` is built in about 15 seconds with `tsu main` and in about 90 with `tsu functions`, on three slow cores, after its libraries were made. `http` takes about 1.5 minutes once, and all libraries together 5 minutes and some 3 GB of memory.
+- For a large program, let Lean make its parts side by side. `tsu once 1 of 3` makes the first of three groups of parts that nobody made yet, all of about the same size. So write three files as this one, for 1, 2 and 3, which take the same files and not each other, and let `Released.lean` take all three. The program above then needs about 65 seconds, and is as fast:
+
+  ```lean
+  -- Side1.lean
+  module
+  public import App
+  public import Once
+  public import Tsunagi.Run.Once
+  import Tsunagi.Functions
+  tsu once 1 of 3
+  ```
+
+  A part that needs those of several groups is in none, and `Released.lean` makes it. Files that take all three can write the same once more, for what is left. How they are divided is found anew each time, so there is nothing to change when the program does. For a small program it is not worth it.
+- `tsu once` without names makes all parts that were not made yet, for the files of an application. It does not help much after a change: what comes after the changed file is made again.
 - What it writes stands in the namespaces `Tsunagi.Core.Once_..` and `Tsunagi.Core.Released`. `#print axioms Tsunagi.Core.Released.start_at` shows what the proof stands on.
 
 ## Functions, cells, libraries
