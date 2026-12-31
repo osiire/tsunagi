@@ -67,6 +67,7 @@ run forms python3 -B tests/forms.py
 run headers python3 -B tests/headers.py
 run readjson python3 -B tests/readjson.py
 run exact python3 -B tests/exact.py
+run typedjson python3 -B tests/typedjson.py
 run refuse python3 -B tests/refuse.py
 run released python3 -B tests/released.py 18305
 run places python3 -B tests/places.py

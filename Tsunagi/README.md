@@ -341,6 +341,33 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 | `schedule.Plan.read text`, `plan.next milliseconds` | when something is to be done again, `0 3 * * *`, and the next moment after this one |
 | `date.utc seconds`, `date.text year month day` | the `Std.Time.PlainDateTime` in UTC of the seconds since 1970, and `2026-12-27` |
 
+### Types of your own in JSON: `tsu json`
+
+`public import Tsunagi.Json`. One line for each type makes what writes it, what reads it, and its type for TypeScript, so they cannot differ:
+
+    inductive Side | buy | sell
+    tsu json Side with buy as "BUY", sell as "SELL"
+    structure Order where
+      id : Nat
+      side : Side
+      price : Decimal
+      note : Option String
+    tsu json Order with id as "orderId"
+
+    order.json              -- a json.Value: {"orderId":7,"side":"BUY","price":"12.50","note":null}
+    Order.read value        -- .ok order, or .error with all that is wrong: ["side must be one of \"BUY\", \"SELL\"", "price is missing"]
+    Order.typescript        -- .ok with the text of a file: export type Side = "BUY" | "SELL"; export type Order = { orderId: number; .. };
+
+- It is for a `structure`, also one that `extends` others, and for an `inductive` whose values are only words. In them can be `String`, `Nat`, `Int`, `Bool`, `Decimal`, any `json.Value` (`unknown` in TypeScript), `List` and `Option` of these, and types that have a `tsu json` above.
+- That what was written is read as the same again is proved for each type, `json.Same Order`: `example (o : Order) : Order.read o.json = .ok o := json.Same.read_write [] o`.
+- What is wrong is said with its place, such as `items[2].price`, but not what came there. Of a long list only about the first 20 mistakes are said.
+- **A `Decimal` is written as a text**, since a browser would make a number of it that is only near. A number is read as well, and an exponent too. Browsers know a `Nat` or an `Int` only up to 9007199254740991, so take a `String` for what can be larger.
+- `none` is written as `null`. When it is read, it may be missing as well. All else must be there: what the `structure` says with `:=` does not count.
+- **Names that the type does not have are left out without a word**, so that an old page and a new server get along. So a wrong name for something that is an `Option` is not noticed.
+- `tsu json Order as "AdminOrder"` gives the type another name in TypeScript. `json.typescript [json.Shape.ty Order, json.Shape.ty Bill]` makes one file of several types, each once. It is an `.error` if two different ones have the same name there.
+- If the type has something called `json`, `read` or `typescript` already, that stays what it is, and there are still `json.Shape.write` and `json.Shape.read []`.
+- For other types make a `json.Shape` yourself, with `ty`, `write` and `read`. Without a `json.Same` for it, nothing is proved of the types that have it inside.
+
 ### `Decimal`
 
     def total (prices : List Decimal) : Decimal := (prices.sum * 1.10).round 2

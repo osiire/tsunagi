@@ -11,12 +11,23 @@ METRICS = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public im
 LOG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log\n")
 CONFIG = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Log public import Tsunagi.Config\n")
 SCHEDULE = LOG.replace("import Tsunagi.Log\n", "import Tsunagi.Log public import Tsunagi.Schedule\n")
+JSON = HEAD.replace("import Shared.Counts\n", "import Shared.Counts public import Tsunagi.Json\n")
 U = '\ntsu config settings of A file ".a.conf" environment "A"'
 MAIN = "\ntsu main\n  f\n  exit status=0"
 P = "tsu part f (conn : http.owing) -> done\n"
 D = "namespace lib\ntsu state call of nothing with n : nat\ntsu part take (n : nat) -> ok (it : call)\n  call.make\n  return ok\ntsu part answer (it : call) -> done\n  call.open\n  return done\nend lib\n"
 C = "tsu function empty -> ok (data : bytes) := ok .empty\ntsu function good -> ok (status : grpc.Status) := ok {}\ntsu part f (call : grpc.call) -> done\n"
 BAD = [
+ ("no type with a form in JSON", "abbrev A := Nat\ntsu json A", 6, "'A' is no `structure`"),
+ ("a type that needs another one", "structure A (α : Type) where\n  a : α\ntsu json A", 7, "'A' needs something to be a type"),
+ ("nothing says what is inside", "structure B where\n  b : Nat\nstructure A where\n  x : List B\ntsu json A", 9, "'x' is List B, and nothing says what that is in JSON. Say `tsu json`"),
+ ("a type with itself inside", "structure A where\n  n : Nat\n  l : List A\ntsu json A", 8, "A type that has itself inside"),
+ ("a proof inside", "structure A where\n  n : Nat\n  p : 0 < n\ntsu json A", 8, "'p' "),
+ ("a word with values", "inductive A | a | b (n : Nat)\ntsu json A", 6, "'b' has values in it"),
+ ("another name for nothing", 'structure A where\n  n : Nat\ntsu json A with m as "x"', 7, "there is no 'm' in 'A'. There are n"),
+ ("two other names for one", 'structure A where\n  n : Nat\ntsu json A with n as "x", n as "y"', 7, "'n' is there twice"),
+ ("two with one name", 'structure A where\n  n : Nat\n  m : Nat\ntsu json A with n as "m"', 8, 'would be \"m\" in JSON'.replace("\\", "")),
+ ("no name for TypeScript", 'structure A where\n  n : Nat\ntsu json A as "a b"', 7, "cannot be a name in TypeScript"),
  ("a setting that nothing can read", "structure B where\n  f : Nat → Nat\nstructure A where\n  b : B" + U, 9, "'b.f' is Nat → Nat, and nothing says how to read it"),
  ("a setting with a few values and no word for them", "inductive M | a | b\nstructure A where\n  m : M" + U, 8, "`config.oneOf`"),
  ("settings that are no `structure`", "abbrev A := Nat" + U, 6, "'A' is no `structure`"),
@@ -271,7 +282,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS + [(n, t, 0, l) for n, t, l in ONCE]] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else JSON if "tsu json " in t else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS + [(n, t, 0, l) for n, t, l in ONCE]] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
