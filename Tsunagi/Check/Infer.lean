@@ -92,13 +92,13 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   let part := (n.op.dropEnd ".forget".length).toString
   if n.op.endsWith ".forget" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
     throw s!"'{part}' can give something open, so nobody may forget it. Take '{part}.await'"
-  let mut first := none
+  let mut first : Option (String × Sig) := none
   let mut fits := []
   for s in mine do
     match s.apply show_ n.args Γ with
     | .ok (rest, outs) => fits := (s, rest, outs) :: fits
     -- What takes the names that are there is more likely meant.
-    | .error e => if first.isNone || (!e.startsWith "has no" && (first.getD "").startsWith "has no") then first := some e
+    | .error e => if first.isNone || (!e.startsWith "has no" && ((first.map (·.1)).getD "").startsWith "has no") then first := some (e, s)
   match fits.reverse with
   | [(s, rest, outs)] =>
     if s.outs.isEmpty || wholeTask sigs n.op then if rest.any isOpen then
@@ -109,7 +109,12 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
     let only (s t : Sig) := ((s.needs.map (·.1)).filter fun x => !t.needs.any (·.1 == x)).headD "x"
     throw s!"'{n.op}' can take [{names s}] or [{names t}], and both are there. Say which: {only s t}=NAME or {only t s}=NAME"
   | [] => pure ()
-  throw s!"'{n.op}' {first.getD ""}"
+  let some (e, s) := first | throw s!"'{n.op}' "
+  -- If nobody said which form is meant, the one that is asked for may be the wrong one. So the others are named too.
+  let own (s t : Sig) := s.needs.filter fun (x, _) => !t.needs.any (·.1 == x)
+  let others := (mine.filter (· != s)).filterMap fun t =>
+    if (own s t).any fun (x, _) => (n.args.lookup x).isNone && e.startsWith s!"needs {x}:" then (own t s).head? else none
+  throw s!"'{n.op}' {e}{if others.isEmpty then "" else s!". In its place it can take {" or ".intercalate (others.map fun (x, t) => s!"{show_ t}, with {x}=NAME")}"}"
 
 def RawBody.infer (b : RawBody) (sigs : Sigs) (show_ : Ty → String) : Inferred := Id.run do
   let label := if b.name == "main" then "" else s!"part {b.name}: "
@@ -147,7 +152,7 @@ def RawBody.infer (b : RawBody) (sigs : Sigs) (show_ : Ty → String) : Inferred
       | .ok new => if new == old then continue else ctxs := ctxs.insert target new
     | none => ctxs := ctxs.insert target Γ
     if wholeTask sigs n.op && !b.outs.isEmpty then
-      problems := s!"{label}{n.name}: a part with exits cannot use '{n.op}', since its caller may hold open things" :: problems
+      problems := s!"{label}{n.name}: a part with exits cannot use '{n.op}', since its caller may hold open things. If nothing comes after this part, let it say `-> never`" :: problems
     match n.apply sigs show_ (ctxs.getD target []) with
     | .error e => problems := s!"{label}{n.name}: {e}" :: problems
     | .ok outs =>

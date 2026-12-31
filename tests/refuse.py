@@ -58,7 +58,9 @@ BAD = [
  ("to come back from what never does", 'tsu part f -> never\n  return never', 6, "there is no `never` to return"),
  ("what never comes back, with something for its caller", 'tsu part f -> never (n : nat)\n  finish', 5, "gives nothing back"),
  ("what never comes back, in another thread", 'tsu part f -> never apart\n  finish', 5, "never come back from the other thread"),
- ("a part that comes back, with one inside that never does", 'tsu log accepted info "accepted"\ntsu part f -> done\n  log.exit status=0', 7, "a part with exits cannot use 'log.exit'"),
+ ("a part that comes back, with one inside that never does", 'tsu log accepted info "accepted"\ntsu part f -> done\n  log.exit status=0', 7, "a part with exits cannot use 'log.exit', since its caller may hold open things. If nothing comes after this part, let it say `-> never`"),
+ ("the name of a directory for what is in it", 'tsu part f (directory : place) -> ok (path : place) | bad\n  placeIn path=directory name="x"\n    | bad => return bad\n  return ok', 6, "needs within: place, but there is no 'within'"),
+ ("a file at a place that nobody names", 'tsu part f (p : place) -> ok (data : bytes) | no\n  loadFile\n    | missing | err => return no\n  return ok', 6, "needs name: ownFile, but there is no 'name'. In its place it can take place, with path=NAME"),
  ("something open at the end of the program", 'tsu log accepted info "accepted"\ntsu part f (conn : connection) -> never\n  log.exit status=0', 7, "would leave open: conn"),
  ("a mistake in `tsu logged main`", 'tsu log accepted info "accepted" (id : nat)\ntsu part f -> done\n  return done\ntsu logged main\n  accepted\n  log.exit status=0', 9, "needs id: nat"),
  ("something after `tsu logged main`", 'tsu log accepted info "accepted"\ntsu part f -> done\n  return done\ntsu logged main\n  log.exit status=0\ndef a := 1', 10, "write this before `tsu main`"),
@@ -198,6 +200,15 @@ SAYS = [
  ("what there is", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  ?\n  close it=file\n  return done", 8, "file: file, path: path"),
  ("help", "tsu help http.answerWith", 5, "http.answerWith (conn: http.owing, data: bytes, seconds: nat) -> done | failed"),
 ]
+# One mistake is said once, and not again wherever what it is in is used. What is wrong besides is still said: with how many errors, and where.
+ONCE = [
+ ("a part with a mistake inside, used by others", 'tsu part g -> ok\n  nosuch\n  return ok\ntsu part h -> ok\n  g\n  return ok\ntsu part k -> ok\n  h\n  return ok\ntsu main\n  k\n  exit status=0', [6]),
+ ("one that does not fit", 'tsu part g (path : path) -> ok\n  openFile\n    | missing | err => return ok\n  return ok\ntsu part h (path : path) -> ok\n  g\n  return ok\ntsu use counts as a\ntsu main\n  exit status=0', [6]),
+ ("one whose type is wrong", 'tsu part g (n : nut) -> ok\n  return ok\ntsu part h -> ok\n  g n=1\n  return ok\ntsu main\n  h\n  exit status=0', [5]),
+ ("a function whose type is wrong", 'tsu function g (n : nut) -> ok := ok\ntsu part h -> ok\n  g n=1\n  return ok\ntsu main\n  h\n  exit status=0', [5]),
+ ("another mistake in what uses it", 'tsu part g -> ok (n : nat)\n  nosuch\n  return ok\ntsu part h -> ok\n  g\n    | no => return ok\n  return ok', [6, 10]),
+ ("a library with a mistake, taken once more", 'namespace lib\ntsu part g -> ok\n  nosuch\n  return ok\nend lib\ntsu use lib as other\ntsu use lib as third with counts as counts\ntsu main\n  lib.g\n  other.g\n  third.g\n  exit status=0', [7]),
+]
 GOOD = [
  ("some outcomes on one line", 'tsu function g -> yes | no | other := yes\ntsu part f -> done\n  g\n    | no | other =>\n      print text="no"\n  return done'),
  ("futures", open(ROOT + "/tests/Futures.lean").read().split("open Tsunagi\n", 1)[1]),
@@ -256,10 +267,11 @@ with tempfile.TemporaryDirectory() as d:
         return subprocess.run(["nice", "-n", "19", "lake", "env", "lean", f"{d}/t{k}.lean"], cwd=ROOT + "/programs", env=env, capture_output=True, text=True)
     def one(k, name, text, line, words):
         r = lean(k, text); errors = re.findall(r"lean:(\d+):\d+: error(?:\([^)]*\))?: ((?:.|\n)*?)(?=\n\S*lean:\d+:|\Z)", r.stdout)
+        if name in [s[0] for s in ONCE]: return r.returncode != 0 and [int(n) for n, _ in errors] == words, name, r.stdout + r.stderr
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS + [(n, t, 0, l) for n, t, l in ONCE]] + [(n, HEAD + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))
@@ -267,23 +279,41 @@ for good, name, out in results: failed += not good; print("ok  " if good else "F
 # over two files
 with tempfile.TemporaryDirectory() as d:
     def put(name, text): open(f"{d}/{name}", "w").write(text)
-    TWO = {"Good": ("ok (viaGood 3).val", None), "Bad": ("ok viaBad", "`sorry`"), "Hidden": ("ok hidden", "@[expose]"), "Kinds": ("ok (if kindOf 3 = .c then 1 else 2)", None)}
-    put("lakefile.toml", f'name = "two"\n[[require]]\nname = "programs"\npath = "{ROOT}/programs"\n' + "".join(f'[[lean_lib]]\nname = "{n}"\n' for n in ["A", "Early", "Main", *TWO]))
+    TWO = {"Good": ("ok (viaGood 3).val", None), "Bad": ("ok viaBad", "it uses `sorry`"), "Hidden": ("ok hidden", None), "Derived": ("ok (reprStr (Told.mk 1 .b)).length", None),
+           # What a file does not show is looked at all the same.
+           "HiddenSorry": ("ok hiddenSorry", "it uses `sorry`"), "HiddenRuns": ("ok hiddenRuns", "`other` is `implemented_by` something else"), "HiddenUnsafe": ("ok hiddenUnsafe", "`trick` is `implemented_by` something else"), "HiddenSwap": ("ok within", "it uses `sorry`"), "HiddenPlace": ("ok (if (hiddenPlace .empty).isSome then 1 else 2)", "out of nothing"), "Kinds": ("ok (if kindOf 3 = .c then 1 else 2)", None)}
+    put("lakefile.toml", f'name = "two"\n[[require]]\nname = "programs"\npath = "{ROOT}/programs"\n' + "".join(f'[[lean_lib]]\nname = "{n}"\n' for n in ["A", "Early", "Swaps", "Within", "Main", *TWO]))
     put("lean-toolchain", open(ROOT + "/lean-toolchain").read())
     put("A.lean", """module
+public import Tsunagi
+import all Tsunagi.Check.Ctx
 @[expose] public section
 theorem bad : 1 = 2 := sorry
 theorem good (n : Nat) : n < n + 1 := by omega
 def viaBad : Nat := if h : 1 = 2 then 1 else absurd bad h
 def viaGood (n : Nat) : Fin (n + 1) := ⟨n, good n⟩
 @[no_expose] def hidden : Nat := 5
-inductive Kind | a | b | c deriving DecidableEq
+inductive Kind | a | b | c deriving DecidableEq, Repr
+structure Told where (n : Nat) (kind : Kind) deriving Repr
+private theorem no : 1 = 2 := sorry
+@[no_expose] def hiddenSorry : Nat := if h : 1 = 2 then 1 else absurd no h
+private def seven : Nat := 7
+@[implemented_by seven] private def other : Nat := 3
+private def between : Nat := other
+@[no_expose] def hiddenRuns : Nat := between
+private unsafe def reads : Nat := unsafeCast 3
+@[implemented_by reads] private opaque trick : Nat
+@[no_expose] def hiddenUnsafe : Nat := trick
+@[no_expose] def hiddenPlace (b : ByteArray) : Option Tsunagi.Place := if h : Tsunagi.Core.isPlace b = true then some ⟨b, h⟩ else none
 def kindOf (n : Nat) : Kind := if n = 3 then .c else .a
 """)
+    # A file that `Within` takes for itself, so who takes `Within` does not see it. Lean runs `second` in place of `first` there.
+    put("Swaps.lean", "module\n@[expose] public section\ndef first (n : Nat) : Nat := n\ndef second (_ : Nat) : Nat := 7\n@[csimp] theorem swap : @first = @second := sorry\n")
+    put("Within.lean", "module\nimport Swaps\npublic section\ndef within : Nat := first 1\n")
     put("Early.lean", 'module\npublic import Tsunagi\ninitialize IO.println "early"\n')
     put("Main.lean", HEAD.replace("Counts\n", "Counts\npublic import Early\n", 1) + "tsu main\n  exit status=0\n"); TWO["Main"] = ("", "the file Early has an `initialize`")
     for n, (body, _) in TWO.items():
-        if body: put(n + ".lean", HEAD.replace("Counts\n", "Counts\npublic import A\n", 1) + f"tsu function f -> ok (n : nat) := {body}\n")
+        if body: put(n + ".lean", HEAD.replace("Counts\n", "Counts\npublic import A\npublic import Within\n", 1) + f"tsu function f -> ok (n : nat) := {body}\n")
     for n, (_, words) in TWO.items():
         r = subprocess.run(["nice", "-n", "19", "lake", "build", n], cwd=d, env=env, capture_output=True, text=True); out = r.stdout + r.stderr
         good = r.returncode == 0 if words is None else r.returncode != 0 and words in out

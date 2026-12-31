@@ -190,6 +190,19 @@ def unsignedIn (minus : Bool) (l : List Char) : Option Decimal :=
 /-- `12`, `12.50` or `-0.5`, and nothing else: no exponent, no `+`, no space, no sign between the thousands, and a digit on both sides of a point. -/
 def read (s : String) : Option Decimal := match s.toList with | '-' :: l => unsignedIn true l | l => unsignedIn false l
 
+/-- Behind the `e`: digits, perhaps with a `+` or a `-`. -/
+def exponentIn (l : List Char) : Option Int :=
+  let whole (l : List Char) : Option Int := if l.isEmpty || !l.all Char.isDigit then none else some (Nat.ofDigitChars 10 l 0 : Nat)
+  match l with | '-' :: l => (whole l).map (- ·) | '+' :: l => whole l | l => whole l
+/-- As `read`, but also with an exponent, as Java and others write it: `1.5E+10` is `15000000000`, and `1.5e-3` is `0.0015`. `none` also if the exponent is over 1000, since `1e999999999` would fill the memory. -/
+def readAny (s : String) : Option Decimal := match read s with
+  | some a => some a
+  | none => match s.toList.span fun c => c != 'e' && c != 'E' with
+    | (l, _ :: e) => do
+      let a ← read (String.ofList l); let e ← exponentIn e
+      if 1000 < e.natAbs then none else if e ≤ a.scale then return ⟨a.digits, (a.scale - e).toNat⟩ else return ⟨a.digits * 10 ^ (e - a.scale).toNat, 0⟩
+    | _ => none
+
 theorem chars_digits (a : Decimal) : ∀ c ∈ a.chars, c.isDigit = true := by
   intro c h
   simp only [chars, List.mem_append, List.mem_replicate] at h
@@ -239,6 +252,8 @@ theorem read_text (a : Decimal) : read a.text = some a := by
         | cons c rest => rw [k] at e; simp only [List.cons_append, List.cons.injEq] at e; exact List.mem_of_mem_take (i := a.chars.length - a.scale) (by rw [k, e.1]; exact List.mem_cons_self)
       exact absurd (chars_digits a _ this) (by decide)
     · rw [h]; cases a; simp only [Option.some.injEq, mk.injEq, and_true] at *; simp; omega
+
+theorem readAny_text (a : Decimal) : readAny a.text = some a := by simp [readAny, read_text]
 
 /-! ## In JSON -/
 

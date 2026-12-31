@@ -111,6 +111,7 @@ or `moves.run` with a `conn` that is `ready`. For TLS: `tsu use moves as safeMov
 - After `Db.tryQuery` the plan goes on also if it is refused, and gets the `problem`: for example to take another name if one is there already. It sets a mark (`SAVEPOINT`), so it asks the server two things more.
 - Between two questions other tasks run, but the transaction stays open. In a plan there is only the database: for files or other servers use parts.
 - If a plan is `refused` with `40P01` or `40001`, it was in the way of another one. As nothing was kept, it can be run again; nothing here does so by itself.
+- For another isolation level, `set transaction isolation level serializable` must be the first question of the transaction, with `Db.change` in a plan: PostgreSQL refuses it after any other, and also behind a mark, so not with `Db.tryQuery`. For all transactions of a pool, put `("default_transaction_isolation", "serializable")` into its `settings`, see below.
 - `plan.pretend answer state` runs it with a function in place of the server: for tests without one, and for proofs that hold whatever the server says.
 
 `../programs/Memo/Postgres.lean` is an example.
@@ -128,9 +129,9 @@ To connect takes time, and PostgreSQL allows only some connections. So a server 
       | none => ...
       | lost => ...
 
-`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system. `postgresSettings.setUp most=10 answer=16777216` makes it of the environment and calls `setUpPool`: `DATABASE` is a socket or an address of this computer, and `PGUSER`, `PGDATABASE` and perhaps `PGPASSWORD` are as for `psql`. It is not for TLS, and does not look at `PGSSLROOTCERT`.
+`setUpPool` takes a `server_ : postgres.Server`, which a function of yours makes: `{ place := .here address, user := "app", database := "app", password, most := 10 }`, or `.socket place` for one in the file system. `postgresSettings.setUp most=10 answer=16777216` makes it of the environment and calls `setUpPool`: `DATABASE` is a socket or an address of this computer, and `PGUSER`, `PGDATABASE` and perhaps `PGPASSWORD` are as for `psql`. It is not for TLS, and does not look at `PGSSLROOTCERT`: for that there is `postgresTlsSettings`, [below](#over-tls).
 
-With the settings of the program in a file (`tsu config`, see `../Tsunagi/README.md`), take a field `database : postgresSettings.Config`. It has `place`, `user`, `name`, `password`, `most` and `answer`, and `postgresSettings.take config=database` calls `setUpPool` with them. `Config.wrong` is for `check`. It is not for TLS either. `../programs/Calendar/Postgres.lean` does this.
+With the settings of the program in a file (`tsu config`, see `../Tsunagi/README.md`), take a field `database : postgresSettings.Config`. It has `place`, `user`, `name`, `password`, `most` and `answer`, and `postgresSettings.take config=database` calls `setUpPool` with them. `Config.wrong` is for `check`. `../programs/Calendar/Postgres.lean` does this.
 
 - `settings := [("statement_timeout", "5000"), ("application_name", "shop")]` in the `Server` are settings of PostgreSQL that every connection of the pool begins with, and those of `poolListen` too. A `set` in a `poolQuery` would change only the one connection that it happens to get. If the server does not know one, there is no connection, and `none` says why. `client_encoding`, `bytea_output`, `DateStyle` and `TimeZone` cannot be set, as the reading of values hangs on them.
 - `poolQuery` is `query`. `poolBegin` begins a transaction, which is `postgres.pooled`; then come `poolQueryIn`, `poolCommit`, `poolRollback`, and `poolUndo` after something was refused. Each gives the connection back when it is done with it, also when it broke. So none can be forgotten.
@@ -277,6 +278,8 @@ If the program has a log (`tsu logged main`, see `../Tsunagi/README.md`), one li
       | refused => ...
       | failed => ...
     postgresTls.query ...
+
+For the pool, `public import TsunagiPostgres.TlsSettings` brings `postgresTlsSettings`, with which a program needs only `postgresTlsSettings.take config=database`, and then `postgresTls.poolQuery` and so on. A field `database : postgresTlsSettings.Config` has the same as that of `postgresSettings`, but `place` is such as `db.example.com:5432` or `[2001:db8::1]:5432`, and `trust` is a file with the certificates to trust. `postgresTlsSettings.setUp most=10 answer=16777216` takes the same from the environment: `DATABASE`, `PGUSER`, `PGDATABASE`, perhaps `PGPASSWORD`, and `PGSSLROOTCERT`. Both read the file with the certificates at once, so say them before `confine`. A new one there counts from the next start on.
 
 - The server must have a certificate for `host`, from somebody in `trust`. There is no way to leave that out. In the words of `libpq` this is always `sslmode=verify-full`. If the server does not do TLS, there is no connection, and nothing goes out in the clear.
 - `Values`, `Rows`, `Problem` and `Server` are the same, and are called `postgres.Rows` here too. For the pool, `place` is `.secure host port dns trust`.

@@ -26,8 +26,8 @@ def standard : List (String × Fn T) := [
     if h : safe s.toUTF8.data.toList = true then ⟨0, ⟨s.toUTF8, h⟩, ()⟩ else ⟨1, ()⟩),
   ("placeOf", fn ⟨[v "outside" .outside, v "text" .text], [("ok", [v "path" .place]), ("bad", [])]⟩ fun (o, s, _) =>
     match Place.of o s.toUTF8 with | some p => ⟨0, p, ()⟩ | none => ⟨1, ()⟩),
-  -- One name in a directory. In Lean this is `Place.child`.
-  ("placeIn", fn ⟨[v "path" .place, v "name" .text], [("ok", [v "path" .place]), ("bad", [])]⟩ fun (p, s, _) =>
+  -- One name in a directory. In Lean this is `Place.child`. The directory has a name of its own here: if it were `path` too, `path=directory` would give the new place the name of the directory.
+  ("placeIn", fn ⟨[v "within" .place, v "name" .text], [("ok", [v "path" .place]), ("bad", [])]⟩ fun (p, s, _) =>
     match p.child s.toUTF8 with | some p => ⟨0, p, ()⟩ | none => ⟨1, ()⟩),
   ("placeText", fn ⟨[v "path" .place], [("ok", [v "text" .text])]⟩ fun (p, _) => ⟨0, p.text, ()⟩),
   ("address", fn ⟨[v "text" .text], [("ok", [v "address" .address]), ("bad", [])]⟩ fun (s, _) =>

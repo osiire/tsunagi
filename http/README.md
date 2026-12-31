@@ -68,12 +68,23 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 | `http.takeForm storeForm` | a form with files, in memory or into a directory: see below |
 | `http.reply` | a whole answer, an `http.Answer` |
 | `http.replyFile` | a file. A client that has it already gets a 304, and one that asks for a range gets that |
+| `http.replyFileAs` | the same with an `answer` that says which headers go with it: see below |
 | `http.replyPlace` | the same with a file anywhere, such as one that was uploaded |
 | `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
 | `http.waitTold` | waits in the middle of such an answer for a `tell`, and notices if the client goes |
 | `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
 
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
+
+`replyFileAs` is for a file with more headers, such as a Content-Security-Policy. `http.Answer.ofFile path "no-cache"` is what `replyFile` says itself, with the type by the end of the name, and `with` adds to it:
+
+    tsu function framed (path : path) -> ok (answer : http.Answer) :=
+      ok ((http.Answer.ofFile path "no-cache").with "Content-Security-Policy" "default-src 'self'")
+
+    framed
+    http.replyFileAs seconds=10
+
+The headers go out with a 200, a 206 and a 304. The answers without a file that the library makes itself (405, 412, 416 and 500) do not have them.
 
 Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients that can unpack it, from 1000 bytes on, each time anew. Other threads do that (`apart`), so nobody else waits meanwhile; `tsu threads 8` says how many there are. For answers and streams the program has to say so, with `a.packed`. **Do not say it for an answer that has a secret in it together with something that others can choose**, such as the words of a search: from its length alone, somebody who can read along could guess the secret, also with TLS (this is known as BREACH).
 

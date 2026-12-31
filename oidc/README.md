@@ -104,6 +104,8 @@ Entra ID gives the token only to a script in a browser, and there is no client s
       if request.method == "POST" && request.path == oidc.tokenTo then token else
       if request.method == "GET" && oidc.returns request then back else other
 
+The answer of `oidc.page` has a `Content-Security-Policy` of its own, which allows its script by its hash, and the way to Entra ID. **Do not add another one to it**: a browser that gets two keeps to both, so the script would not run, and nobody could log in. A program that gives all its answers a policy has to leave this one out.
+
 `login.callback` is the path of the redirect URI, `/login/back` if nothing is said. With `callback = /` the redirect URI is `home` as it stands, such as `https://localhost:3000`. The whole program is `../programs/Spa/Main.lean`.
 
 If you can choose the platform, take "Web". Without a secret, Entra ID cannot tell your program from another that uses its client ID, and the check of the signature is one more thing that must be right.

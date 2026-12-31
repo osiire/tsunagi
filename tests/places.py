@@ -67,7 +67,7 @@ tsu main (outside : outside)
       openData data=file
       setMode data=file
     | in_ =>
-      placeIn name=second
+      placeIn within=path name=second
         | bad => write text="bad"
             | ok | err => exit status=1
       placeText

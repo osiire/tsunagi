@@ -41,6 +41,11 @@ initialize items : SimplePersistentEnvExtension Item (Array Item) ←
     addEntryFn := Array.push
     addImportedFn := fun all => all.foldl (init := #[]) fun out l => out ++ l }
 
+/-- Parts and functions of this file that had a mistake. What uses them says nothing of its own about that, and no program is made of them. -/
+initialize halfDone : EnvExtension (List String) ← registerEnvExtension (pure [])
+/-- What Lean keeps to itself about other files was looked at already, and this was wrong with it. -/
+initialize lookedAt : IO.Ref (Std.HashMap Name (List String)) ← IO.mkRef {}
+
 def Item.name : Item → String
   | .type n | .state n .. | .duty n .. | .pool n .. | .cell n .. | .fn n .. | .part n .. => n
   | .threads _ => ""
@@ -174,6 +179,13 @@ def meanings (x : Name) : CommandElabM (List String) := do
 def known : CommandElabM (List Item) := return (items.getState (← getEnv)).toList
 def add (i : Item) : CommandElabM Unit := modifyEnv (items.addEntry · i)
 
+def isBroken (name : String) : CommandElabM Bool := return (halfDone.getState (← getEnv)).contains name
+def setBroken (name : String) : CommandElabM Unit := modifyEnv fun env => halfDone.modifyState env (name :: ·)
+/-- If this fails, what has the name `x` is broken. -/
+def orBroken (sig : TSyntax ``tsuSig) (act : CommandElabM Unit) : CommandElabM Unit :=
+  try act catch e =>
+    setBroken (stored (((← getCurrNamespace) ++ sig.raw[0].getId).toString (escape := false))); throw e
+
 def newName (x : Ident) : CommandElabM String := do
   let name := ((← getCurrNamespace) ++ x.getId).toString (escape := false)
   if name.contains '^' then throwErrorAt x "'{name}' is not a name"
@@ -272,13 +284,17 @@ def readsTag (env : Environment) (n by_ : Name) : Bool := Id.run do
 
 /-- **A function cannot get around the checks.** It must not use anything of the program that Lean would run in
 another way than it was checked (`unsafe`, `implemented_by`, `extern`), or that is not proved (`sorry`,
-`axiom`). Looks at all that it uses. -/
-partial def wrongIn (all : List Name) (todo : List Name) : CommandElabM (List String) := do
+`axiom`). Looks at all that it uses. `inside`: from within the file, where nothing is hidden. -/
+partial def wrongIn (all : List Name) (todo : List Name) (inside : Bool := false) : CommandElabM (List String) := do
   let env ← getEnv
   let home (n : Name) := (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
   let ours (n : Name) := ((home n).map trusted).getD false
   -- With `csimp`, Lean runs one thing in place of another, because of a theorem.
-  let swaps := (Lean.Compiler.CSimp.ext.getState env).map.fold (init := []) fun l _ e => if ours e.thmName then l else e :: l
+  let swaps := if inside then
+      -- Without running anything of these files there is no state, only what each of them has written.
+      (Lean.Compiler.CSimp.ext.ext.toEnvExtension.getState env).importedEntries.toList.flatMap fun l => l.toList.filterMap fun
+        | .global e | .scoped _ e => if ours e.thmName then none else some e
+    else (Lean.Compiler.CSimp.ext.getState env).map.fold (init := []) fun l _ e => if ours e.thmName then l else e :: l
   let mut seen : NameSet := {}; let mut out := []
   let mut todo := todo ++ swaps.flatMap fun e => [e.thmName, e.toDeclName]
   while !todo.isEmpty do
@@ -302,9 +318,22 @@ partial def wrongIn (all : List Name) (todo : List Name) : CommandElabM (List St
     if info.isUnsafe && !(n.getString! == "_unsafe_rec") then out := s!"`{short}` is `unsafe`" :: out
     if info matches .axiomInfo _ then
       let bad ← badAxioms n
+      -- Not an axiom, but something that its file does not show, such as what `deriving Repr` makes. Lean wrote down what it is, so we look there.
+      if bad.isEmpty && !inside then if let some m := home n then out := (← behind m n).reverse ++ out; continue
       out := (if !bad.isEmpty then bad.reverse else [s!"what `{short}` does cannot be seen here. Write `@[expose] public section` in the file {((home n).getD .anonymous)}"]) ++ out
     todo := info.getUsedConstantsAsSet.toList ++ (if env.contains loop then [loop] else []) ++ todo
   return out.reverse
+where
+  /-- What is wrong with `n`, seen with all that stands in the files, also what they do not show. -/
+  behind (m n : Name) : CommandElabM (List String) := do
+    if let some l := (← lookedAt.get)[n]? then return l
+    -- Not with `loadExts`: that would run every `initialize` there.
+    let whole ← importModules #[{ module := m, importAll := true }] {} (level := .private)
+    let here ← getEnv
+    setEnv whole
+    let l ← try wrongIn all [n] true finally setEnv here
+    lookedAt.modify (·.insert n l)
+    return l
 
 def checked (ref : Syntax) (n : Name) : CommandElabM Unit := do
   if (← get).messages.hasErrors then return
@@ -344,6 +373,7 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
 
 @[command_elab tsuFn] def elabFn : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu function $sig:tsuSig $[apart%$apart]? $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
+  orBroken sig do
   let (x, needs, outs) ← readSig sig
   let name ← newName x
   let l ← known
@@ -503,7 +533,9 @@ partial def block (w : Where) (l : Array (TSyntax `tsuStmt)) (ref : Syntax) (aft
 partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop : InPart) : Make Bool := do
   let `(tsuStmt| $x:ident $args:tsuArg* $arms:tsuArm*) := s | throwUnsupportedSyntax
   let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
-    | throwErrorAt x "there is no operation, function or part '{x.getId}'"
+    | -- What is wrong was said there.
+      if ← (← meanings x.getId).anyM fun n => isBroken n then throwAbortCommand
+      throwErrorAt x "there is no operation, function or part '{x.getId}'"
   if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
     throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
   -- Which form is meant depends on types, which are looked at later. It has the outcomes that are written here.
@@ -555,6 +587,10 @@ def readable (s : String) : String :=
       s!"line {n}" ++ if more.startsWith "_" then ((more.drop 1).dropWhile Char.isDigit).toString else more)
 
 def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) (apart : Bool := false) : CommandElabM Unit := do
+  -- With a mistake inside, its type is right all the same. So what uses it is looked at as if it were whole.
+  let half : CommandElabM Unit := do unless name == "main" do setBroken name; add (.part name needs exits "" [] apart)
+  try whole half catch e => half; throw e
+where whole (half : CommandElabM Unit) : CommandElabM Unit := do
   let b : TSyntax ``tsuBlock := ⟨((numbered b).run 0).1⟩
   let l ← known
   let names ← say x (namesOf l)
@@ -578,7 +614,7 @@ def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``t
       | some _, first :: rest => if first.startsWith "part " then ": ".intercalate rest else p
       | _, _ => p
     logErrorAt ((place.map (·.2)).getD x) (readable text)
-  if problems.isEmpty then add item
+  if problems.isEmpty then add item else half
 
 /-- Another prefix for what belongs to a library, and `instead` for what it uses. Lean types stay as they are, also those of a library that
 another one takes the place of, unless that has one of the same name: `lean` are all that there are. -/
@@ -622,9 +658,11 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
       | none, _ => return (← typeName a, ← typeName b)
     | _ => throwUnsupportedSyntax
   for i in mine do
+    let bad ← isBroken i.name
     let i := i.copy (l.filterMap fun | .type n => some n | _ => none) (mine.map (·.name)) lib name instead
     -- With other things in their place, it may not fit any more.
-    if let .part n needs exits entry nodes apart := i then unless instead.isEmpty do
+    if bad then setBroken i.name
+    if let .part n needs exits entry nodes apart := i then unless bad || instead.isEmpty do
       let l ← known
       let names ← say new (namesOf l)
       let prog ← say new (progOf names l)
@@ -635,6 +673,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
 
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu part $sig:tsuSig $[apart%$apart]? $b:tsuBlock) := stx | throwUnsupportedSyntax
+  orBroken sig do
   let (x, needs, exits) ← readSig sig
   -- `never` is no outcome: whoever calls this has nothing to say about what comes after it.
   let never := exits.map (·.1) == ["never"]
@@ -736,6 +775,7 @@ def canMakeMain (ref : Syntax) : CommandElabM Unit := do
   addPart x "main" needs [] b
   let l := reached (← known)
   unless l.any (·.name == "main") do return
+  if ← l.anyM fun i => isBroken i.name then return
   let names ← say x (namesOf l); let fns ← say x (fnSigs names l); let cells ← say x (cellsOf names l)
   let p ← say x (progOf names l)
   let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns) (sharedOf l)

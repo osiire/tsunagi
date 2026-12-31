@@ -3,6 +3,7 @@ import Tsunagi.Run.Safe
 import TsunagiHttp
 import TsunagiOidc
 import TsunagiPostgres
+import TsunagiPostgres.TlsSettings
 import TsunagiRabbitmq
 import TsunagiRabbitmqPostgres
 import TsunagiRedis
@@ -44,6 +45,7 @@ open Tsunagi Tsunagi.Core
 #print axioms Decimal.round_longer
 #print axioms Decimal.short_rat
 #print axioms Decimal.read_text
+#print axioms Decimal.readAny_text
 #print axioms http.Html.esc_safe
 #print axioms log.Event.line_one
 #print axioms log.put_fast
@@ -85,3 +87,6 @@ def ownFields : List (String × Tsunagi.json.Value) := [("status", .int 200), ("
   let e : Tsunagi.log.Event := { name := "a.b", level, message := "c", fields := own }
   (e.lineWith (.of first was) is "now").data == (({ e with fields := first ++ own } : Tsunagi.log.Event).line is "now").data
 #guard [0, 7, 42, 999, 1000, 61042].all fun ms => (({} : Tsunagi.log.State).stamp ms) == s!"1970-01-01T00:00:00.{Tsunagi.digits.padded 3 (ms % 1000)}Z"
+-- Where a database is, for `postgresTlsSettings`: what is read, and written again.
+#guard ["db.example.com:5432", "10.0.0.7:1", "[2001:db8::1]:5432"].all fun s => (postgresTlsSettings.Where.read s).toOption.map (·.text) == some s
+#guard ["", "db", "db:", ":5432", "db:0", "db:65536", "db:1_0", "2001:db8::1:5432", "[]:5432", "/run/x:1", "a b:1", "[a:1", "postgresql://db:5432"].all fun s => (postgresTlsSettings.Where.read s).toOption.isNone

@@ -38,6 +38,13 @@ def planOf (s : String) : told.Plan := match s.splitOn " " with
   | ["peek", name] => do
     let n ← postgres.Db.change sql!"delete from purse where name = {name}"
     .undone ⟨[], n⟩
+  -- As `postgres/README.md` says it for another isolation level: only as the first question.
+  | ["level", how] => do
+    if how == "late" then let _ ← postgres.Db.query sql!"select 1"
+    if how == "tried" then let _ ← postgres.Db.tryQuery sql!"set transaction isolation level serializable"
+    else let _ ← postgres.Db.change sql!"set transaction isolation level serializable"
+    let s ← postgres.Db.one? sql!"show transaction_isolation" (·.get 0)
+    return ⟨s.toList, 0⟩
   -- One word for each question: `in...` works with the server of the tests, and `bad` does not. `?` tries it, `!` gives up, and with `~` nothing is kept.
   | "ask" :: l => do
     let mut n := 0

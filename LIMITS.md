@@ -7,6 +7,7 @@
 - That each task gets the answer to its own question (`apart`, `await`). That it is of the right type, and that what is open and goes to another thread or comes back is lost nowhere and is never with two at once, is proved, but which answer it is was tried and not proved.
 - That the threads hand each other their jobs rightly. This is a lock, a list and an eventfd in `sys.c`. What libc does for the lock and for memory (`futex`, `mmap`) is not in the table. `tests/linux/races.sh` looks for races, but sees only what happens while it runs, and not into the runtime of Lean.
 - That a program ever gets on or comes to an end.
+- That a function in another file runs as it was proved, if that file has an `attribute [local csimp]` whose theorem rests on an `axiom` or `sorry`. Lean does not write down that there was one, so nobody sees it from outside. In the file of the function itself it is noticed, and so is a `csimp` that is not `local`.
 - What comes in: that a program puts together rightly what it has received, or what a file holds.
 - That the other side gets what Linux has taken. If the connection breaks off, it is lost.
 - That what `gzip` packs can be unpacked again, and that it unpacks rightly. `tests/pack.py` compares both with zlib. Proved is only that it never unpacks more than it was told to (`unpacked_most`).
@@ -83,7 +84,7 @@
 - Passwords are for `scram-sha-256` and in ASCII. A server that wants the password itself gets none, also over TLS, and there is no OAuth and no GSSAPI.
 - `uuid`, ranges and rows within rows are read and written as texts. Arrays of `box` are not read, as they have a `;` between their elements. That a list or a `Float` is read as it was written was tried, not proved.
 - It was not tried through PgBouncer. By what its manual says it refuses us, since we set `bytea_output` at the beginning, unless that is in its `ignore_startup_parameters`.
-- One server for each pool: there is no list of servers to try, and none to find the one that can be written to. There is no reading of `postgresql://` addresses, `.pgpass` or the other variables of `libpq`, and `postgresSettings` is not for TLS.
+- One server for each pool: there is no list of servers to try, and none to find the one that can be written to. There is no reading of `postgresql://` addresses, `.pgpass` or the other variables of `libpq`. A program that is to take a database with TLS or without, as the settings say, has to call `postgresSettings` or `postgresTlsSettings` itself, and has its parts twice (`tsu use`).
 - What the server only warns of (`NOTICE`, `WARNING`) is thrown away.
 - If a moment is written to a `timestamp`, or a time without a zone to a `timestamptz`, nobody notices. It is then taken as UTC. Of dates only the years 1 to 9999 are read.
 - The parts for SHA-256 and SCRAM are our own. They were compared with OpenSSL, but nobody else has looked at them.

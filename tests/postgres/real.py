@@ -24,11 +24,12 @@ with tempfile.TemporaryDirectory() as d:
         db_ = pool.submit(build.build, d, "db", open(os.path.dirname(os.path.abspath(__file__)) + "/Db.lean").read(), HEAD)
         listen_ = pool.submit(build.build, d, "listen", open(os.path.dirname(os.path.abspath(__file__)) + "/Listen.lean").read(), HEAD)
         line_ = pool.submit(build.build, d, "line", open(os.path.dirname(os.path.abspath(__file__)) + "/Line.lean").read().replace("PORT", str(PORT)), HEAD.replace("public section", "public import TsunagiHttp\npublic section"))
+        safe_ = pool.submit(build.build, d, "safe", open(os.path.dirname(os.path.abspath(__file__)) + "/Safe.lean").read(), "module\npublic import Tsunagi public import TsunagiPostgres public import TsunagiPostgres.TlsSettings\n@[expose] public section\nopen Tsunagi\n")
         ledger_ = pool.submit(build.build, d, "ledger", open(build.ROOT + "/programs/Ledger/Main.lean").read(), "")
         r = docker("run", "-d", "--rm", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", NAME, "-e", "POSTGRES_PASSWORD=" + PASSWORD, "-p", "127.0.0.1::5432", "-v", d + "/socket:/var/run/postgresql", IMAGE)
         if r.returncode != 0: print("FAIL no server:", r.stderr); sys.exit(1)
     try:
-        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result()), ("the program with a line", line_.result())]:
+        for n, (ok, out) in [("the program", ask_.result()), ("the program with plans", db_.result()), ("the program that listens", listen_.result()), ("the ledger", ledger_.result()), ("the program with settings", safe_.result()), ("the program with a line", line_.result())]:
             check(n, ok, out)
         if failed: sys.exit(1)
         check("the server", wait()); there = docker("port", NAME, "5432").stdout.split("\n")[0]; print("    " + sql("select version()"))
@@ -134,6 +135,7 @@ with tempfile.TemporaryDirectory() as d:
             want = ["done [] 0", "done [ann] 0", "done [bob] 0", "done [ann2] 0", "done [ann3] 0", "done [ann, bob] 2", "failed ann has not so much", "done [ann, zed] 1", "done [ann, ann2, ann3, bob] 119", None, "failed the database has more than one row where there should be one",
                     "refused 42601", "done [42601, 42601] 0", "refused ", "failed ann has not so much", "done [ann4] 0", "failed all names are taken", "done [] 1", "done [ann, ann2, ann3, ann4, bob] 120"]
             l = out.splitlines(); check("plans" + n, len(l) == len(want) and all(w is None or w == x for w, x in zip(want, l)), out); check("what they left" + n, sql("select name, cents from purse order by name") == "ann|69\nann2|7\nann3|8\nann4|1\nbob|35", sql("select * from purse"))
+        for more in {}, {"POOL": "1"}: out = plan("level first", "level late", "level tried", "ask", **more); check("another isolation level, only as the first question", out == "done [serializable] 0\nrefused 25001\ndone [read committed] 0\ndone [] 0\n", out)
         out = plan("setting statement_timeout", "setting application_name", "setting TimeZone", POOL="1"); check("the settings of the pool", out == "done [50s] 0\ndone [plans] 0\ndone [UTC] 0\n", out)
         out = plan("setting statement_timeout"); check("and none without it", out == "done [0] 0\n", out)
         # Whoever wants a connection waits in a line. With one connection, all are served as they came, and whoever gives up or finds a broken connection holds nobody up.
@@ -186,6 +188,15 @@ with tempfile.TemporaryDirectory() as d:
         docker("exec", NAME, "sh", "-c", "sed -i 's/^host all all all/hostssl all all all/' $PGDATA/pg_hba.conf"); sql("select pg_reload_conf()"); time.sleep(.3)
         out, code = ask(q("select 5")); check("without TLS, where the server wants it", code == 3 and "28000" in out, out); check("with it", safe(q("select 5")) == ("rows 5 [SELECT 1]\n", 0))
         show("name"); out, code = safe(); check("TLS: a certificate for another name", code == 4 and "another name" in out, out); show("leaf")
+        os.mkdir(d + "/set"); base = f"database.place = {there_}:5432\ndatabase.trust = {d}/ca.pem\ndatabase.user = postgres\ndatabase.name = postgres\n"
+        def told(lines=None, **more):
+            """`postgresTlsSettings`, from the file if there are lines for one."""
+            if lines is not None: open(d + "/set/.safe.conf", "w").write(lines); more = {"FROM": "file", "SAFE_DATABASE_PASSWORD": PASSWORD}
+            r = subprocess.run([d + "/safe"], cwd=d + "/set", env=more, capture_output=True, text=True, timeout=60); return r.returncode, r.stdout + r.stderr
+        around = {"DATABASE": f"{there_}:5432", "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": PASSWORD, "PGSSLROOTCERT": d + "/ca.pem"}
+        check("TLS: its settings in a file", told(base) == (0, "[true]"), told(base)); check("and in the environment", told(**around) == (0, "[true]"), told(**around))
+        for n, got, words in [("nothing to trust", told(base.replace("/ca.pem", "/none.pem")), "no certificates to trust"), ("a file that is none", told(base.replace("/ca.pem", "/set/.safe.conf")), "no certificates to trust"), ("somebody else to trust", told(base.replace("/ca.pem", "/other.pem")), "nobody that we trust"),
+                              ("too many connections", told(base + "database.most = 101\n"), "1 to 100 connections"), ("a place without a port", told(base.replace(":5432", "")), "is not a computer and a port"), ("nothing that says whom to trust", told(**{k: v for k, v in around.items() if k != "PGSSLROOTCERT"}), "PGSSLROOTCERT must be set")]: check(f"TLS: settings with {n}", got[0] == 1 and words in got[1], got)
         r = subprocess.run([d + "/ledger", "list"], env={"DATABASE": f"{there_}:5432", "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": PASSWORD, "PGSSLROOTCERT": d + "/ca.pem"}, capture_output=True, text=True, timeout=60); check("TLS: the ledger", (r.returncode, r.stdout + r.stderr) == (0, ""), r)
         docker("exec", NAME, "sh", "-c", "sed -i 's/^hostssl all all all/host all all all/' $PGDATA/pg_hba.conf"); sql("select pg_reload_conf()"); time.sleep(.3)
 

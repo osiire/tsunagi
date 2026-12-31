@@ -514,9 +514,12 @@ tsu part skip (file : file, first : nat) -> ok (file : file) | short (file : fil
       | short | err => return short
     pause
 
-tsu function likeFile (path : path, cache : text) -> ok (answer : Answer) :=
+/-- What `replyFile` says of a file besides: its type, by the end of its name, and `cache` if it is not empty. With `with` and `replyFileAs` it can say more. -/
+def Answer.ofFile (path : { b : ByteArray // Tsunagi.Core.safe b.data.toList }) (cache : String := "") : Answer :=
   let type := contentType path.1.data.toList
-  ok { type, packs := getsSmaller type, headers := if cache.isEmpty then [] else [("Cache-Control", cache)] }
+  { type, packs := getsSmaller type, headers := if cache.isEmpty then [] else [("Cache-Control", cache)] }
+tsu function likeFile (path : path, cache : text) -> ok (answer : Answer) := ok (.ofFile path cache)
+tsu function sameAs (answer : Answer) -> ok (like : Answer) := ok answer
 
 /-- `replyFile` with the file that is open. `like`: what the answer says besides -/
 tsu part replyOpened (conn : connection, now : Exchange, file : file, like : Answer, marks : Marks, before : nat, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
@@ -554,9 +557,9 @@ tsu part replyOpened (conn : connection, now : Exchange, file : file, like : Ans
     | over => return over
   return next
 
-/-- answers with a file, or with what the client has not of it: 304 if it has the same already, 206 for a range, and text goes out packed to those who can unpack it. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405. `sent` is as with `reply` -/
-tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
-  likeFile answer=like
+/-- `replyFile` with an `answer` that says what else stands in the head, for example a Content-Security-Policy. `http.Answer.ofFile path` is the one that `replyFile` takes, and `with` adds to it. Its type and headers count, and text is packed only if it says `packs`. Answers without the file, such as 405, 412, 416 and 500, do not have these headers -/
+tsu part replyFileAs (conn : owing, path : path, answer : Answer, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
+  sameAs
   owing.open it=conn
   readsOnly
     | no =>
@@ -583,7 +586,14 @@ tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> n
     | missing => return missing
   return next
 
-tsu function sameAs (answer : Answer) -> ok (like : Answer) := ok answer
+/-- answers with a file, or with what the client has not of it: 304 if it has the same already, 206 for a range, and text goes out packed to those who can unpack it. `cache` says how long others may keep it, such as `max-age=3600` or `no-cache`, or is empty. `missing`: there is no such file that can be served, and an answer is still owed. Anything but GET and HEAD gets a 405. `sent` is as with `reply` -/
+tsu part replyFile (conn : owing, path : path, cache : text, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
+  likeFile
+  replyFileAs
+    | over => return over
+    | missing => return missing
+  return next
+
 /-- the same with a file anywhere, such as one from `storeForm`. `answer` says what it is: take `http.Answer.download` or `http.Answer.shown`, or any other whose type and headers count. Text is packed only if it says `packs`. Whether this client may have the file is for the program to ask before -/
 tsu part replyPlace (conn : owing, path : place, answer : Answer, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent) | missing (conn : owing)
   sameAs

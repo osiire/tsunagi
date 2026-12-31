@@ -57,15 +57,15 @@ tsu function report -> ok (text : text, status : nat) reads state :=
 
 /-- Writes a file beside it, and then gives it the name. -/
 tsu part copy (path : place, parent : place, new : place, size : nat, mode : nat) -> done | failed (why : reason) | gone
-  placeIn path=parent name=".mirror-new"
+  placeIn within=parent name=".mirror-new" path=beside
     | bad => return gone
-  removeFile path=parent
+  removeFile path=beside
     | missing => onward
     | err => return failed
   openFile
     | missing => return gone
     | err => return failed
-  openData path=parent
+  openData path=beside
     | err => close it=file; return failed
   setMode
     | err => close it=file; close it=data; return failed
@@ -78,7 +78,7 @@ tsu part copy (path : place, parent : place, new : place, size : nat, mode : nat
           | err => close it=file; close it=data; return failed
           | ok => forward; continue
   close it=data
-  moveOver path=parent
+  moveOver path=beside
     | ok => return done
     | missing => return gone
     | err => return failed

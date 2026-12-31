@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """sent.py PORT [tls]: what `http` tells the program for its log: the status that a client really got, how many bytes, whether that was all, what was refused before the program saw it, and what stands in all lines of a client. The bytes are compared with those that came."""
-import build, collections, json, os, socket, ssl, subprocess, sys, tempfile, time
+import build, collections, gzip, json, os, socket, ssl, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); TLS = "tls" in sys.argv[2:]; failed = 0
 HEAD = "module\npublic import Tsunagi public import Tsunagi.Log public import TsunagiHttp public import TsunagiHttp.Https\npublic section\nopen Tsunagi\n"
 PROGRAM = r'''
@@ -16,7 +16,7 @@ tsu function another -> ok (context : log.Fields) writes clients := ok (({} : lo
 def big : String := String.join ((List.range 40000).map fun n => s!"{n * n} ")
 tsu function bigPiece -> ok (data : bytes) := ok big.toUTF8
 tsu function some_ -> ok (data : bytes) := ok "some more".toUTF8
-tsu function route (request : http.Request) -> only (request : http.Request, answer : http.Answer) | body (request : http.Request) | stream (request : http.Request, answer : http.Answer) | cut (request : http.Request, answer : http.Answer) | file (request : http.Request, path : path) :=
+tsu function route (request : http.Request) -> only (request : http.Request, answer : http.Answer) | body (request : http.Request) | stream (request : http.Request, answer : http.Answer) | cut (request : http.Request, answer : http.Answer) | file (request : http.Request, path : path) | with_ (request : http.Request, path : path, answer : http.Answer) :=
   let asked := request
   let request := { request with context := request.context.and "path" request.path }
   let tagged (a : http.Answer) := a.with "ETag" "\"x\""
@@ -32,6 +32,8 @@ tsu function route (request : http.Request) -> only (request : http.Request, ans
   | "/odd" => only request (.text "odd" 100)
   | _ => match (http.fileOf.run asked "/file/").1 with
     | .inl (p, _) => file request p
+    | .inr _ => match (http.fileOf.run asked "/with/").1 with
+    | .inl (p, _) => with_ request p ((http.Answer.ofFile p "no-cache").with "Content-Security-Policy" "default-src 'none'")
     | .inr _ => only request (.text "nothing\n" 404)
 tsu function lengthOf (body : bytes) -> ok (answer : http.Answer) := ok (.text s!"{body.size}")
 tsu function notThere -> ok (answer : http.Answer) := ok (.text "no file\n" 404)
@@ -55,6 +57,10 @@ tsu part client (conn : connection, context : log.Fields) -> done
         http.reply seconds=2
           | over => elapsed; access.answered; return done
       | file => http.replyFile cache="" seconds=2
+          | over => elapsed; access.answered; return done
+          | missing => notThere; http.reply seconds=2
+              | over => elapsed; access.answered; return done
+      | with_ => http.replyFileAs seconds=2
           | over => elapsed; access.answered; return done
           | missing => notThere; http.reply seconds=2
               | over => elapsed; access.answered; return done
@@ -139,12 +145,24 @@ with tempfile.TemporaryDirectory() as d:
         except OSError: pass
         c.close(); return b
     G = lambda path, more="", method="GET", close=True: f"{method} {path} HTTP/1.1\r\nHost: x\r\n{more}{'Connection: close' + chr(13) + chr(10) if close else ''}\r\n".encode()
+    def unchunked(b):
+        out = b""
+        while (n := int((b.partition(b"\r\n"))[0], 16)): b = b.partition(b"\r\n")[2]; out += b[:n]; b = b[n + 2:]
+        return out
     Z = "Accept-Encoding: gzip\r\n"; F = "/file/"
     try:
         # One answer to each connection, so the bytes that came are those of the answer.
         for what, path, more, method, status in [("a short answer", "/tagged", "", "GET", 200), ("one that the client has", "/tagged", 'If-None-Match: "x"\r\n', "GET", 304), ("HEAD", "/big", "", "HEAD", 200), ("a long answer", "/big", "", "GET", 200), ("packed", "/packed", Z, "GET", 200), ("packed in pieces", "/big/packed", Z, "GET", 200), ("a status that is none", "/odd", "", "GET", 500),
                 ("a file", F + "b.bin", "", "GET", 200), ("a file, packed", F + "a.txt", Z, "GET", 200), ("a file that the client has", F + "a.txt", "If-Modified-Since: Sun, 09 Sep 2001 01:46:40 GMT\r\n", "GET", 304), ("a piece of a file", F + "b.bin", "Range: bytes=5-99\r\n", "GET", 206), ("behind its end", F + "b.bin", "Range: bytes=999999-\r\n", "GET", 416), ("the head of a file", F + "b.bin", "", "HEAD", 200), ("no such file", F + "none", "", "GET", 404), ("a file with POST", F + "a.txt", "", "POST", 405)]:
             b = all_(G(path, more, method)); l = said(what, {"name": "access.answered", "client": clients, "path": path, "status": status, "bytes": len(b), "whole": True}); check("and that is what came", b.split(b" ")[1:2] == [str(status).encode()] and 0 <= l.get("milliseconds", -1) < 3000, (b[:100], l))
+        # The headers of the program go with the file, whole, packed, in part, and with a 304. The type is that of the name.
+        for what, more, method, status in [("whole", "", "GET", 200), ("packed", Z, "GET", 200), ("in part", "Range: bytes=5-9\r\n", "GET", 206), ("HEAD", "", "HEAD", 200), ("304", "If-Modified-Since: Sun, 09 Sep 2001 01:46:40 GMT\r\n", "GET", 304)]:
+            b = all_(G("/with/a.txt", more, method)); said(f"a file with headers of the program, {what}", {"name": "access.answered", "client": clients, "path": "/with/a.txt", "status": status, "bytes": len(b), "whole": True})
+            head, _, body = b.partition(b"\r\n\r\n"); h = head.lower().split(b"\r\n")
+            check("and they are there, each once", h.count(b"content-security-policy: default-src 'none'") == 1 and h.count(b"cache-control: no-cache") == 1 and (status == 304 or any(l.startswith(b"content-type: text/plain") for l in h)) and (b"content-encoding: gzip" in h) == (what == "packed"), b[:600])
+            if what == "packed": body = gzip.decompress(unchunked(body))
+            check("and so is the file", {"whole": body == b"line\n" * 1000, "packed": body == b"line\n" * 1000, "in part": body == b"line\n"}.get(what, body == b""), body[:100])
+        b = all_(G("/with/none.txt")); said("no such file, and other headers would have been there", {"name": "access.answered", "client": clients, "path": "/with/none.txt", "status": 404, "bytes": len(b), "whole": True})
         for what, path, more, method in [("a stream", "/stream", "", "GET"), ("a stream, packed", "/stream/packed", Z, "GET"), ("the head of a stream", "/stream", "", "HEAD")]:
             b = all_(G(path, more, method)); said(what, {"name": "access.streamed", "client": clients, "path": path, "status": 200, "bytes": len(b), "whole": True})
         b = all_(G("/cut")); said("a stream that the program breaks off", {"name": "access.streamed", "client": clients, "path": "/cut", "status": 200, "bytes": len(b), "whole": False})
