@@ -135,7 +135,7 @@ Each has a directory of its own, which begins at `Main.lean`:
 
 ## Is it fast enough?
 
-One thread on one efficiency core of an i9-13900KF, with 64 connections that ask again and again:
+One thread on one efficiency core of an i9-13900KF, with a program made by `tsu main` and 64 connections that ask again and again:
 
 | Each answer | A second | 99% within |
 |---|---|---|
@@ -207,6 +207,8 @@ That the checks are enough is proved, once for all programs. For every program t
 - all that is open belongs to exactly one task, or to the server. Nothing is lost;
 - what it sends reaches Linux once, whole and in its order.
 
+This is about the program as `tsu main` makes it. `tsu functions` writes a proof for each program that its functions do the same, so all of this holds for them too.
+
 The proofs use only the three usual axioms of Lean.
 
 **What is not proved** is that the table is right, and all proofs stand on it. It was compared with real kernels by random calls, and [these are the ones](Tsunagi/Linux/README.md#kernels). `LIMITS.md` says more, and what else is missing.
@@ -221,6 +223,8 @@ The proofs use only the three usual axioms of Lean.
 
 **When it runs.** The types, the table and the proof are no longer needed. The program makes its calls and goes on with the answers. The C code that makes the calls is not proved, but tested, as the table is.
 
+**For a release** there can be one step more. `tsu main` goes through the typed program node by node while it runs. `tsu functions` writes it as plain functions, with a proof that they do the same, and C compiles them. What writes them need not be trusted either: if it had a mistake, Lean would refuse the proof, and there would be no program.
+
 ## How to build it
 
 It needs Linux 7.0 or later on x86-64 (6.18 also does, but [without `confine`](Tsunagi/Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
@@ -228,6 +232,7 @@ It needs Linux 7.0 or later on x86-64 (6.18 also does, but [without `confine`](T
     lake build                          # checks the proofs, and builds the library
     (cd programs && lake build memo)    # makes programs/.lake/build/bin/memo
     ./tests/all.sh                      # all tests, also of the table against the kernel that runs here
+    FUNCTIONS=1 ./tests/all.sh          # the same tests, with all programs made by `tsu functions`; takes far longer, and more memory
     ./tests/linux/vm.sh                 # the table against other kernels, in virtual machines; needs KVM and QEMU
 
 ## How it began

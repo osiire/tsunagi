@@ -46,6 +46,7 @@ root = "Hello"
 ```
 
 - The file begins with `module`. Without it all of Lean would be in the executable, so `tsu main` refuses it.
+- For what is released, [`tsu functions`](#a-faster-program-for-what-is-released) makes a faster program of the same text.
 - `tsu help` shows the types of all operations, functions and parts, `tsu help send` that of one. The statement `?` shows what there is at this place.
 
 ## Types
@@ -355,7 +356,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 
 ## A faster program, for what is released
 
-`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)).
+`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)). It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
 
 The program stands in a file without a `main` of its own, and two short files say which way it is made:
 
@@ -390,9 +391,25 @@ import Tsunagi.Functions
 tsu once Tsunagi.net Tsunagi.gzip Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
 ```
 
-In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`, and `App` and `Once` are the `roots` of a `[[lean_lib]]`.
+In `lakefile.toml`, below the `[[require]]`:
 
-- `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. All of them are in [`tests/once/Once/`](../tests/once/Once), one file for each package, to copy from. Without `Once.lean` and its `import` it works as well, but makes all of them again each time.
+```toml
+[[lean_lib]]
+name = "parts"
+roots = ["App", "Once"]
+
+[[lean_exe]]
+name = "daily"
+root = "Main"
+
+[[lean_exe]]
+name = "released"
+root = "Released"
+```
+
+`lake build daily` is for while you write, and `lake build released` for the release.
+
+- `tsu once` takes the namespaces of libraries, each after those that it uses. If one is missing, the error says which. Files for all of them are [ready to copy](#the-files-for-the-libraries). Without `Once.lean` and its `import` it works as well, but makes all of them again each time.
 - How long it takes: `programs/Calendar/Postgres.lean` is built in about 15 seconds with `tsu main` and in about 90 with `tsu functions`, on three slow cores, after its libraries were made. `http` takes about 1.5 minutes once, and all libraries together 5 minutes and some 3 GB of memory.
 - For a large program, let Lean make its parts side by side. `tsu once 1 of 3` makes the first of three groups of parts that nobody made yet, all of about the same size. So write three files as this one, for 1, 2 and 3, which take the same files and not each other, and let `Released.lean` take all three. The program above then needs about 65 seconds, and is as fast:
 
@@ -408,7 +425,29 @@ In `lakefile.toml` each of `Main` and `Released` is the root of a `[[lean_exe]]`
 
   A part that needs those of several groups is in none, and `Released.lean` makes it. Files that take all three can write the same once more, for what is left. How they are divided is found anew each time, so there is nothing to change when the program does. For a small program it is not worth it.
 - `tsu once` without names makes all parts that were not made yet, for the files of an application. It does not help much after a change: what comes after the changed file is made again.
+- `tsu logged main` and `tsu main (outside : outside)` work in the same way, with `tsu without main` before them.
 - What it writes stands in the namespaces `Tsunagi.Core.Once_..` and `Tsunagi.Core.Released`. `#print axioms Tsunagi.Core.Released.start_at` shows what the proof stands on.
+
+### The files for the libraries
+
+In place of an `Once.lean` of your own, copy those that you need from [`tests/once/Once/`](../tests/once/Once) into a directory `Once/`. `Released.lean` then has, for example, `public import Once.Http` and `public import Once.Postgres` in place of `public import Once`. `lakefile.toml` stays as it is: the root `Once` stands for all files in `Once/`.
+
+| For | Copy | And with it |
+|---|---|---|
+| what is in `tsunagi` itself: `net`, `dns`, `tls`, `log`, `metrics`, `config`, `schedule`, `command` | `Core` | |
+| `http` | `Http` | `HttpLog`, `Core` |
+| `https` | `Https` | `HttpLog`, `Core` |
+| `httpMetrics` | `HttpMetrics` | `Http` and its files |
+| `httpClient`, `httpsClient`, `revocation` | `HttpClient` | `Core` |
+| `grpc`, and over TLS | `Grpc`, `GrpcTls` | `Core`; `GrpcTls` needs `Grpc` too |
+| `postgres`, or `postgresTls` | `Postgres`, or `PostgresTls` | `Core` |
+| `oidc` | `Oidc` | `Http` and `HttpClient` and their files |
+| `rmq`, or `rmqTls` | `Rmq`, or `RmqTls` | `Core` |
+| `rmqPostgres` | `RmqPostgres` | `Rmq`, `Postgres`, `Core` |
+| `rmqPostgresTls` | `RmqPostgresTls` | `RmqTls`, `PostgresTls`, `Core` |
+| `redis`, or `redisTls` | `Redis`, or `RedisTls` | `Core` |
+
+PDF needs none, as it is plain Lean. A library that you took once more with `tsu use A as B` has parts of its own: name it in a file of your own, or leave it to `Released.lean`.
 
 ## Functions, cells, libraries
 
