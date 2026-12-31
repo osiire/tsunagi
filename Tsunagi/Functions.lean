@@ -801,6 +801,7 @@ def start : Live P := live P (as% {partOf main}) (as% part_{main}_same) 46116860
   run "public def _root_.main : IO UInt32 := do runs; return 0"
   run "end Tsunagi.Core.Released"
   run "end"
+  withoutLibuv
 
 elab "tsu " &"functions" : command => do functions (← getRef)
 elab "tsu " &"once" i:(ppSpace num) &" of " n:num : command => do onceGroup (← getRef) i n

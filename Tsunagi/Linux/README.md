@@ -70,7 +70,7 @@ A call is here if there is a use for it in the table, and not with all that it c
 
 `arguments` and `environment` are not calls of their own: the first reads `/proc/self/cmdline`, the second asks libc. TLS is OpenSSL, which never touches what is open.
 
-libc and the runtime of Lean make 23 more by themselves, for memory, threads, signals and their start. They are not in the table: `clone3 mmap munmap mprotect madvise brk exit exit_group rseq set_robust_list set_tid_address arch_prctl sigaltstack gettid getcpu access open statx epoll_pwait io_uring_setup io_uring_enter rt_sigreturn tgkill`.
+libc and the runtime of Lean make 20 more by themselves, for memory, threads, signals and their start. They are not in the table: `clone3 mmap munmap mprotect madvise brk exit exit_group rseq set_robust_list set_tid_address arch_prctl sigaltstack gettid getcpu access open statx rt_sigreturn tgkill`. Three more, `epoll_pwait io_uring_setup io_uring_enter`, are made by libuv, which only begins if the program takes `Std.Async` or is not made by `tsu` (`runtime.c`).
 
 ### Not supported
 

@@ -16,6 +16,10 @@ target sys.o pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "Tsunagi" / "Linux" / "sys.c")
   buildO (pkg.buildDir / "sys.o") src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-Wall"]
 
+target runtime.o pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "Tsunagi" / "Linux" / "runtime.c")
+  buildO (pkg.buildDir / "runtime.o") src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-Wall"]
+
 target tls.o pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "Tsunagi" / "Linux" / "tls.c")
   buildO (pkg.buildDir / "tls.o") src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-Wall"]
@@ -26,4 +30,4 @@ target inside.o pkg : FilePath := do
   buildO (pkg.buildDir / "inside.o") src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-Wall", "-DINSIDE"]
 
 extern_lib tsunagi_sys pkg := do
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "tsunagi_sys") #[← sys.o.fetch, ← tls.o.fetch, ← inside.o.fetch]
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "tsunagi_sys") #[← sys.o.fetch, ← runtime.o.fetch, ← tls.o.fetch, ← inside.o.fetch]
