@@ -356,11 +356,11 @@ def hire {α : Type u} (duty : Duty) (a : α) : Nat → Talk (Option α)
   | n + 1 => .call (.thread duty) fun | .ok _ => hire duty a n | .error _ => .done none
 
 /-- `start` is `P.start`, perhaps as a function. `duty` is what the other threads do, see `Prog.other`. -/
-def Prog.boot (P : Prog T) (start : Live P) (cells : Env T P.world.cells) (duty : Post P → Duty) : Talk (Option (Machine P)) :=
+def Prog.boot (P : Prog T) (start : Live P) (cells : Cells P) (duty : Post P → Duty) : Talk (Option (Machine P)) :=
   .call .epollCreate fun
     | .error _ => .done none
     | .ok epoll =>
-      let m (role : Role P) : Machine P := { epoll, role, all := { cells, pools := .empty _ }, current := some (start, false) }
+      let m (role : Role P) : Machine P := { epoll, role, all := cells.start, current := some (start, false) }
       if P.threads = 0 then .done (some (m .alone)) else
       .call (.crew (Errand P) (Report P) (Letter P)) fun
         | .error _ => .done none
@@ -368,15 +368,15 @@ def Prog.boot (P : Prog T) (start : Live P) (cells : Env T P.world.cells) (duty 
           | .error _ => .done none
           | .ok _ => hire (duty crew) (m (.first crew bell)) P.threads
 
-/-- Another thread begins with nothing to do. It has cells of its own, which nobody uses: `RawProg.problems` looks after that. -/
-def Prog.other (P : Prog T) (cells : Env T P.world.cells) (crew : Post P) : Talk (Option (Machine P)) :=
+/-- Another thread begins with nothing to do. It uses only the cells that are `common`: `RawProg.common` looks after that. -/
+def Prog.other (P : Prog T) (cells : Cells P) (crew : Post P) : Talk (Option (Machine P)) :=
   .call .epollCreate fun
     | .error _ => .done none
     | .ok epoll => .call (.enlist crew) fun
       | .error _ => .done none
       | .ok bell => .call (.epollCtl epoll .add bell 1 1) fun
         | .error _ => .done none
-        | .ok _ => .done (some { epoll, role := .other crew bell, all := { cells, pools := .empty _ } })
+        | .ok _ => .done (some { epoll, role := .other crew bell, all := cells.start })
 
 /-! What is not proved: this, `Tsunagi/Linux/Sys.lean` and `Tsunagi/Linux/sys.c`. -/
 
@@ -398,6 +398,8 @@ unsafe def keepUnsafe {α : Type u} (a : α) : BaseIO Unit := discard (Runtime.m
 def Prog.run (P : Prog T) (cells : Env T P.world.cells) (start : Live P := .graph P.start) : IO Unit := do
   -- All threads look at the program at each step. If they counted that, they would wait for each other all the time.
   keep P
+  let common ← if P.common.contains true then match ← (Call.common cells).run with | .ok c => pure (some c) | .error _ => throw (.userError "there is no memory") else pure none
+  let cells : Cells P := ⟨cells, common⟩
   let duty (crew : Post P) : Duty := ⟨discard (driveAll
     -- Its jobs would never be done.
     (discard (IO.eprintln "Linux gives no epoll for a thread" *> IO.Process.exit 1 : IO Unit).toBaseIO) (P.other cells crew)).toBaseIO⟩

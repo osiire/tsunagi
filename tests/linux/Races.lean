@@ -21,13 +21,17 @@ abbrev What := Nat × List String
 @[extern "tsunagi_linux_expect"] opaque expect (crew : @& Crew) (box bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_news"] opaque news (crew : @& Crew) (bell : UInt32) : Out (List UInt32)
 @[extern "tsunagi_linux_park"] opaque park (crew : @& Crew) (box : UInt32) (what : What) : Out UInt32
+@[extern "tsunagi_linux_common"] opaque common (first : What) : Out Crew
+@[extern "tsunagi_linux_update"] opaque update (common : @& Crew) (f : What → What × What) : Out What
 /-- Whether Lean counts with atomic instructions who uses this. It is in `races.sh`. -/
 @[extern "counted_for_all"] opaque counted (what : @& What) : Bool
 
 /-- Jobs from 1000000 on are actors: they take a letter out of their inbox, count it in the next job, and lie there again. All of them have the same number of letters to get. -/
-partial def work (c : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine : UInt32 × Nat) (each : Nat) : BaseIO Unit := do
+partial def work (c shared : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine : UInt32 × Nat) (each : Nat) : BaseIO Unit := do
   if let .ok (some job) ← nextJob c bell true then
-    let good := counted job
+    -- All of them change it, and each keeps a part of what lies there.
+    let good := match ← update shared fun (n, l) => ((n, l), (n + 1, (toString job.1 :: l ++ job.2).take 9)) with | .ok x => counted x && x.2.length ≤ 9 | _ => false
+    let good := good && counted job
     let (n, l) := job
     if n ≥ 1000000 then
       let i := n % 1000; let got := n / 1000000
@@ -45,7 +49,7 @@ partial def work (c : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine :
       -- If there is no room, somebody does this job later. To wait here could take the last thread from those who receive.
       if let .ok 1 ← post c to (n, (toString n :: l).take 5) then
         discard (hand c job)
-        return (← work c bell own mine each)
+        return (← work c shared bell own mine each)
       -- An inbox that this thread has for itself, for the bell and the news.
       discard (expect c mine.1 bell)
       discard (post c mine.2 (n, l))
@@ -54,24 +58,25 @@ partial def work (c : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine :
       discard (report c (if good then n + 1 else 0, (toString n :: l).take 5))
   -- Each call gives something new, and here no memory is used twice.
   else IO.sleep 1
-  work c bell own mine each
+  work c shared bell own mine each
 def main (arguments : List String) : IO UInt32 := do
   let .ok (c, bell) ← crew | return 1
   let most := 30000; let actors := 5
+  let .ok shared ← common (0, ["0"]) | return 1
   let mut own := []
   for _ in [0:actors] do if let .ok b ← openBox c 5 then own := own ++ [b]
   for _ in [0:6] do
     let .ok bell ← enlist c | return 1
     let .ok mine ← openBox c 1 | return 1
-    discard (thread (work c bell own mine (most / actors)))
+    discard (thread (work c shared bell own mine (most / actors)))
   -- Not a constant: Lean does not count who uses one, and then there is nothing to see.
-  let shared := (List.range (5 + arguments.length)).map toString
-  for i in [0:actors] do discard (hand c (1000000 + i, shared))
+  let some_ := (List.range (5 + arguments.length)).map toString
+  for i in [0:actors] do discard (hand c (1000000 + i, some_))
   let mut got := 0; let mut sum := 0; let mut given := 0
   while got < most + actors do
     let before := got
     -- Not all at once: the actors get their turn after what lies there already.
-    if given < got + 15 then for _ in [0:7] do if given < most then discard (hand c (given, shared)); given := given + 1
+    if given < got + 15 then for _ in [0:7] do if given < most then discard (hand c (given, some_)); given := given + 1
     if let .ok l ← reports c bell then for answer in l do got := got + 1; if counted answer then sum := sum + answer.1 + answer.2.length
     if got == before then IO.sleep 1
   let right := sum == most * (most + 1) / 2 + 5 * most

@@ -136,11 +136,6 @@ def binders (Γ : Ctx) : String := String.join (((vars Γ).zip Γ).map fun (x, _
 def arrows (Γ : Ctx) : String := String.join (Γ.map fun (_, t) => s!"Ty.den tsuTypes ({reprStr t}) → ")
 def spaced (l : List String) : String := String.join (l.map (" " ++ ·))
 
-/-- What a function that uses cells gives, and what there is around it then. -/
-def fnCode (f slots : String) (args : List String) : String × String :=
-  let s := s!"({slots} : Slots W.cells ({f}).cells)"
-  let r := s!"(({f}).run {tupleS args} ({s}.open w'.all.cells).1)"
-  (r ++ ".1", s!"(\{ w' with all := ⟨{s}.close {r}.2 ({s}.open w'.all.cells).2, w'.all.pools⟩ } : Around P)")
 /-- With `TSU_TIMES` in the environment, that file gets how long each took. -/
 def run (text : String) : CommandElabM Unit := do
   match Parser.runParserCategory (← getEnv) `command text with
@@ -289,7 +284,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
   let std := (standard (T := [])).map fun (n, f) => (n, f.sig)
   let fnSigs := std ++ fns
   let fnCells := l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none
-  let (_, found) := p.problems fnSigs (sharedOf l)
+  let (_, found) := p.problems fnSigs
   let bodies := p.bodies.toArray
   let _states := p.names.states.filterMap (·.state)
   let _duties := p.names.duties.map (·.duty)
@@ -651,8 +646,10 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       write s!"theorem step_{p}_{i}{knows} (c' j' : Nat) (e' : Env tsuTypes ctx_{p}_{i}) (w' : Around P) : {start i (if isHead i then "(j' + 1)" else "j'") old "w'"} = nodeOf (P := P) (C c') block_{p}_{i} (goOf (P := P) (fs_{p} c') j') e' w' :=
   {match m.kind with
     | .fn f slots shared =>
-      let (d, w) := if shared then fnCode f slots (m.argsOf old) else (s!"(({f}).run {args} ()).1", "w'")
-      "as% (" ++ cases s!"({d} : Did tsuTypes {sigText m.sig})" w ++ ")"
+      -- With what comes then written out, as Lean would not find it below a loop.
+      let next := s!"fun d' w' => on{k} d'{String.join (m.outs.map fun o => s!" (fun e'' => {to (s!"(loop_{p}_{·} c' j')") o "w'" old (fields "e''" o.names)})")}"
+      if shared then s!"as% (Eq.trans (c := Tsunagi.Fun.Task.andThen (Tsunagi.Fun.owns (P := P) ({f}) {slots} {args} w') (as% {there_})) (Tsunagi.Fun.owning_eq (P := P) ({f}) {slots} {args} w' (α := Around P × Did tsuTypes sig_{p}) ({next})) ({then_ s!"Tsunagi.Fun.owns (P := P) ({f}) {slots} {args} w'"}))"
+      else "as% (" ++ cases s!"((({f}).run {args} ()).1 : Did tsuTypes {sigText m.sig})" "w'" ++ ")"
     | .act => then_ s!"Tsunagi.Fun.act (P := P) {m.sigName} {args} w'"
     | .call k => then_ s!"part_{k} c'{spaced (m.argsOf old)} w'"
     | .apart k => then_ (apartText k m (m.argsOf old))
@@ -781,9 +778,10 @@ def functions (ref : Syntax) : CommandElabM Unit := do
     let (space, n) := places[i]!
     let needs := ((made.findSome? fun m => if m.space == space then m.parts[n]? else none).map (·.2)).getD []
     run s!"def needs_{i} : {space}.Needs_{n} W N where\n  k := keys_{space}{String.join (← needs.zipIdx.mapM fun (x, j) => value x j)}"
+  let shared := p.common (l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none)
   let main := p.bodies.findIdx (·.name == "main")
   let far := bodies[main]!.sig == mainSig true
-  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired} }"
+  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired}, common := {cells.map (shared.contains ·.1)} }"
   let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
   for i in order do
     let calls := callsOf all[i]!.1

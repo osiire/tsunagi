@@ -247,13 +247,12 @@ def onlyFirst : List String :=
   ["exit", "tell", "serving", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
    "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
 
-/-- What is wrong with a part that another thread does. Cells and pools belong to all tasks of the first thread, so nothing below
-the part may use one, however deep. `shared` are the functions that have cells. -/
-partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody) : List String := Id.run do
+/-- What is wrong with a part that another thread does. Pools belong to all tasks of the first thread, so nothing below
+the part may use one, however deep. -/
+partial def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.run do
   let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes))
   let bad (op : String) : Option String :=
     if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
-    else if shared.contains op then some s!"'{op}', which uses a cell. Cells belong to the first thread"
     else match p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" with
       | some l => some s!"the pool '{l.name}'. Pools belong to the first thread"
       | none => none
@@ -275,8 +274,21 @@ partial def RawProg.wrongApart (p : RawProg) (shared : List String) (b : RawBody
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
   return out.reverse
 
-/-- What is wrong with a program, if one knows the types of its functions, and which of them have cells. -/
-def RawProg.problems (p : RawProg) (fns : List (String × Sig)) (shared : List String) : List String × List (String × Inferred) :=
+/-- The cells that other threads use, if `fns` are the functions and their cells. A function has either only such or none: what it changes, it changes at once. So
+if one of its cells is used there, all are, and so on. -/
+partial def RawProg.common (p : RawProg) (fns : List (String × List String)) : List String := Id.run do
+  let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes.map (·.op))); let cells := Std.HashMap.ofList fns
+  let rec below (seen : Std.HashMap String Unit) : List String → Std.HashMap String Unit
+    | [] => seen
+    | op :: rest => if seen.contains op then below seen rest else below (seen.insert op ()) ((bodies[op]?).getD [] ++ rest)
+  let used := below ∅ ((p.bodies.filter (·.apart)).map (·.name))
+  let rec whole (found : List String) : List String :=
+    let more := (fns.filter fun (_, l) => l.any found.contains).flatMap (·.2) |>.eraseDups.filter (!found.contains ·)
+    if more.isEmpty then found else whole (found ++ more)
+  return whole ((used.keys.flatMap fun op => (cells[op]?).getD []).eraseDups)
+
+/-- What is wrong with a program, if one knows the types of its functions. -/
+def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
   let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.queueOps.map (·.1) ++ p.futureOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
@@ -286,19 +298,20 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) (shared : List S
     ++ (match p.bodies.find? (·.name == "main") with
       | some m => if m.sig == mainSig false || m.sig == mainSig true then [] else ["the main graph can only need `outside : outside`, and has no exits"]
       | none => ["there is no main graph"])
-    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap (p.wrongApart shared) ++ found.flatMap (·.2.problems), found)
+    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap p.wrongApart ++ found.flatMap (·.2.problems), found)
 
 /-- Letters lie where jobs do, so without any `apart` there is one more thread all the same. -/
 def RawProg.hired (p : RawProg) : Nat := if p.bodies.any (·.apart) then p.threads else if p.names.queues.isEmpty then 0 else 1
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig)) (fns.filterMap fun (n, f) => if f.cells.isEmpty then none else some n)
+  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig))
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
   let W : World T := { states, duties := p.names.duties.map (·.duty), pools := p.names.pools.map (·.pool), queues := p.names.queues.map (·.queue), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
+  let shared := p.common (fns.map fun (n, f) => (n, f.cells.map (·.1)))
   let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.pools.map (·.name), p.names.queues.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
@@ -307,7 +320,7 @@ def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Exc
   if h : main < W.sigs.size then
     for far in [false, true] do
       if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then
-        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired }
+        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired, common := cells.map (shared.contains ·.1) }
   throw ["there is no main graph"]
 
 end Tsunagi.Core

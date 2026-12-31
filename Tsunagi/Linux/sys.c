@@ -716,6 +716,40 @@ lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
   return wrap(1, all);
 }
 
+// What is shared. Lean changes a value in its place only if just one has it, and never one that was marked for more threads. So what lies here is not marked:
+// whoever has the lock is the only one that touches it. What goes in and what comes out is marked, with all below it, since others have that too.
+struct common {
+  pthread_mutex_t lock;
+  lean_object *value;
+};
+static void mark(lean_object *o) {
+  if (lean_is_scalar(o)) return;
+  lean_mark_mt(o);
+}
+lean_obj_res tsunagi_linux_common(lean_obj_arg first) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, crews_once);
+  struct common *c = calloc(1, sizeof *c);
+  if (!c) lean_internal_panic_out_of_memory();
+  pthread_mutex_init(&c->lock, NULL);
+  mark(first);
+  c->value = first;
+  return wrap(1, lean_alloc_external(crews, c));
+}
+lean_obj_res tsunagi_linux_update(b_lean_obj_arg o, lean_obj_arg f) {
+  struct common *c = lean_get_external_data(o);
+  mark(f);
+  pthread_mutex_lock(&c->lock);
+  lean_object *both = lean_apply_1(f, c->value), *out = lean_ctor_get(both, 0);
+  c->value = lean_ctor_get(both, 1);
+  lean_inc(out);
+  lean_inc(c->value);
+  lean_dec(both);
+  mark(out);
+  pthread_mutex_unlock(&c->lock);
+  return wrap(1, out);
+}
+
 // What is sent.
 static struct box *box(struct crew *c, uint32_t n) {
   n &= ~BOX;

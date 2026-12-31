@@ -101,6 +101,8 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_poll"] opaque poll {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (Option letter)
 @[extern "tsunagi_linux_expect"] opaque expect {job answer letter : Type} (crew : @& Crew job answer letter) (box bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_news"] opaque news {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List UInt32)
+@[extern "tsunagi_linux_common"] opaque common {α : Type} (first : α) : Out (Common α)
+@[extern "tsunagi_linux_update"] opaque update {α β : Type} (common : @& Common α) (f : α → β × α) : Out β
 @[extern "tsunagi_linux_park"] opaque park {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) (what : job) : Out UInt32
 @[extern "tsunagi_linux_tls_trust"] opaque tlsTrust (pem : @& ByteArray) : Out Trust
 @[extern "tsunagi_linux_tls_begin"] opaque tlsBegin (trust : @& Trust) (host : @& String) : Out Session
@@ -214,6 +216,8 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .openBox line most => Sys.openBox line most
   | _, .closeBox line box => Sys.closeBox line box
   | _, .post line to what => Sys.post line to what
+  | _, .common first => Sys.common first
+  | _, .update place f => Sys.update place f
   | _, .poll line box => Sys.poll line box
   | _, .expect line box bell => Sys.expect line box bell
   | _, .news line bell => Sys.news line bell

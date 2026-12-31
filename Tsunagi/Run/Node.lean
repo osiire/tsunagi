@@ -124,10 +124,36 @@ def Stack.leave : {s : Sig} → Stack P s → Did T s → At P ⊕ Option (Repor
   | _, .alone .., _ => .inr none
   | _, .push _ block rest same _ below, d => .inl ((same ▸ d : Did T block.sig).go block rest below)
 
-/-- What all tasks share: values in cells, and open things in pools. -/
+/-- What all tasks share: values in cells, and open things in pools. `common`: the cells that other threads use too are there, and what `cells` says of them means nothing. -/
 structure Shared (P : Prog T) where
   cells : Env T P.world.cells
   pools : Store T P.world.pools
+  common : Option (Common (Env T P.world.cells)) := none
+/-- What a thread begins with. -/
+structure Cells (P : Prog T) where
+  own : Env T P.world.cells
+  common : Option (Common (Env T P.world.cells)) := none
+def Cells.start (c : Cells P) : Shared P := ⟨c.own, .empty _, c.common⟩
+/-- Where the cells of a function are, if other threads use them too. -/
+@[inline] def Shared.place {Γ : Ctx} (common : Option (Common (Env T P.world.cells))) (slots : Slots P.world.cells Γ) : Option (Common (Env T P.world.cells)) :=
+  -- First the slots: so Lean sees without knowing `common` that a function without cells needs nothing from there.
+  match slots with
+  | .done => none
+  | .more .. => match common with
+    | none => none
+    | some c => if slots.among P.common then some c else none
+/-- A function takes its cells out and puts them back. -/
+@[inline] def Fn.within {all : Ctx} (f : Fn T) (slots : Slots all f.cells) (e : Env T f.sig.needs) (cells : Env T all) : Did T f.sig × Env T all :=
+  let (mine, others) := slots.open cells
+  let (d, new) := f.run e mine
+  (d, slots.close new others)
+def Shared.run (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) : Shared P → Talk (Did T f.sig × Shared P)
+  | ⟨cells, pools, common⟩ => match Shared.place common slots with
+    | none => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
+    | some c => .call (.update c (f.within slots e)) fun
+      | .ok d => .done (d, ⟨cells, pools, common⟩)
+      -- The table says that there is no such answer.
+      | .error _ => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
 
 /-- What a task did, and where it goes on. `A` says how that is written: as a place in the graph, or as `Live` in `Tsunagi/Run/Live.lean`. -/
 inductive Turn (P : Prog T) (A : Type u)
@@ -188,10 +214,7 @@ where
       | .finish => .finish
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>
-      let ⟨cells, pools⟩ := all
-      let (mine, others) := slots.open cells
-      let (d, new) := f.run e mine
-      .done (⟨slots.close new others, pools⟩, .go ((same ▸ d : Did T block.sig).go block rest stack))
+      (all.run f slots e).bind fun (d, all) => .done (all, .go ((same ▸ d : Did T block.sig).go block rest stack))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
@@ -274,12 +297,14 @@ def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At
     let way := block.next d.outcome
     go all part way.target (way.soon.1.run d.env env) stack
   | _, .fn f slots, same, _ =>
-    let ⟨cells, pools⟩ := all
-    let (mine, others) := slots.open cells
-    let (d, new) := f.run (same ▸ block.needs.1.run () env : Env T f.sig.needs) mine
-    let d : Did T block.sig := same ▸ d
-    let way := block.next d.outcome
-    go ⟨slots.close new others, pools⟩ part way.target (way.soon.1.run d.env env) stack
+    match Shared.place all.common slots with
+    | some _ => other ()
+    | none =>
+      let ⟨cells, pools, common⟩ := all
+      let (d, cells) := f.within slots (same ▸ block.needs.1.run () env : Env T f.sig.needs) cells
+      let d : Did T block.sig := same ▸ d
+      let way := block.next d.outcome
+      go ⟨cells, pools, common⟩ part way.target (way.soon.1.run d.env env) stack
   | _, .call callee, same, whole =>
     let body := P.body callee
     go all callee body.entry.target (body.start.1.run () (same ▸ block.needs.1.run () env : Env T P.world.sigs[callee].needs))
@@ -329,13 +354,17 @@ theorem At.quick_eq (epoll : UInt32) (id : Nat) (busy : Bool) (all : Shared P) {
     cases cells with
     | nil =>
       cases slots
-      simp only [At.quick, At.turn.node, Slots.open, Slots.close, Talk.bind, goes, Did.go, (block.next _).soon.2]
+      have none_ : Shared.place all.common (.done : Slots P.world.cells []) = none := rfl
+      simp only [At.quick, At.turn.node, Shared.run, none_, Fn.within, Slots.open, Slots.close, Talk.bind, goes, Did.go, (block.next _).soon.2]
       generalize block.needs.1.run () env = x at needs ⊢
       subst needs; rfl
     | cons =>
-      simp only [At.quick, At.turn.node, Talk.bind, goes, Did.go, (block.next _).soon.2]
-      generalize block.needs.1.run () env = x at needs ⊢
-      subst needs; rfl
+      cases place : Shared.place all.common slots with
+      | some => simp only [At.quick, place]; exact others
+      | none =>
+        simp only [At.quick, At.turn.node, Shared.run, place, Talk.bind, goes, Did.go, (block.next _).soon.2]
+        generalize block.needs.1.run () env = x at needs ⊢
+        subst needs; rfl
   | call callee =>
     simp only [At.quick, At.turn.node, Talk.bind, goes, (P.body callee).start.2]
     generalize block.needs.1.run () env = x at needs ⊢

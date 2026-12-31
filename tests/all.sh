@@ -89,6 +89,8 @@ run postgrestls python3 -B tests/postgres.py 18247 tls
 run apart python3 -B tests/apart.py 18256
 run actors python3 -B tests/actors.py 18306
 run actorsfunctions python3 -B tests/actors.py 18307 functions
+run cells python3 -B tests/cells.py
+run cellsfunctions python3 -B tests/cells.py functions
 run crossing python3 -B tests/crossing.py 18258
 run both python3 -B tests/both.py 18271
 run bothtls python3 -B tests/both.py 18272 tls
@@ -121,8 +123,9 @@ run proofs proofs
 run rabbitmqpostgres plans
 run early python3 -B tests/linux/early.py 18206
 run broken python3 -B tests/linux/broken.py 18207
-run races $low tests/linux/races.sh
 for j in $jobs; do wait "$j" || bad=1; done
-# Alone: it makes so many calls in a limited time that the others would slow it down too much.
+# `real` alone: it makes so many calls in a limited time that the others would slow it down too much.
+# After the rest too, as it needs several GB and so do they.
+jobs=; run races $low tests/linux/races.sh; wait $jobs || bad=1
 jobs=; run real tests/linux/real.sh 60000 "$MADE/real"; wait $jobs || bad=1
 exit $bad

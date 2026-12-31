@@ -41,7 +41,7 @@ def fuzz (rounds : Nat) : IO Unit := do
     let mut q := p
     for _ in List.range (← IO.rand 1 2) do q ← change q
     if q != p then changed := changed + 1
-    let (problems, _) := q.problems (fns.map fun (n, f) => (n, f.sig)) (fns.filterMap fun (n, f) => if f.cells.isEmpty then none else some n)
+    let (problems, _) := q.problems (fns.map fun (n, f) => (n, f.sig))
     -- Nodes that nothing reaches do no harm. Without them, more of the broken graphs are of use here.
     let real := problems.filter fun s => (s.splitOn "cannot be reached").length == 1
     if real.isEmpty then

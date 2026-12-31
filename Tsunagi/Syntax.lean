@@ -75,9 +75,6 @@ def progOf (names : Names) (l : List Item) : Except String RawProg := do
   let bodies ← bodies names l
   let threads := if bodies.any (·.apart) then l.findSome? fun | .threads n => some n | _ => none else none
   return { names, bodies, threads := threads.getD 4 }
-def sharedOf (l : List Item) : List String := l.filterMap fun
-  | .fn n _ _ _ r w _ => if r.isEmpty && w.isEmpty then none else some n
-  | _ => none
 def cellsOf (names : Names) (l : List Item) : Except String Ctx := l.filterMapM fun
   | .cell n _ t => return some (n, ← readTy names t)
   | _ => pure none
@@ -124,6 +121,8 @@ syntax (name := tsuPool) (docComment)? "tsu " &"pool " ident &" of " ident &" mo
 syntax (name := tsuQueue) (docComment)? "tsu " &"queue " ident &" of " ident &" most " num : command
 syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " term " := " term : command
 syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
+/-- Changes cells: `tsu update next -> ok (n : nat) of count := ok count (count + 1)`. All cells after `of` are changed at once, and in between nobody else sees them, whichever thread they are in. -/
+syntax (name := tsuUpdate) (docComment)? "tsu " &"update " tsuSig &" of " ident,+ (&" reads " ident,+)? (&" steps " num)? " := " term : command
 /-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
 kinds of things take the place of those that it uses: `tsu use http as https with net as tlsServer, connection as served`. -/
 syntax tsuInstead := ident " as " ident
@@ -417,7 +416,7 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
       $(← term s!"(_root_.Sum.inr (), {old}, ())") $(← term s!"fun r => ({some' "r.1"}, r.2)"))
   let result := if steps.isSome then product [s!"({product' results} ⊕ _root_.Unit)", product (writeTypes.map (·.2))] else result
   if let some a := apart then
-    unless reads.isEmpty && writes.isEmpty do throwErrorAt a "another thread cannot use cells: they belong to the first one"
+    unless reads.isEmpty && writes.isEmpty do throwErrorAt a "nobody else could use these cells for as long as this calculates. Give it what it needs as a value, and let a `tsu update` put in what comes back"
     -- A part with this function as its only node, so that a thread has something to do.
     let work := name ++ ".apart"
     let outs' := if steps.isSome then outs ++ [("tooLong", "")] else outs
@@ -427,6 +426,9 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
   elabCommand (← `(set_option linter.unusedVariables false in
     public def $(mkIdentFrom x (x.getId ++ `run)) $binders* : $(← term result) := $inner))
   checked x ((← getCurrNamespace) ++ x.getId ++ `run)
+@[command_elab tsuUpdate] def elabUpdate : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu update $sig:tsuSig of $ws,* $[reads $rs,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
+  elabFn (← `(tsu function $sig:tsuSig $[reads $rs,*]? writes $ws,* $[steps $steps]? := $body:term))
 
 @[command_elab tsuCell] def elabCell : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu cell $x:ident : $t:term := $init:term) := stx | throwUnsupportedSyntax
@@ -620,7 +622,7 @@ where whole (half : CommandElabM Unit) : CommandElabM Unit := do
     logInfoAt s (match found.ctxs[n]? with
       | some Γ => if Γ.isEmpty then "nothing" else unmarked (showCtx names Γ)
       | none => if n.startsWith "exit." then s!"it goes to `return {n.drop 5}`" else "nothing comes here")
-  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ if apart then prog.wrongApart (sharedOf l) body else []
+  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ if apart then prog.wrongApart body else []
   for p in problems do
     -- The first node that the message names is where it is.
     let place := (made.places.filterMap fun (n, s) => match p.splitOn n with | a :: _ :: _ => some (a.length, s) | _ => none)
@@ -684,7 +686,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
       let prog ← say new (progOf names l)
       let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
       let some body := (← say new (bodies names [.part n needs exits entry nodes apart])).head? | continue
-      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart (sharedOf l) body else []) do throwErrorAt new "with that, it does not fit: {readable p}"
+      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) do throwErrorAt new "with that, it does not fit: {readable p}"
     add i
 
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
@@ -814,7 +816,7 @@ def withoutLibuv : CommandElabM Unit := do
   if ← l.anyM fun i => isBroken i.name then return
   let names ← say x (namesOf l); let fns ← say x (fnSigs names l); let cells ← say x (cellsOf names l)
   let p ← say x (progOf names l)
-  let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns) (sharedOf l)
+  let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns)
   for e in problems do logErrorAt x (readable e)
   unless problems.isEmpty do return
   unless (readProg p.text).toOption == some p do throwErrorAt x "the graph would not come back from its text"

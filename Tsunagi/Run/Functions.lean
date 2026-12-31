@@ -83,12 +83,27 @@ def act {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Run P s :=
 def apart (part : Fin P.world.sigs.size) (goes : P.world.sigs[part].goes P.world.bases = true) (e : Env T P.world.sigs[part].needs) (here : Around P → Run P P.world.sigs[part])
     (w : Around P) : Run P P.world.sigs[part] :=
   .stop (.apart ⟨w.id, part, goes, e⟩) w fun x w => match x with | .inl d => .done (.ok (w, d)) | .inr () => here w
-/-- A function that uses cells. All that holds the cells is taken apart first, so that nobody else has them while it runs, and it can change them in place. Written with `w.all.cells` twice, a table in a cell would be copied each time. -/
-@[reducible, inline] def owning (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type u} (next : Did T f.sig → Around P → α) : α :=
+/-- A function that uses cells. -/
+def owns (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) : Run P f.sig :=
+  (ask (w.all.run f slots e)).bind fun x => .done (.ok ({ w with all := x.2 }, x.1))
+/-- The same, and what comes then. All that holds the cells is taken apart first, so that nobody else has them while it runs, and it can change them in place. Written with `w.all.cells` twice, a table in a cell would be copied each time. -/
+@[inline] def owning (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
+    Task (Ask P) (Around P) (Except (Around P) α) :=
   match w with
-  | ⟨epoll, ⟨cells, pools⟩, id, busy⟩ => match slots.open cells with
-    | (mine, others) => match f.run e mine with
-      | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, pools⟩, id, busy⟩
+  | ⟨epoll, ⟨own, pools, common⟩, id, busy⟩ => match Shared.place common slots with
+    | none => match slots.open own with
+      | (mine, others) => match f.run e mine with
+        | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, pools, common⟩, id, busy⟩
+    | some c => .call (.update c (f.within slots e)) fun
+      | .ok did => next did ⟨epoll, ⟨own, pools, common⟩, id, busy⟩
+      | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, pools, common⟩, id, busy⟩
+theorem owning_eq (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
+    owning f slots e w next = (owns f slots e w).andThen fun x => next x.2 x.1 := by
+  obtain ⟨epoll, ⟨own, pools, common⟩, id, busy⟩ := w
+  simp only [owning, owns, Shared.run]
+  cases Shared.place common slots with
+  | none => rfl
+  | some c => exact congrArg (Task.call _) (funext fun r => by cases r <;> rfl)
 /-- How it went with a letter: there, full or gone. -/
 def _root_.Tsunagi.Core.Queue.sent (q : Queue) (i : Nat) : Fin 3 → Did T (q.sending i)
   | 0 => (⟨(0 : Fin 3), ()⟩ : Did T (q.sending i)) | 1 => (⟨(1 : Fin 3), ()⟩ : Did T (q.sending i)) | 2 => (⟨(2 : Fin 3), ()⟩ : Did T (q.sending i))
@@ -99,9 +114,7 @@ def _root_.Tsunagi.Core.Queue.came (q : Queue) (i : Nat) (box : Handle) : Option
 def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs → Around P → Run P P.world.sigs[p]) {home : String} :
     {s : Sig} → Op P.world home s → Env T s.needs → Around P → Run P s
   | _, .act a, e, w => act a e w
-  | _, .fn f slots, e, w =>
-    let r := f.run e (slots.open w.all.cells).1
-    .done (.ok ({ w with all := ⟨slots.close r.2 (slots.open w.all.cells).2, w.all.pools⟩ }, r.1))
+  | _, .fn f slots, e, w => owns f slots e w
   | _, .call p, e, w => call p e w
   | _, .make i _, e, w => .done (.ok (w, P.world.states[i].make i e))
   | _, .open_ i _, e, w => .done (.ok (w, P.world.states[i].open i e))
@@ -246,6 +259,7 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
     | exit => exact congrArg (Task.stop _ w) (funext fun x => x.elim)
     | _ => refine congrArg (Task.stop _ w) (funext fun b => funext fun w => ?_); cases b <;> rfl
   | call p | apart p => cases other
+  | fn f slots => simp only [At.turn.node, does, owns, ask_bind, bind_assoc, andThen]; rfl
   | post i =>
     obtain ⟨to, data, _⟩ := e
     by_cases h : to.queue = i

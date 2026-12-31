@@ -58,7 +58,6 @@ BAD = [
  ("a name that Prometheus does not take", 'tsu counter größe "sizes"', 5, "only letters from a to z"),
  ("a name of every program", 'tsu gauge process.memory "memory"', 5, "for what every program has"),
  ("bounds that do not grow", 'tsu histogram packing "packing" below 10, 10', 5, "larger than the one before"),
- ("a counter from another thread", 'tsu counter orders "orders"\ntsu part f -> done apart\n  orders\n  return done', 7, ""),
  ("a level that is none", '\ntsu log accepted inof "accepted"', 6, "there is no level 'inof'"),
  ("to log at the level `off`", '\ntsu log accepted off "accepted"', 6, "there is no level 'off'"),
  ("a value that no line can show", 'structure A where\n  n : Nat\ntsu log accepted info "accepted" (id : nat,\n  a : A)', 8, "Shown A"),
@@ -74,7 +73,7 @@ BAD = [
  ("something open at the end of the program", 'tsu log accepted info "accepted"\ntsu part f (conn : connection) -> never\n  log.exit status=0', 7, "would leave open: conn"),
  ("a mistake in `tsu logged main`", 'tsu log accepted info "accepted" (id : nat)\ntsu part f -> done\n  return done\ntsu logged main\n  accepted\n  log.exit status=0', 9, "needs id: nat"),
  ("something after `tsu logged main`", 'tsu log accepted info "accepted"\ntsu part f -> done\n  return done\ntsu logged main\n  log.exit status=0\ndef a := 1', 10, "write this before `tsu main`"),
- ("to log in another thread", 'tsu log accepted info "accepted"\ntsu part f -> done apart\n  accepted\n  return done', 7, "Cells belong to the first thread"),
+ ("to log in another thread", 'tsu log accepted info "accepted"\ntsu part f -> done apart\n  accepted\n  return done', 7, "'tell', which only the first thread can do"),
  ("a call that nobody answers", C + "  grpc.receiveOne\n    | over => return done\n  return done", 8, "leaves 'call' (grpc.call) open"),
  ("a call that is answered twice", C + "  empty\n  grpc.reply\n  grpc.reply\n  return done", 10, "there is no 'call'"),
  ("a call that is over already", C + "  good\n  grpc.receiveOne\n    | over => grpc.finish; return done\n  grpc.finish\n  return done", 10, "there is no 'call'"),
@@ -98,10 +97,11 @@ BAD = [
  ("a duty in a pool", D + "tsu pool p of lib.call most 3", 14, "is not open in Linux"),
  ("a duty in a cell", D + "tsu cell c : lib.call := 1", 14, "only parts can have a lib.call"),
  ("a duty to another thread", D + "tsu part f (it : lib.call) -> ok apart\n  lib.answer\n  return ok", 14, "belongs to the tasks of the first thread"),
- ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "another thread cannot use cells"),
+ ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "nobody else could use these cells"),
+ ("an update of what is no cell", 'tsu update f -> ok of n := ok 1', 5, "there is no cell 'n'"),
+ ("an update that forgets the cell", 'tsu cell n : nat := 0\ntsu update f -> ok (m : nat) of n := ok n', 6, "Nat"),
  ("an outcome without `=>` over another one", 'tsu function g -> yes | no := yes\ntsu part f -> done\n  g\n    | no\n    | yes => print text="yes"\n  return done', 8, "`| no` has no `=>`, so it would do the same as `| yes` below it"),
  ("the same at the end of a line", 'tsu function g -> yes | no | other := yes\ntsu part f -> done\n  g\n    | no |\n      other => return done\n  return done', 8, "`| no` has no `=>`"),
- ("a cell far below", 'tsu cell n : nat := 0\ntsu function get -> ok (n : nat) reads n := ok n\ntsu part g -> ok (n : nat)\n  get\n  return ok\ntsu part f -> ok (n : nat) apart\n  g\n  return ok', 11, "uses a cell"),
  ("a queue for what is open", 'tsu queue q of connection most 5', 5, "Only values can be sent"),
  ("a queue without room", 'tsu queue q of nat most 0', 5, "room for 1 to 1000000"),
  ("nobody asks whether an inbox is full", 'tsu queue q of nat most 5\ntsu part f (to : q.to) -> done\n  q.send data=1\n  return done', 7, "the outcomes ok, full, gone of `q.send` have no `|` line"),
@@ -113,7 +113,6 @@ BAD = [
  ("an inbox after it went to an actor", 'tsu queue q of nat most 5\ntsu part a (inbox : q.inbox) -> never apart\n  repeat\n    q.receive\ntsu part f (inbox : q.inbox) -> done\n  a.spawn\n  q.close\n  return done', 11, "inbox"),
  ("to spawn what gives something open", 'tsu part a (conn : connection) -> ok (conn : connection) apart\n  return ok\ntsu part f (conn : connection) -> done\n  a.spawn\n  return done', 8, "nobody would get it"),
  ("to spawn what is not apart", 'tsu part a -> done\n  print text="a"\n  return done\ntsu part f -> done\n  a.spawn\n  return done', 9, "`a` is not `apart`"),
- ("an actor with a cell", 'tsu queue q of nat most 5\ntsu cell n : nat := 0\ntsu function get -> ok (n : nat) reads n := ok n\ntsu part a (inbox : q.inbox) -> never apart\n  repeat\n    get\n    q.receive', 10, "uses a cell"),
  ("something after an actor that is called here", 'tsu queue q of nat most 5\ntsu part a (inbox : q.inbox) -> never apart\n  repeat\n    q.receive\ntsu part f (inbox : q.inbox) -> done\n  a\n  return done', 11, "this is never reached"),
  ("an actor with a listener", 'tsu queue q of nat most 5\ntsu part a (inbox : q.inbox, conn : listener) -> never apart\n  repeat\n    q.receive', 6, "'conn' (listener) cannot go to another thread"),
  ("anything that is open to another thread", 'tsu part f (conn : handle) -> done apart\n  close it=conn\n  return done', 5, "It can be anything that is open"),
@@ -281,6 +280,7 @@ tsu part c -> done
   a
   b
   return done"""),
+ ("a counter from another thread", 'tsu counter orders "orders"\ntsu part f -> done apart\n  orders\n  return done'),
  ("a duty, and one of a copy", D + "tsu use lib as other\ntsu main\n  lib.take n=1\n  other.take n=2 it=second\n  lib.answer\n  other.answer it=second\n  finish"),
  ("a library with two states", "tsu use counts as a\ntsu use counts as b\ntsu main\n  a.load name=\".a\"\n    | failed => exit status=1\n  b.load name=\".b\"\n    | failed => exit status=1\n  exit status=0"),
 ]
@@ -295,7 +295,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in [s[0] for s in SAYS]: return r.returncode == 0 and words in r.stdout, name, r.stdout
         if line is None: return r.returncode == 0 and not r.stdout, name, r.stdout
         return r.returncode != 0 and any(int(n) == line and words in m for n, m in errors), name, r.stdout + r.stderr
-    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else JSON if "tsu json " in t else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS + [(n, t, 0, l) for n, t, l in ONCE]] + [(n, HEAD + t, None, "") for n, t in GOOD]
+    cases = [(n, (CONFIG if re.search("tsu config|Secret|Port", t) else JSON if "tsu json " in t else SCHEDULE if re.search("tsu schedule|plan!", t) else LOG if "tsu log " in t else METRICS if re.search("tsu (counter|gauge|histogram) ", t) else RABBIT if "rmq." in t else REDIS if "redis." in t else GRPC if "grpc." in t else TLS if re.search("https|tlsServer|as tls", t) else HEAD) + t, l, w) for n, t, l, w in BAD + SAYS + [(n, t, 0, l) for n, t, l in ONCE]] + [(n, (METRICS if "tsu counter " in t else HEAD) + t, None, "") for n, t in GOOD]
     cases.append(("behind `private`", HEAD.replace("import Shared.Counts\n", "import Shared.Counts\nimport all Tsunagi.Check.Ctx\n", 1) + "tsu function f -> ok (o : outside) := ok ⟨⟩", 6, "out of nothing"))
     cases.append(("without `module`", "import Tsunagi\nopen Tsunagi\ntsu function f -> ok := ok" + MAIN, 4, "write `module`"))
     with concurrent.futures.ThreadPoolExecutor(3) as pool: results = list(pool.map(lambda c: one(c[0], *c[1]), enumerate(cases)))

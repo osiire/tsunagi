@@ -206,6 +206,10 @@ instance {α : Type} [Carried α] : Carried (Option α) where opens | some a => 
 opaque CrewPointed (job answer letter : Type) : NonemptyType
 def Crew (job answer letter : Type) : Type := (CrewPointed job answer letter).type
 instance {job answer letter : Type} : Nonempty (Crew job answer letter) := (CrewPointed job answer letter).property
+/-- A value that all threads share. It is only touched with a lock, by one function at a time. -/
+opaque CommonPointed (α : Type) : NonemptyType
+def Common (α : Type) : Type := (CommonPointed α).type
+instance {α : Type} : Nonempty (Common α) := (CommonPointed α).property
 /-- What a thread does. The table does not look into it: whoever starts a thread shows that this makes only calls that it may
 make, beginning with nothing open. Then `Threads.lean` says that nobody is in the way of anybody. -/
 structure Duty where
@@ -367,6 +371,10 @@ inductive Call : Type → Type 1
   | news {job answer letter : Type} (crew : Crew job answer letter) (bell : UInt32) : Call (List UInt32)
   /-- Like `hand`, but `what` is a job for somebody only when there is a letter in the inbox. The inbox itself goes with it. -/
   | park {job answer letter : Type} [Carried job] (crew : Crew job answer letter) (box : UInt32) (what : job) : Call UInt32
+  -- What is shared. This is memory with a lock.
+  | common {α : Type} (first : α) : Call (Common α)
+  /-- Puts what `f` makes of the value in its place, and gives the rest. In between nobody else sees it. `f` can only calculate, so nobody waits for anything while it has the lock. -/
+  | update {α β : Type} (common : Common α) (f : α → β × α) : Call β
   -- TLS. This is OpenSSL and not Linux: it changes a session, but touches nothing that is open. So what it says about
   -- the other side is believed, not proved.
   /-- From certificates as PEM. -/
@@ -422,7 +430,7 @@ stop the whole program (a read that waits), or touch what belongs to someone els
 whose number is in use again). A third kind would mix up what the other side gets: to begin with new bytes
 while old ones are pending, or to go on with others than those. -/
 def may (k : Kernel) : {α : Type} → Call α → Bool
-  | _, .crew .. | _, .thread _ | _, .enlist _ | _, .openBox .. | _, .post ..
+  | _, .crew .. | _, .thread _ | _, .enlist _ | _, .openBox .. | _, .post .. | _, .common _ | _, .update ..
   | _, .socket .. | _, .epollCreate | _, .now | _, .clock | _, .print _ | _, .output .. | _, .arguments | _, .environment _
   | _, .openInput | _, .pipe | _, .signals
   | _, .udp _ | _, .localSocket | _, .openTerminal | _, .setLimit .. | _, .confine | _, .system | _, .usage | _, .notices
@@ -539,7 +547,7 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .arguments, _ | _, .environment _, _ | _, .runnable _, _ | _, .list _, _ | _, .makeDir .., _ | _, .remove .., _ | _, .info .., _ | _, .move .., _
   | _, .resize .., _ | _, .setMode .., _ | _, .lock _, _ | _, .signal .., _
   | _, .peerAddress _, _ | _, .peerUser _, _ | _, .bindUdp .., _ | _, .windowSize _, _ | _, .setProcess _, _ | _, .setLimit .., _
-  | _, .thread _, _ | _, .post .., _ | _, .poll .., _ | _, .expect .., _ | _, .news .., _
+  | _, .thread _, _ | _, .post .., _ | _, .poll .., _ | _, .expect .., _ | _, .news .., _ | _, .common _, _ | _, .update .., _
   | _, .confine, _ | _, .system, _ | _, .usage, _ | _, .space _, _ | _, .watchDir .., _
   | _, .tlsTrust _, _ | _, .tlsIdentity .., _ | _, .tlsGreet _, _ | _, .tlsBegin .., _ | _, .tlsShake _, _ | _, .tlsOffer .., _ | _, .tlsAgreed _, _ | _, .tlsGive .., _ | _, .tlsTake _, _ | _, .tlsRead _, _ | _, .tlsWrite .., _ | _, .tlsEnd _, _ | _, .tlsJoin .., _ | _, .tlsLists _, _ | _, .tlsRevoked .., _ => some k
 
@@ -635,7 +643,7 @@ def errors : {α : Type} → Call α → List UInt32
   | _, .localSocket | _, .notices | _, .crew .. | _, .enlist _ => scarce
   | _, .thread _ => [EAGAIN, 12]  -- EAGAIN: too many
   | _, @Call.hand .. | _, @Call.nextJob .. | _, @Call.report .. | _, @Call.reports ..
-  | _, .openBox .. | _, .closeBox .. | _, .post .. | _, .poll .. | _, .expect .. | _, .news .. | _, @Call.park .. => []
+  | _, .openBox .. | _, .closeBox .. | _, .post .. | _, .poll .. | _, .expect .. | _, .news .. | _, @Call.park .. | _, .common _ | _, .update .. => []
   | _, .bindUdp .. => [13, 19, 22, 97, 98, 99]  -- EINVAL: it has a port already
   | _, .sendTo .. => [EAGAIN, EINTR, 1, 12, 13, 19, 22, 90, 97, 99, 105] ++ broken  -- EMSGSIZE; EINVAL: port 0; ENODEV: a wrong zone
   | _, .receiveFrom .. => [EAGAIN, EINTR, 12, 111]

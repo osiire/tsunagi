@@ -36,6 +36,8 @@ structure World where
   /-- Two threads: how many jobs they got, the sum of what they should answer, and what they have answered. -/
   crew : Option (Crew Load Load Nat × UInt32) := none
   boxes : List Box := []
+  /-- What lies in the shared value, and what it must be. -/
+  common : Option (Common (List Nat) × List Nat) := none
   /-- What `news` must say, and addresses of inboxes that were closed. -/
   news : List UInt32 := []
   old : List Nat := []
@@ -62,7 +64,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .openTerminal => "openTerminal" | _, .windowSize _ => "windowSize" | _, .rawOn _ => "rawOn" | _, .rawOff _ => "rawOff"
   | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
   | _, .crew .. => "crew" | _, .thread _ => "thread" | _, @Call.hand .. => "hand" | _, @Call.nextJob .. => "nextJob" | _, @Call.report .. => "report" | _, @Call.reports .. => "reports"
-  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, .post .. => "post" | _, .poll .. => "poll" | _, .expect .. => "expect" | _, .news .. => "news" | _, @Call.park .. => "park"
+  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, .post .. => "post" | _, .poll .. => "poll" | _, .expect .. => "expect" | _, .common _ => "common" | _, .update .. => "update" | _, .news .. => "news" | _, @Call.park .. => "park"
   | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
   | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
 
@@ -293,6 +295,22 @@ def beginThreads (broken : Nat) : Test Unit := do
     if let some bell := (← get).mine.back? then ask broken (.thread ⟨twice crew bell⟩)
 
 def count (key : String) (n : Nat := 1) : Test Unit := modify fun w => { w with seen := (key, ((w.seen.lookup key).getD 0) + n) :: w.seen.filter (·.1 != key) }
+/-- A function gets just what the one before has left, and its answer comes back. -/
+def together (broken : Nat) : Test Unit := do
+  let w ← get
+  match w.common with
+  | none =>
+    let .ok c ← (Call.common [1]).run | fail "common has an error"
+    modify fun w => { w with common := some (c, [1]) }
+  | some (c, l) =>
+    let n ← IO.rand 0 1000
+    let f (l : List Nat) := (l.sum + n, (n :: l).take 9)
+    let call := Call.update c f
+    let .ok a ← call.run | fail "update has an error"
+    let right := if broken == 27 then l.sum else (f l).1
+    if a != right then fail s!"update gives {a}, but it must be {right}"
+    modify fun w => { w with common := some (c, (f l).2) }
+    count "update ok"
 def change (box : UInt32) (f : Box → Box) : Test Unit := modify fun w => { w with boxes := w.boxes.map fun b => if b.fd == box then f b else b }
 /-- A letter for this address, which must have this answer. -/
 def send (broken : Nat) (crew : Crew Load Load Nat) (to : Nat) : Test Unit := do
@@ -361,6 +379,7 @@ def threads (broken : Nat) : Test Unit := do
   let w ← get
   let some (crew, bell) := w.crew | return
   if (← IO.rand 0 1) == 0 then boxes broken; return
+  if (← IO.rand 0 9) == 0 then together broken; return
   if (← IO.rand 0 1) == 0 then
     -- What can go is rare among all that is open.
     let can := w.mine.filter fun fd => w.k.is fd fun o => o.phase.portable && (broken == 22 || !o.watched)

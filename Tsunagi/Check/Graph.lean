@@ -446,6 +446,15 @@ theorem Slot.close_open : {Γ : Ctx} → {t : Ty} → (s : Slot Γ t) → (e : E
   | _, _, .here, (_, _) => rfl
   | (_, _) :: _, _, .skip s, (_, rest) => by simp [Slot.open, Slot.close, s.close_open rest]
 
+/-- Whether these are among those that `common` marks, by their place. The first says it for all of them, see `RawProg.common`. -/
+def Slot.among : {Γ : Ctx} → {t : Ty} → Slot Γ t → List Bool → Bool
+  | _, _, .here, b :: _ => b
+  | (_, _) :: _, _, .skip s, _ :: l => s.among l
+  | _, _, _, [] => false
+def Slots.among {all Γ : Ctx} : Slots all Γ → List Bool → Bool
+  | .done, _ => false
+  | .more slot _, l => slot.among l
+
 /-- **A function changes no cell but its own**: what it gives is in its cells afterwards, and the others are
 as they were. -/
 theorem Slots.open_close : {all Γ : Ctx} → (s : Slots all Γ) → (new : Env T Γ) → (e : Env T s.rest) →
@@ -736,6 +745,8 @@ structure Prog (T : Types) where
   plain : world.sigs[main] = mainSig far
   /-- How many threads there are for what is done `apart`. With 0, it is done by the first one. -/
   threads : Nat := 0
+  /-- Which cells other threads use too, by their place in `world.cells`. -/
+  common : List Bool := []
 
 /-- **From node to node, nothing open is lost or doubled**: what an operation took and what was left are
 all that was there, and the next node has exactly the results and what was left. -/
