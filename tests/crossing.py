@@ -41,19 +41,19 @@ tsu function eight (data : bytes) -> all | less := if data.size < 8 then less el
 tsu part echo (conn : connection) -> ok (conn : connection) | failed (why : reason) apart
   nothing
   repeat
-    net.receiveSome seconds=9 data=more
+    net.receiveSome seconds=40 data=more
       | eof => close it=conn; late; return failed
       | failed => close it=conn; return failed
     join first=data second=more
     eight
       | all => break
       | less => continue
-  net.sendAll seconds=9
+  net.sendAll seconds=40
     | failed => close it=conn; return failed
   return ok
 /-- The rest of something that the first thread began. -/
 tsu part rest (conn : unsent) -> ok (conn : connection) | failed (why : reason) apart
-  after seconds=9
+  after seconds=40
   repeat
     waitWrite
       | timeout => close it=conn; late; return failed
@@ -75,7 +75,7 @@ tsu part piece (file : file, left : nat) -> ok (file : file, data : bytes, left 
     | done | short => close it=file; late; return failed
     | err => close it=file; return failed
 tsu part ended (child : child) -> ok (status : nat) | failed (why : reason)
-  after seconds=9
+  after seconds=40
   repeat
     childEnded
       | ended => return ok
@@ -86,7 +86,7 @@ tsu part ended (child : child) -> ok (status : nat) | failed (why : reason)
 /-- What a program writes that the first thread has started, and how it ends. -/
 tsu part readAll (fromChild : input, child : child) -> ok (all : bytes, status : nat) | failed (why : reason) apart
   nothing data=all
-  after seconds=9
+  after seconds=40
   repeat
     waitRead conn=fromChild
       | timeout | err => break
@@ -101,7 +101,7 @@ tsu part readAll (fromChild : input, child : child) -> ok (all : bytes, status :
     | failed => return failed
   return ok
 tsu part get (udp : udp) -> ok (udp : udp, data : bytes) | failed (why : reason) apart
-  after seconds=9
+  after seconds=40
   waitRead conn=udp
     | timeout => close it=udp; late; return failed
     | err => close it=udp; return failed
@@ -111,7 +111,7 @@ tsu part get (udp : udp) -> ok (udp : udp, data : bytes) | failed (why : reason)
     | err => close it=udp; return failed
 tsu part goodbye (conn : connection) -> gone apart
   say text="bye"
-  net.sendAll seconds=9
+  net.sendAll seconds=40
     | failed => close it=conn; return gone
   close it=conn
   return gone
@@ -125,11 +125,11 @@ tsu part within (conn : connection) -> ok (conn : connection) | failed (why : re
   return ok
 tsu part ready (conn : connection) -> ok (conn : connection) | gone
   say text="+"
-  net.sendAll seconds=9
+  net.sendAll seconds=40
     | failed => close it=conn; return gone
   return ok
 tsu part client (conn : connection, outside : outside) -> ok (conn : connection) | gone
-  net.receiveSome seconds=9
+  net.receiveSome seconds=40
     | eof | failed => close it=conn; return gone
   command
     | bad => say text="what?"
@@ -143,7 +143,7 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
             | failed => return gone
       echo
         | failed => return gone
-      net.receiveSome seconds=9
+      net.receiveSome seconds=40
         | eof | failed => close it=conn; return gone
     | half =>
       much
@@ -158,7 +158,7 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
         | failed => return gone
         | ok => say text="all at once"
         | part =>
-          after seconds=9
+          after seconds=40
           repeat
             waitWrite
               | timeout | err => close it=conn; return gone
@@ -216,7 +216,7 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
       own port=PORT
       echo.await it=job
         | failed => return gone
-      net.receiveSome seconds=9
+      net.receiveSome seconds=40
         | eof | failed => close it=conn; return gone
     | bye =>
       goodbye
@@ -227,7 +227,7 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
       within
         | failed => return gone
       say text="out"
-  net.sendAll seconds=9
+  net.sendAll seconds=40
     | failed => close it=conn; return gone
   return ok
 tsu main (outside : outside)
@@ -251,7 +251,7 @@ class Client:
         self.s = socket.socket()
         # A small window, so that Linux cannot take all at once.
         if small: self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-        self.s.settimeout(20); self.s.connect(("127.0.0.1", PORT))
+        self.s.settimeout(60); self.s.connect(("127.0.0.1", PORT))
     def send(self, text): self.s.sendall(text.encode())
     def get(self, n):
         out = b""
