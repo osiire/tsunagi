@@ -1,13 +1,13 @@
 #!/bin/sh
 # Compares the table with the newest kernels of other systems, in virtual machines: `real.sh` there, then 24 more seeds.
-# `vm.sh SYSTEM...`, by default `ubuntu:stonking fedora:45 amazon:6.18`; also what is not released yet, such as `fedora:rawhide`.
+# `vm.sh SYSTEM...`, by default `ubuntu:stonking fedora:45 amazon:6.12 amazon:6.18`; also what is not released yet, such as `fedora:rawhide`.
 # For `amazon`, which is Amazon Linux 2023, the version is that of the kernel. The 24 seeds run on XFS there.
 # Not part of `tests/all.sh`. Needs KVM, ssh, curl, python3 and qemu-system-x86 qemu-utils genisoimage, but not root.
 # Images, 1 to 2 GB each, stay in CACHE (by default ~/.cache/tsunagi-vm). REAL: Real.lean, already compiled.
-# Each machine has 4 processors and 4 GB, and can only be reached from this computer. It is gone afterwards.
+# Each machine has 4 processors and 4 GB, all run at once, and each can only be reached from this computer. It is gone afterwards.
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD; cache=${CACHE:-$HOME/.cache/tsunagi-vm}; low="nice -n 19 ionice -c3"
-[ $# -gt 0 ] || set -- ubuntu:stonking fedora:45 amazon:6.18
+[ $# -gt 0 ] || set -- ubuntu:stonking fedora:45 amazon:6.12 amazon:6.18
 for p in qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen curl python3; do command -v $p > /dev/null || { echo "FAIL no $p"; exit 1; }; done
 [ -w /dev/kvm ] || { echo "FAIL /dev/kvm cannot be used"; exit 1; }
 mkdir -p "$cache" && d=$(mktemp -d "$cache/run.XXXXXX") || exit 1

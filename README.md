@@ -227,7 +227,7 @@ The proofs use only the three usual axioms of Lean.
 
 ## How to build it
 
-It needs Linux 7.0 or later on x86-64 (6.18 also does, but [without `confine`](Tsunagi/Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
+It needs Linux 7.0 or later on x86-64 (6.12 and 6.18 also do, but [without `confine`](Tsunagi/Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). `lake` comes with Lean, whose version is in `lean-toolchain`.
 
     lake build                          # checks the proofs, and builds the library
     (cd programs && lake build memo)    # makes programs/.lake/build/bin/memo

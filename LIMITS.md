@@ -18,7 +18,7 @@
 
 ## Linux
 
-- Only 7.0 and later, and 6.18 without `confine`, which always fails there. Other kernels before 7.0 were not tried. Only x86-64 is tried.
+- Only 7.0 and later, and 6.12 and 6.18 without `confine`, which always fails there. Other kernels before 7.0 were not tried. Only x86-64 is tried.
 - There is no shared memory, no `sendfile`, and no way to change the owner or the time of a file.
 - `write` to the standard output waits if the reader is slow, and all tasks wait with it.
 - `log` (`Tsunagi.Log`) writes to the standard output only. It makes no files of its own and does not cut or remove old ones: that is for systemd, Docker or whoever reads. What still waits is lost if the program is killed or breaks down. A line can be missing with nobody saying so if writing failed and nothing was logged after that.
