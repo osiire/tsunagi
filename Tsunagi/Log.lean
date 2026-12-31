@@ -385,7 +385,7 @@ structure State where
   lines : Nat := 0
   /-- Lines that came after there was no more room. Until the next piece is taken, all others are lost too, so that they are missing at one place. -/
   lost : Nat := 0
-  /-- Lines that another thread writes just now. `none`: nobody writes. So two never write at once. -/
+  /-- Lines that another thread writes just now, with those of which it only says that they are missing: if that is not written, nobody knows of them. `none`: nobody writes. So two never write at once. -/
   away : Option Nat := none
   /-- Lines of which nobody knows whether they were written, since there was an error. -/
   unsure : Nat := 0
@@ -510,7 +510,7 @@ tsu function take (milliseconds : nat) -> some (data : bytes) | none | busy writ
   if state.away.isSome then busy state
   else if state.lines == 0 && state.lost == 0 then none state
   else let s := state.at milliseconds
-    some (s.piece milliseconds) { s with waiting := .empty, lines := 0, lost := 0, unsure := 0, away := Option.some (s.lines + s.unsure) }
+    some (s.piece milliseconds) { s with waiting := .empty, lines := 0, lost := 0, unsure := 0, away := Option.some (s.lines + s.lost + s.unsure) }
 /-- Nobody gets a piece while another one is being written, so the pieces are written one after the other. -/
 theorem take_alone (s : State) (milliseconds : Nat) (data : ByteArray) (h : (take.run milliseconds s).1 = .inl (data, ())) : s.away = none ∧ (take.run milliseconds s).2.1.1.away ≠ none := by
   simp only [take.run] at h ⊢
