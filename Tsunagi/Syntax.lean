@@ -764,9 +764,15 @@ def canMakeMain (ref : Syntax) : CommandElabM Unit := do
   onlyChecked ref
   if (← getEnv).contains `main then throwErrorAt ref "there is a `main` already. Write `tsu without main` before `tsu main`, so that this can make it"
   unless (← known).any (·.name == "main") do throwErrorAt ref "there is no `tsu main` in the files that this one takes"
+/-- For the file that makes `main`: libuv, which the runtime of Lean has for `Std.Async`, does not begin, see `runtime.c`. If something in the program takes it, all stays as it is.
+What only Lean itself needs while it reads the file is not in the program, and does not count. -/
+def withoutLibuv : CommandElabM Unit := do
+  unless (← getEnv).header.modules.any fun m => (`Std.Internal.UV).isPrefixOf m.module && m.irPhases != .comptime do
+    elabCommand (← `(@[export $(mkIdent `tsunagi_without_libuv)] public def $(mkIdent `_root_.Tsunagi.Core.noLibuv) (x : _root_.Unit) : _root_.Unit := x))
 @[command_elab tsuByGraph] def elabByGraph : CommandElab := fun stx => do
   canMakeMain stx
   elabCommand (← `(public def $(mkIdent `_root_.main) : _root_.IO _root_.UInt32 := $(mkIdent `_root_.tsuMain)))
+  withoutLibuv
 @[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
   onlyChecked x
@@ -797,5 +803,6 @@ def canMakeMain (ref : Syntax) : CommandElabM Unit := do
   let name := if (← getEnv).contains `tsuWithoutMain then `tsuMain else `main
   elabCommand (← `(public def $(mkIdent name) : _root_.IO _root_.UInt32 :=
     _root_.Tsunagi.Core.serveText $t $f $(← term (ctxText cells)) $init $g))
+  if name == `main then withoutLibuv
 end Tsunagi.Core
 end

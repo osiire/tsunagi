@@ -71,6 +71,7 @@ run typedjson python3 -B tests/typedjson.py
 run refuse python3 -B tests/refuse.py
 run released python3 -B tests/released.py 18305
 run places python3 -B tests/places.py
+run threads python3 -B tests/threads.py
 run tasks python3 -B tests/network.py 18236
 run store python3 -B tests/store.py "$MADE/store" 18235
 for t in sizes limited names watch status meter mirror; do run $t python3 -B tests/tools.py "$MADE" $t 18234; done
