@@ -64,7 +64,9 @@ structure Now where
 def Now.set (s : Now) (name : String) (text : Option String) : Now :=
   let new := record name text
   let size (t : Option String) := match t with | some t => (record name (some t)).size | none => 0
-  { table := s.table.change name text, queue := s.queue ++ new, asked := s.asked + 1, live := s.live + size text - size s.table[name]? }
+  -- The old text is looked up before the table changes. If somebody still needs the old table afterwards, Lean copies all of it, for each line.
+  let live := s.live + size text - size s.table[name]?
+  { table := s.table.change name text, queue := s.queue ++ new, asked := s.asked + 1, live }
 def Now.one (s : Now) (line : String) : Now × String :=
   match line.splitOn " " with
   | ["get", x] => (s, match s.table[x]? with | some t => s!"is {t}\n" | none => "none\n")
