@@ -26,6 +26,27 @@ tsu part answerer -> never
     reply
     sendTo
       | ok | again | err => continue
+tsu part visit (conn : connection) -> done
+  noDelay
+    | err => close it=conn; return done
+  keepAlive seconds=60
+    | err => close it=conn; return done
+  peerUser
+    | err =>
+      peerAddress
+        | err => close it=conn; return done
+      report
+      net.sendAll seconds=5
+        | failed => close it=conn; return done
+      net.receiveSome seconds=5
+        | got | eof => close it=conn; return done
+        | failed => close it=conn; return done
+    | ok => close it=conn; return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   ticker.spawn
   answerer.spawn
@@ -37,23 +58,10 @@ tsu main
     | err => close it=socket; exit status=1
   listen queue=9
     | err => close it=socket; exit status=1
-  serve most=9
-    | err => close it=socket; exit status=1
-  noDelay
-    | err => close it=conn; finish
-  keepAlive seconds=60
-    | err => close it=conn; finish
-  peerUser
-    | err =>
-      peerAddress
-        | err => close it=conn; finish
-      report
-      net.sendAll seconds=5
-        | failed => close it=conn; finish
-      net.receiveSome seconds=5
-        | got | eof => close it=conn; finish
-        | failed => close it=conn; finish
-    | ok => close it=conn; finish
+  repeat
+    door.next most=9
+      | over | failed => exit status=1
+    guest.spawn
 '''.replace("PORT", str(PORT))
 # Its argument says where to listen, for TCP and UDP: an address, or `all`.
 SIX = '''tsu function place (arguments : texts) -> all | one (text : text) := match arguments with | [a] => if a == "all" then all else one a | _ => all
@@ -77,6 +85,20 @@ tsu part hear (address : address) -> never
     sendTo
       | ok | again => continue
       | err => sayWhy; continue
+tsu part visit (conn : connection) -> done
+  peerAddress
+    | err => close it=conn; return done
+  begin
+  reply
+  net.sendAll seconds=5
+    | failed => close it=conn; return done
+  close it=conn
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   arguments
     | err => exit status=2
@@ -90,20 +112,25 @@ tsu main
     | all =>
       net.listenForAll port=PORT
         | failed => sayWhy; exit status=1
-  serve most=9
-    | err => close it=socket; exit status=1
-  peerAddress
-    | err => close it=conn; finish
-  begin
-  reply
-  net.sendAll seconds=5
-    | failed => close it=conn; finish
-  close it=conn
-  finish
+  repeat
+    door.next most=9
+      | over | failed => exit status=1
+    guest.spawn
 '''.replace("PORT", str(PORT))
 # Its arguments are its name, which everybody hears who connects, how to listen, and where.
 SHARED = '''tsu function place (arguments : texts) -> shared (name : text, text : text) | alone (name : text, text : text) | bad := match arguments with | [name, "shared", a] => shared name a | [name, _, a] => alone name a | _ => bad
 tsu function bytesOf (name : text) -> ok (data : bytes) := ok name.toUTF8
+tsu part visit (conn : connection, name : text) -> done
+  bytesOf
+  net.sendAll seconds=5
+    | failed => close it=conn; return done
+  close it=conn
+  return done
+tsu part guest (conn : connection, seat : door.seat, name : text) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   arguments
     | err => exit status=2
@@ -119,13 +146,10 @@ tsu main
         | bad => exit status=2
       net.listenAt
         | failed => exit status=1
-  serve most=99
-    | err => close it=socket; exit status=1
-  bytesOf
-  net.sendAll seconds=5
-    | failed => close it=conn; finish
-  close it=conn
-  finish
+  repeat
+    door.next most=99
+      | over | failed => exit status=1
+    guest.spawn
 '''
 def shared(d):
     def start(name, how, host): p = subprocess.Popen([d + "/shared", name, how, f"{host}:{PORT}"]); time.sleep(.3); return p

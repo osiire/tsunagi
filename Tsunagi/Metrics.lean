@@ -168,7 +168,7 @@ structure Process where
   milliseconds : Option Nat := none
   /-- The bytes of memory now, those that are asked for, and how much is open. -/
   now : Option (Nat × Nat × Nat) := none
-  /-- The connections of `serve` and `door`. -/
+  /-- The connections that `door` has let in. -/
   connections : Nat := 0
 
 /-- The names are those that programs in other languages have too, so that what others have made for them fits. -/
@@ -214,13 +214,12 @@ tsu part begin -> ok
   beganAt
   return ok
 
-tsu function unknown (connections : nat) -> ok (process : Process) reads door.guests := ok { connections := connections + guests }
+tsu function unknown -> ok (process : Process) reads door.guests := ok { connections := guests }
 tsu function withTime (process : Process, milliseconds : nat) -> ok (process : Process) := ok { process with milliseconds := some milliseconds }
 tsu function withNow (process : Process, memory : nat, asked : nat, opened : nat) -> ok (process : Process) := ok { process with now := some (memory, asked, opened) }
 tsu function written (process : Process) -> ok (text : text) reads state := ok (state.write process)
 /-- all numbers as Prometheus reads them, and what Linux says of this program -/
 tsu part page -> ok (text : text)
-  serving tasks=connections
   unknown
   usage memory=highest
     | ok => withTime

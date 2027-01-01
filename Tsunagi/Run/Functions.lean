@@ -69,13 +69,11 @@ abbrev Run (P : Prog T) (s : Sig) := Task (Ask P) (Around P) (Except (Around P) 
 
 /-- An operation of Linux, or something of the machine. -/
 def act {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Run P s :=
-  (ask (perform w.epoll w.id w.busy a e)).bind fun
+  (ask (perform w.epoll w.id a e)).bind fun
     | .did d => .done (.ok (w, d))
     | .wait u ready timeout => .stop (.wait u) w fun b w => .done (.ok (w, if b then ready else timeout))
     -- Functions run only where there is an epoll.
     | .rest .. => .done (.error w)
-    | .count d => .stop .count w fun n w => .done (.ok (w, d n))
-    | .serve listener most c e => .stop (.serve listener most) w fun x w => .done (.ok (w, match x with | .inl x => c x | .inr x => e x))
     | .finish => .stop .finish w fun x => x.elim
     | .exit status => .stop (.exit status) w fun x => x.elim
 /-- Another thread does it, or `here` if there is none. -/
@@ -89,16 +87,16 @@ def owns (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs
 @[inline] def owning (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
     Task (Ask P) (Around P) (Except (Around P) α) :=
   match w with
-  | ⟨epoll, ⟨own, common⟩, id, busy⟩ => match Shared.place common slots with
+  | ⟨epoll, ⟨own, common⟩, id⟩ => match Shared.place common slots with
     | none => match slots.open own with
       | (mine, others) => match f.run e mine with
-        | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, common⟩, id, busy⟩
+        | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, common⟩, id⟩
     | some c => .call (.update c f.writes (f.within slots e)) fun
-      | .ok did => next did ⟨epoll, ⟨own, common⟩, id, busy⟩
-      | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, common⟩, id, busy⟩
+      | .ok did => next did ⟨epoll, ⟨own, common⟩, id⟩
+      | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, common⟩, id⟩
 theorem owning_eq (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
     owning f slots e w next = (owns f slots e w).andThen fun x => next x.2 x.1 := by
-  obtain ⟨epoll, ⟨own, common⟩, id, busy⟩ := w
+  obtain ⟨epoll, ⟨own, common⟩, id⟩ := w
   simp only [owning, owns, Shared.run]
   cases Shared.place common slots with
   | none => rfl
@@ -171,8 +169,6 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .go a) => on { w with all } a
   | (all, .rest ..) => .done (.error { w with all })
   | (all, .wait u ready timeout) => .stop (.wait u) { w with all } fun b w => on w (if b then ready else timeout)
-  | (all, .count a) => .stop .count { w with all } fun n w => on w (a n)
-  | (all, .serve listener most c e) => .stop (.serve listener most) { w with all } fun x w => on w (match x with | .inl x => c x | .inr x => e x)
   | (all, .apart job back here) => .stop (.apart job) { w with all } fun x w => on w (match x with | .inl d => back d | .inr () => here)
 
 
@@ -253,7 +249,7 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
     (block : Block P.world (P.world.homes part) (P.body part).ctxs (P.world.sigs[part]'part.2).outs Γ) (left : Env T block.rest)
     (stack : Stack P (P.world.sigs[part]'part.2)) {s : Sig} (op : Op P.world (P.world.homes part) s) (e : Env T s.needs) (same : s = block.sig) (whole)
     (self : At P) (other : calls op = false) :
-    (ask (At.turn.node w.epoll w.id w.busy w.all self block left stack op e same whole)).bind (rest n w) =
+    (ask (At.turn.node w.epoll w.id w.all self block left stack op e same whole)).bind (rest n w) =
       (does call op e w).andThen fun x => turns n x.1 ((same ▸ x.2 : Did T block.sig).go block left stack) := by
   cases op with
   | act a =>
@@ -275,7 +271,7 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
   | receiveBy i => exact congrArg (Task.stop _ w) (funext fun x => funext fun w => by cases x <;> rfl)
   | whenRead f slots kind =>
     obtain ⟨h, e⟩ := e
-    obtain ⟨epoll, all, id, busy⟩ := w
+    obtain ⟨epoll, all, id⟩ := w
     cases epoll with
     | none => rfl
     | some epoll =>
@@ -308,7 +304,7 @@ theorem graph_turns (n : Nat) : ∀ (m : Nat) (p : Fin P.world.sigs.size) (t : G
     | node i =>
       rw [show cost (n + 1) + m = (cost n + (cost n + m)) + 1 by simp only [cost]; omega, turns_eq]
       show Le ((node (enter (graph n)) (graph n p) i env w).andThen _)
-        ((ask (At.turn.node w.epoll w.id w.busy w.all ⟨p, .node i, env, stack⟩ ((P.body p).block i) (((P.body p).block i).take.run env).2 stack ((P.body p).block i).op (((P.body p).block i).take.run env).1 rfl ((P.body p).block i).whole)).bind _)
+        ((ask (At.turn.node w.epoll w.id w.all ⟨p, .node i, env, stack⟩ ((P.body p).block i) (((P.body p).block i).take.run env).2 stack ((P.body p).block i).op (((P.body p).block i).take.run env).1 rfl ((P.body p).block i).whole)).bind _)
       unfold node nodeOf follow
       generalize (⟨p, .node i, env, stack⟩ : At P) = self
       generalize (P.body p).block i = block
@@ -316,7 +312,7 @@ theorem graph_turns (n : Nat) : ∀ (m : Nat) (p : Fin P.world.sigs.size) (t : G
       have key : ∀ {s : Sig} (op : Op P.world (P.world.homes p) s) (e : Env T s.needs) (same : s = block.sig) (whole),
           Le ((does (enter (graph n)) op e w).andThen fun x =>
               (graph n p (block.next (same ▸ x.2 : Did T block.sig).outcome).target ((block.next (same ▸ x.2 : Did T block.sig).outcome).fits.run ((same ▸ x.2 : Did T block.sig).env.renameJoin block.name (block.take.run env).2)) x.1).andThen fun x => back m x.1 stack x.2)
-            ((ask (At.turn.node w.epoll w.id w.busy w.all self block (block.take.run env).2 stack op e same whole)).bind (rest (cost n + (cost n + m)) w)) := by
+            ((ask (At.turn.node w.epoll w.id w.all self block (block.take.run env).2 stack op e same whole)).bind (rest (cost n + (cost n + m)) w)) := by
         intro s op e same whole
         cases h : calls op
         · rw [node_turn (enter (graph n)) _ w block _ stack op e same whole self h]
@@ -324,14 +320,14 @@ theorem graph_turns (n : Nat) : ∀ (m : Nat) (p : Fin P.world.sigs.size) (t : G
         · cases op with
           | call p' =>
             refine Le.trans (Le.andThen (.refl _) fun x => ih m ..) ?_
-            exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack)
+            exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole h) stack)
           | apart p' goes ends =>
             refine .stop _ _ fun x w => ?_
             cases x with
             | inl d => exact (ih m ..).trans (turns_mono (by omega) ..)
             | inr =>
               refine Le.trans (Le.andThen (.refl _) fun x => ih m ..) ?_
-              exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack)
+              exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole h) stack)
           | _ => cases h
       exact key block.op _ rfl _
 
@@ -348,14 +344,14 @@ theorem turns_graph (n : Nat) : ∀ (p : Fin P.world.sigs.size) (t : Goal p) (en
       unfold back; rcases stack.leave ⟨e, env⟩ with _ | _ | _ <;> exact .refl _
     | node i =>
       rw [turns_eq]
-      show Le ((ask (At.turn.node w.epoll w.id w.busy w.all ⟨p, .node i, env, stack⟩ ((P.body p).block i) (((P.body p).block i).take.run env).2 stack ((P.body p).block i).op (((P.body p).block i).take.run env).1 rfl ((P.body p).block i).whole)).bind _)
+      show Le ((ask (At.turn.node w.epoll w.id w.all ⟨p, .node i, env, stack⟩ ((P.body p).block i) (((P.body p).block i).take.run env).2 stack ((P.body p).block i).op (((P.body p).block i).take.run env).1 rfl ((P.body p).block i).whole)).bind _)
         ((node (enter (graph n)) (graph n p) i env w).andThen _)
       unfold node nodeOf follow
       generalize (⟨p, .node i, env, stack⟩ : At P) = self
       generalize (P.body p).block i = block
       rw [andThen_assoc]
       have key : ∀ {s : Sig} (op : Op P.world (P.world.homes p) s) (e : Env T s.needs) (same : s = block.sig) (whole),
-          Le ((ask (At.turn.node w.epoll w.id w.busy w.all self block (block.take.run env).2 stack op e same whole)).bind (rest n w))
+          Le ((ask (At.turn.node w.epoll w.id w.all self block (block.take.run env).2 stack op e same whole)).bind (rest n w))
             ((does (enter (graph n)) op e w).andThen fun x =>
               (graph n p (block.next (same ▸ x.2 : Did T block.sig).outcome).target ((block.next (same ▸ x.2 : Did T block.sig).outcome).fits.run ((same ▸ x.2 : Did T block.sig).env.renameJoin block.name (block.take.run env).2)) x.1).andThen fun x => back (n + 1) x.1 stack x.2) := by
         intro s op e same whole
@@ -491,7 +487,7 @@ theorem right_of {n : Nat} {β : Fin n → Type u} {all : Array (Sigma β)} (h :
 /-- A block of its edges, which say nothing of `take`. In `Way` the type of each edge does, and Lean would look at that again for each. -/
 def blockOf {W : World T} {home : String} {ctxs : Array Ctx} {outs : List (String × Ctx)} {Γ : Ctx} {s : Sig} {rest : Ctx} (op : Op W home s) (take : Take Γ s.needs rest) (name : String → String)
     (next : List (Sigma fun i : Fin s.outs.length => Edge ctxs outs ((s.outs.get i).2.rename name ++ rest))) (right : next.map (fun x => (x.1 : Nat)) = List.range s.outs.length)
-    (closed : (s.outs.isEmpty || op.forks) = true → rest.noRes = true) (whole : op.wholeTask = true → outs.isEmpty = true) : Block W home ctxs outs Γ :=
+    (closed : s.outs.isEmpty = true → rest.noRes = true) (whole : op.wholeTask = true → outs.isEmpty = true) : Block W home ctxs outs Γ :=
   have len : next.length = s.outs.length := by simpa using congrArg List.length right
   { op, take, name, closed, whole, needs := take.needsPlan, left := take.leftPlan
     next := ⟨⟨next.map fun x => ⟨x.1, Edge.way _ _ _ x.2⟩⟩, by simpa using len, right_of (by simpa [Function.comp_def, len] using right)⟩ }
@@ -622,8 +618,6 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | report r => cases h with | none => exact .none _ _ _ | same => exact .report { w with all } r
         | rest => cases h <;> exact .none _ _ _
         | wait u a b => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.wait u) (fun x => if x then a else b) h
-        | count a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .count a h
-        | serve l m c e => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.serve l m) (fun x => match x with | .inl x => c x | .inr x => e x) h
         | apart job back here => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.apart job) (fun x => match x with | .inl d => back d | .inr () => here) h
 
 

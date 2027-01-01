@@ -345,14 +345,14 @@ tsu part ended -> never
   asks.open
   counter.spawn total=0
   finish
--- `serving` is only in the first thread, so these stay there.
+-- `nameProcess` is only in the first thread, so these stay there.
 tsu part sleeper -> never
-  serving
+  nameProcess name="here"
   repeat
     after seconds=60
     sleepUntil
 tsu part short (n : nat) -> done
-  serving
+  nameProcess name="here"
   say
   print
   return done
@@ -373,15 +373,23 @@ tsu part brief -> never
   print text="end\\n"
   finish
 -- Also who serves, and the clients, are over with `main`.
-tsu part server (port : nat) -> never
-  net.listenOn
-    | failed => exit status=3
-  serve most=5
-    | err => close it=socket; exit status=4
+tsu part guest (conn : connection) -> done
   after seconds=60
   sleepUntil
   close it=conn
-  finish
+  return done
+tsu part server (port : nat) -> never
+  net.listenOn
+    | failed => exit status=3
+  -- Not with `door`, which `tsu functions` cannot make yet.
+  repeat
+    after seconds=60
+    waitRead conn=socket
+      | timeout | err => close it=socket; exit status=4
+    accept
+      | again => continue
+      | err => close it=socket; exit status=4
+    guest.spawn
 tsu part served (port : nat) -> never
   server.spawn
   afterMilliseconds milliseconds=600

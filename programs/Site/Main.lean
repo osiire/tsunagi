@@ -664,6 +664,104 @@ tsu part onOldTickets (conn : http.owing, request : bytes) -> done
     | failed => return done
   return done
 
+tsu part visit (conn : connection) -> done
+  http.readHead seconds=2
+    | tooLong => http.refuse status=431 body="too long\n"; return done
+    | late => http.answer status=408 body="too slow\n"; return done
+    | gone => close it=conn; return done
+  startsWith data=request start="GET /"
+    | no => http.answer status=405 body="only GET\n"; return done
+  startsWith data=request start="GET /manuals/"
+    | yes => onManuals; return done
+  startsWith data=request start="GET /drivers/"
+    | yes => onDrivers; return done
+  startsWith data=request start="GET /press/"
+    | yes => onPress; return done
+  startsWith data=request start="GET /catalog/"
+    | yes => onCatalog; return done
+  startsWith data=request start="GET /pictures/"
+    | yes => onPictures; return done
+  startsWith data=request start="GET /orders/"
+    | yes => onOrders; return done
+  startsWith data=request start="GET /invoices/"
+    | yes => onInvoices; return done
+  startsWith data=request start="GET /handbook/"
+    | yes => onHandbook; return done
+  startsWith data=request start="GET /forms/"
+    | yes => onForms; return done
+  startsWith data=request start="GET /minutes/"
+    | yes => onMinutes; return done
+  startsWith data=request start="GET /admin/audit/"
+    | yes => onAudit; return done
+  startsWith data=request start="GET /admin/backups/"
+    | yes => onBackups; return done
+  startsWith data=request start="GET /admin/keys/"
+    | yes => onKeys; return done
+  startsWith data=request start="GET /admin/rota/"
+    | yes => onRota; return done
+  startsWith data=request start="GET /salaries/"
+    | yes => onSalaries; return done
+  startsWith data=request start="GET /partner/prices/"
+    | yes => onPrices; return done
+  startsWith data=request start="GET /partner/contracts/"
+    | yes => onContracts; return done
+  startsWith data=request start="GET /partner/samples/"
+    | yes => onSamples; return done
+  startsWith data=request start="GET /counts/docs "
+    | yes => onDocsCounts; return done
+  startsWith data=request start="GET /counts/shop "
+    | yes => onShopCounts; return done
+  startsWith data=request start="GET /counts/staff "
+    | yes => onStaffCounts; return done
+  startsWith data=request start="GET /counts/admin "
+    | yes => onAdminCounts; return done
+  startsWith data=request start="GET /counts/partner "
+    | yes => onPartnerCounts; return done
+  startsWith data=request start="GET /counts/lost "
+    | yes => onLostCounts; return done
+  startsWith data=request start="GET /api/"
+    | yes => onApi; return done
+  startsWith data=request start="GET /tickets/"
+    | yes => onTickets; return done
+  startsWith data=request start="GET /stock/"
+    | yes => onStock; return done
+  startsWith data=request start="GET /admin/machines/"
+    | yes => onMachines; return done
+  startsWith data=request start="GET /search/"
+    | yes => onSearch; return done
+  startsWith data=request start="GET /weather/"
+    | yes => onWeather; return done
+  startsWith data=request start="GET /news/"
+    | yes => onNews; return done
+  startsWith data=request start="GET /me "
+    | yes => onMe; return done
+  startsWith data=request start="GET /counts/all "
+    | yes => onBothCounts; return done
+  startsWith data=request start="GET /health "
+    | yes => onHealth; return done
+  startsWith data=request start="GET /version "
+    | yes => onVersion; return done
+  startsWith data=request start="GET /contact "
+    | yes => onContact; return done
+  startsWith data=request start="GET /staff "
+    | yes => onStaffHome; return done
+  startsWith data=request start="GET /admin "
+    | yes => onAdminHome; return done
+  startsWith data=request start="GET /partner "
+    | yes => onPartnerHome; return done
+  startsWith data=request start="GET /manual "
+    | yes => onOldManual; return done
+  startsWith data=request start="GET /store "
+    | yes => onOldShop; return done
+  startsWith data=request start="GET /support "
+    | yes => onOldTickets; return done
+  http.answer status=404 body="not found\n"
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   docsCount.load name=".docs"
     | failed => exit status=1
@@ -679,97 +777,7 @@ tsu main
     | failed => exit status=1
   net.listenOn port=18080
     | failed => exit status=1
-  serve most=100
-    | err => close it=socket; exit status=1
-  http.readHead seconds=2
-    | tooLong => http.refuse status=431 body="too long\n"; finish
-    | late => http.answer status=408 body="too slow\n"; finish
-    | gone => close it=conn; finish
-  startsWith data=request start="GET /"
-    | no => http.answer status=405 body="only GET\n"; finish
-  startsWith data=request start="GET /manuals/"
-    | yes => onManuals; finish
-  startsWith data=request start="GET /drivers/"
-    | yes => onDrivers; finish
-  startsWith data=request start="GET /press/"
-    | yes => onPress; finish
-  startsWith data=request start="GET /catalog/"
-    | yes => onCatalog; finish
-  startsWith data=request start="GET /pictures/"
-    | yes => onPictures; finish
-  startsWith data=request start="GET /orders/"
-    | yes => onOrders; finish
-  startsWith data=request start="GET /invoices/"
-    | yes => onInvoices; finish
-  startsWith data=request start="GET /handbook/"
-    | yes => onHandbook; finish
-  startsWith data=request start="GET /forms/"
-    | yes => onForms; finish
-  startsWith data=request start="GET /minutes/"
-    | yes => onMinutes; finish
-  startsWith data=request start="GET /admin/audit/"
-    | yes => onAudit; finish
-  startsWith data=request start="GET /admin/backups/"
-    | yes => onBackups; finish
-  startsWith data=request start="GET /admin/keys/"
-    | yes => onKeys; finish
-  startsWith data=request start="GET /admin/rota/"
-    | yes => onRota; finish
-  startsWith data=request start="GET /salaries/"
-    | yes => onSalaries; finish
-  startsWith data=request start="GET /partner/prices/"
-    | yes => onPrices; finish
-  startsWith data=request start="GET /partner/contracts/"
-    | yes => onContracts; finish
-  startsWith data=request start="GET /partner/samples/"
-    | yes => onSamples; finish
-  startsWith data=request start="GET /counts/docs "
-    | yes => onDocsCounts; finish
-  startsWith data=request start="GET /counts/shop "
-    | yes => onShopCounts; finish
-  startsWith data=request start="GET /counts/staff "
-    | yes => onStaffCounts; finish
-  startsWith data=request start="GET /counts/admin "
-    | yes => onAdminCounts; finish
-  startsWith data=request start="GET /counts/partner "
-    | yes => onPartnerCounts; finish
-  startsWith data=request start="GET /counts/lost "
-    | yes => onLostCounts; finish
-  startsWith data=request start="GET /api/"
-    | yes => onApi; finish
-  startsWith data=request start="GET /tickets/"
-    | yes => onTickets; finish
-  startsWith data=request start="GET /stock/"
-    | yes => onStock; finish
-  startsWith data=request start="GET /admin/machines/"
-    | yes => onMachines; finish
-  startsWith data=request start="GET /search/"
-    | yes => onSearch; finish
-  startsWith data=request start="GET /weather/"
-    | yes => onWeather; finish
-  startsWith data=request start="GET /news/"
-    | yes => onNews; finish
-  startsWith data=request start="GET /me "
-    | yes => onMe; finish
-  startsWith data=request start="GET /counts/all "
-    | yes => onBothCounts; finish
-  startsWith data=request start="GET /health "
-    | yes => onHealth; finish
-  startsWith data=request start="GET /version "
-    | yes => onVersion; finish
-  startsWith data=request start="GET /contact "
-    | yes => onContact; finish
-  startsWith data=request start="GET /staff "
-    | yes => onStaffHome; finish
-  startsWith data=request start="GET /admin "
-    | yes => onAdminHome; finish
-  startsWith data=request start="GET /partner "
-    | yes => onPartnerHome; finish
-  startsWith data=request start="GET /manual "
-    | yes => onOldManual; finish
-  startsWith data=request start="GET /store "
-    | yes => onOldShop; finish
-  startsWith data=request start="GET /support "
-    | yes => onOldTickets; finish
-  http.answer status=404 body="not found\n"
-  finish
+  repeat
+    door.next most=100
+      | over | failed => exit status=1
+    guest.spawn

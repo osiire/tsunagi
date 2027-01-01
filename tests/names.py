@@ -21,20 +21,27 @@ LISTEN = f'''  net.listenOn port={PORT}
 MAIN = '''tsu part Tsunagi_not -> done
   send
   return done
-tsu main
-''' + LISTEN + '''  Tsunagi.serve most=1
-    | err => Tsunagi.close it=socket; Tsunagi.exit status=1
+tsu part visit (conn : Tsunagi.connection) -> done
   send
   close
   Tsunagi_not
   http.readHead seconds=2
-    | tooLong | late => http.answer status=400 body="bad"; Tsunagi.finish
-    | gone => Tsunagi.close it=conn; Tsunagi.finish
+    | tooLong | late => http.answer status=400 body="bad"; return done
+    | gone => Tsunagi.close it=conn; return done
   size
   Tsunagi.size data=request
   join
   http.answer status=200 body="still here"
-  Tsunagi.finish
+  return done
+tsu part guest (conn : Tsunagi.connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+tsu main
+''' + LISTEN + '''  repeat
+    door.next most=1
+      | over | failed => Tsunagi.exit status=1
+    guest.spawn
 '''
 ONE = {  # name: (text, whether it works, what Lean says)
  "own operation, what one gets": ("tsu function send -> ok (mine : nat) := ok 1\ntsu part f -> ok (mine : nat)\n  send\n  return ok", True, None),

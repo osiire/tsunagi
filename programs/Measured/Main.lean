@@ -71,6 +71,23 @@ tsu part forPrometheus -> never
   print text="the port for the metrics is in use\n"
   exit status=1
 
+tsu part visit (conn : connection) -> done
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => httpMetrics.refused; return done
+    now
+    answerTo
+      | over => httpMetrics.refused; return done
+    http.reply seconds=10
+      | over => elapsed; httpMetrics.answered; return done
+    elapsed
+    httpMetrics.answered
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   -- So that they are there from the beginning, and Prometheus sees the first one come.
   shop.ordersTaken.add size="small" amount=0
@@ -80,16 +97,7 @@ tsu main
   forPrometheus.spawn
   net.listenOn port=18095
     | failed => print text="the port is in use\n"; exit status=1
-  serve most=200
-    | err => close it=socket; exit status=1
-  http.welcome
   repeat
-    http.nextRequest idle=60 seconds=10
-      | over => httpMetrics.refused; finish
-    now
-    answerTo
-      | over => httpMetrics.refused; finish
-    http.reply seconds=10
-      | over => elapsed; httpMetrics.answered; finish
-    elapsed
-    httpMetrics.answered
+    door.next most=200
+      | over | failed => exit status=1
+    guest.spawn

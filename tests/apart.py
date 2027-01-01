@@ -158,17 +158,10 @@ tsu part inside -> ok (n : nat) | no apart
   same
     | ok => return ok
     | no => return no
-tsu main (outside : outside)
-  openSignals
-    | err => exit status=1
-  net.listenOn port=PORT
-    | failed => close it=signals; exit status=1
-  close it=signals
-  serve most=900
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection, outside : outside) -> done
   net.receiveSome seconds=5
-    | eof => close it=conn; finish
-    | failed => close it=conn; finish
+    | eof => close it=conn; return done
+    | failed => close it=conn; return done
   another
   command
     | fast => say text="now "
@@ -205,12 +198,27 @@ tsu main (outside : outside)
       mixing.spawn n=3
       receive most=9
         | got | again => results.receive data=n; results.close; numbers
-        | eof | err => results.close; close it=conn; finish
+        | eof | err => results.close; close it=conn; return done
     | bad => say text="what? "
   net.sendAll seconds=20
-    | failed => close it=conn; finish
+    | failed => close it=conn; return done
   close it=conn
-  finish
+  return done
+tsu part guest (conn : connection, seat : door.seat, outside : outside) -> done
+  visit
+  door.leave
+  return done
+
+tsu main (outside : outside)
+  openSignals
+    | err => exit status=1
+  net.listenOn port=PORT
+    | failed => close it=signals; exit status=1
+  close it=signals
+  repeat
+    door.next most=900
+      | over | failed => exit status=1
+    guest.spawn
 '''
 def program(threads, port):
     text = PROGRAM.replace("THREADS\n", threads).replace("PORT", str(port))

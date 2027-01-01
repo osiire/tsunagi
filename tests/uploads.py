@@ -68,28 +68,36 @@ tsu part client (conn : connection) -> done
       | over => return done
 end app
 tsu use app as safeApp with http as https, connection as served
-tsu main (outside : outside)
+"""  + ("""tsu part guest (conn : connection, seat : door.seat) -> done
+  app.client
+  door.leave
+  return done
+""" if not TLS else """tsu part guest (conn : connection, seat : door.seat, identity : identity) -> done
+  tlsServer.agree seconds=5
+    | failed => door.leave; return done
+  safeApp.client
+  door.leave
+  return done
+""") + """tsu main (outside : outside)
   placeOf text="shelf"
     | bad => exit status=8
   remember
   net.listenOn port=%d
     | failed => exit status=1
-""" % PORT + ("""  serve most=50
-    | err => close it=socket; exit status=1
-  app.client
-  finish
+""" % PORT + ("""  repeat
+    door.next most=50
+      | over | failed => exit status=1
+    guest.spawn
 """ if not TLS else """  loadFile name=".cert" data=certificate
     | missing | err => close it=socket; exit status=4
   loadFile name=".key" data=key
     | missing | err => close it=socket; exit status=4
   identityIn
     | bad => close it=socket; exit status=4
-  serve most=50
-    | err => close it=socket; exit status=1
-  tlsServer.agree seconds=5
-    | failed => finish
-  safeApp.client
-  finish
+  repeat
+    door.next most=50
+      | over | failed => exit status=1
+    guest.spawn
 """)
 def connect():
     s = socket.create_connection(("127.0.0.1", PORT)); s.settimeout(10); s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

@@ -25,6 +25,37 @@ tsu function told (body : bytes) -> ok (asks : httpsClient.Request, seconds : na
 tsu function shown (reply : httpsClient.Reply) -> ok (answer : http.Answer) := ok (json.Value.answer (.object [("status", reply.status), ("good", reply.good),
   ("headers", .object (reply.headers.map fun (k, v) => (k, .text v))), ("twice", .option ((reply.header "twice").map .text)), ("json", .option reply.json), ("body", (String.fromUTF8? reply.body).getD "?")]))
 tsu function notShown (text : text, kind : text) -> ok (answer : http.Answer) := ok (json.Value.answer (.object [(kind, text)]))
+tsu part visit (conn : connection, trust : trust) -> done
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=5
+      | over => return done
+    http.takeBody most=1000000 seconds=5
+      | over => return done
+    told
+      | bad => notShown text="?" kind="bad"; http.reply seconds=5
+        | over => return done
+        | next => continue
+      | clear =>
+        httpClient.ask request=asks seconds=2
+          | got => shown
+          | notAsked => notShown kind="notAsked"
+          | failed => notShown kind="failed"
+        http.reply seconds=5
+          | over => return done
+        continue
+    revocation.lookAgain
+    httpsClient.ask request=asks seconds=2
+      | got => shown
+      | notAsked => notShown kind="notAsked"
+      | failed => notShown kind="failed"
+    http.reply seconds=5
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat, trust : trust) -> done
+  visit
+  door.leave
+  return done
+
 tsu main (outside : outside)
   placeOf text="trust.pem"
     | bad => exit status=7
@@ -34,33 +65,10 @@ tsu main (outside : outside)
     | bad => exit status=7
   net.listenOn port=%d
     | failed => exit status=1
-  serve most=50
-    | err => close it=socket; exit status=1
-  http.welcome
   repeat
-    http.nextRequest idle=60 seconds=5
-      | over => finish
-    http.takeBody most=1000000 seconds=5
-      | over => finish
-    told
-      | bad => notShown text="?" kind="bad"; http.reply seconds=5
-        | over => finish
-        | next => continue
-      | clear =>
-        httpClient.ask request=asks seconds=2
-          | got => shown
-          | notAsked => notShown kind="notAsked"
-          | failed => notShown kind="failed"
-        http.reply seconds=5
-          | over => finish
-        continue
-    revocation.lookAgain
-    httpsClient.ask request=asks seconds=2
-      | got => shown
-      | notAsked => notShown kind="notAsked"
-      | failed => notShown kind="failed"
-    http.reply seconds=5
-      | over => finish
+    door.next most=50
+      | over | failed => exit status=1
+    guest.spawn
 """ % PORT
 
 with tempfile.TemporaryDirectory() as d:

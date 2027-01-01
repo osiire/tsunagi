@@ -1,5 +1,6 @@
 module
 public import Tsunagi.Net
+public import Tsunagi.Door
 /-! Tells programs of this computer how the computer is, on the socket `.status`: `nc -U .status`. It shows what a careful
 service does: it can open no file outside of its directory and start no program, has limits, and asks Linux who the other
 side is. Only the user that it runs for and root get an answer. -/
@@ -14,6 +15,27 @@ tsu function allowed (user : nat) -> yes | no reads owner := if user == 0 || use
 def mega (n : Nat) : Nat := n / 1048576
 tsu function report (user : nat, memory : nat, free : nat, load : nat, seconds : nat, milliseconds : nat, ours : nat, diskFree : nat, diskAll : nat) -> ok (data : bytes) writes answers :=
   ok (s!"for user {user}, answer {answers + 1}\nmemory {mega free} of {mega memory} MB free\nload {load / 100}.{if load % 100 < 10 then "0" else ""}{load % 100}\nup {seconds / 3600} hours\ndisk {mega diskFree} of {mega diskAll} MB free\nthis program: {milliseconds} ms, {mega ours} MB\n").toUTF8 (answers + 1)
+
+tsu part visit (conn : connection) -> done
+  peerUser
+    | err => close it=conn; return done
+  allowed
+    | no => close it=conn; return done
+  systemInfo
+    | err => close it=conn; return done
+  usage memory=ours
+    | err => close it=conn; return done
+  diskSpace path="" free=diskFree all=diskAll
+    | missing | err => close it=conn; return done
+  report
+  net.sendAll seconds=5
+    | failed => close it=conn; return done
+  close it=conn
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
 
 tsu main
   nameProcess name="tsunagi-status"
@@ -40,20 +62,7 @@ tsu main
     | err => close it=socket; exit status=1
   limitFileSize most=0
     | err => close it=socket; exit status=1
-  serve most=50
-    | err => close it=socket; exit status=1
-  peerUser
-    | err => close it=conn; finish
-  allowed
-    | no => close it=conn; finish
-  systemInfo
-    | err => close it=conn; finish
-  usage memory=ours
-    | err => close it=conn; finish
-  diskSpace path="" free=diskFree all=diskAll
-    | missing | err => close it=conn; finish
-  report
-  net.sendAll seconds=5
-    | failed => close it=conn; finish
-  close it=conn
-  finish
+  repeat
+    door.next most=50
+      | over | failed => exit status=1
+    guest.spawn

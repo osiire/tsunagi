@@ -42,23 +42,31 @@ STORM = f'''tsu cell turn : nat := 0
 tsu updateWhen other (seen : nat) -> ok (seen : nat) of turn := if turn != seen then ok (turn + 1) (turn + 1) else wait
 tsu update first -> ok (seen : nat) of turn := ok turn (turn + 1)
 tsu function kind (data : bytes) -> player | visitor := if data == "p".toUTF8 then player else visitor
-tsu main
-  net.listenOn port={PORT + 1}
-    | failed => exit status=1
-  serve most=9
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   after seconds=60
   net.receiveBy most=1
-    | eof | late | failed => close it=conn; finish
+    | eof | late | failed => close it=conn; return done
   kind
     | player =>
       first
       repeat
         other
   net.sendAll data="here" seconds=1
-    | failed => close it=conn; finish
+    | failed => close it=conn; return done
   close it=conn
-  finish
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port={PORT + 1}
+    | failed => exit status=1
+  repeat
+    door.next most=9
+      | over | failed => exit status=1
+    guest.spawn
 '''
 def chat():
     check("it builds", (o := build("chat", text("Chat"), "")) == "built\n", o); check("another one", (o := build("storm", STORM)) == "built\n", o)

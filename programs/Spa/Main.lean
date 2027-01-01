@@ -63,6 +63,11 @@ tsu part client (conn : connection) -> done
     http.reply seconds=20
       | over => return done
 
+tsu part guest (conn : connection, seat : door.seat) -> done
+  client
+  door.leave
+  return done
+
 tsu logged main (outside : outside)
   settings.load
     | bad => cannotStart; log.exit status=2
@@ -71,7 +76,7 @@ tsu logged main (outside : outside)
     | failed => cannotStart; log.exit status=3
   net.listenAt
     | failed => reasonText text=why; cannotStart; log.exit status=4
-  serve most=100
-    | err => close it=socket; log.exit status=5
-  client
-  finish
+  repeat
+    door.next most=100
+      | over | failed => log.exit status=5
+    guest.spawn

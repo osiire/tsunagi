@@ -73,7 +73,7 @@ structure Inferred where
 /-- These concern the whole task, so a part that returns cannot do them. Neither can it call a part that
 never returns. -/
 def wholeTask (sigs : Sigs) (op : String) : Bool :=
-  acts.any (fun (n, ⟨_, a⟩) => n == op && a.forks) || (op != "exit" && ((sigs.lookup op).map (·.outs.isEmpty)).getD false)
+  op != "exit" && ((sigs.lookup op).map (·.outs.isEmpty)).getD false
 
 /-- What the outcomes of a node lead to. -/
 def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx) :

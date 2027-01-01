@@ -9,7 +9,7 @@ namespace Tsunagi.door
 tsu cell shut : Bool := false
 /-- How many seats are taken. -/
 tsu cell guests : nat := 0
-/-- It belongs to one connection. Whoever has it stays in the first thread. -/
+/-- It belongs to one connection, and goes with it into whichever thread there is time. -/
 tsu state seat of nothing with number : nat
 
 /-- from now on nobody comes in, and `next` says `over`. `http.drain` and `grpc.drain` do it themselves -/

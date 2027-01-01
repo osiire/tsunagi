@@ -12,8 +12,8 @@ def hear(d, row, port=None, **how):
     except subprocess.TimeoutExpired: out = "it hangs", -1
     t = time.monotonic() - t; row.end(); return *out, t, row
 def told(l):
-    """What was heard, and all else. Two tasks say it, so only within each of them is there an order."""
-    ear = lambda x: x.startswith(("missed ", "heard ", "no more")); return [x for x in l if ear(x)], [x for x in l if not ear(x)]
+    """What was heard, what was sent, and all else. Three tasks say it, so only within each of them is there an order."""
+    who = lambda x: 0 if x.startswith(("missed ", "heard ", "no more")) else 1 if x.startswith(("sent ", "refused ")) else 2; return [[x for x in l if who(x) == n] for n in range(3)]
 GONE = "broken " + ("the other side broke off" if TLS else "the server has ended the connection"); UP = "connected 8.0.0"
 def leave(s): raise Gone
 def then(*l):

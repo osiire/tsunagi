@@ -167,7 +167,7 @@ def blockIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (hom
     let next ← tabulate fun i => do
       let some t := n.next.lookup (sig.outs.get i).1 | throw s!"missing outcome '{(sig.outs.get i).1}'"
       return (← edgeIn index ctxs outs _ t).way take _ name
-    if closed : (sig.outs.isEmpty || op.forks) = true → rest.noRes = true then
+    if closed : sig.outs.isEmpty = true → rest.noRes = true then
       if whole : op.wholeTask = true → outs.isEmpty = true then
         return { op, take, name, next, closed, whole, needs := take.needsPlan, left := take.leftPlan }
     throw "something is left open") (← opsIn named W cells home n.op)
@@ -222,20 +222,14 @@ def RawProg.strangers (p : RawProg) : List String :=
 
 /-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
 def onlyFirst : List String :=
-  ["exit", "serving", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
-   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor", "serve"]
+  ["exit", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
+   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
 
 /-- Why a value cannot leave its thread, or `none` if it can. -/
 def RawProg.bound (p : RawProg) (t : Ty) : Option String :=
   if t.goes (p.names.states.map (·.base)) then none else some <| match t with
     | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
     | _ => "Only values can, and what belongs to one task: sockets, listeners, connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
-
-/-- The same for what a part begins with in another thread, or gives back from there. A state of nothing, such as a seat of `door`, can rest and go on wherever it was made, but what the first thread has made belongs to its tasks: they may rely on it
-that nobody comes in between two uses of a cell. -/
-def RawProg.crosses (p : RawProg) (t : Ty) : Option String := match t with
-  | .duty .. => some "It belongs to the tasks of the first thread"
-  | _ => p.bound t
 
 /-- The first thing below these operations that only the first thread has, however deep: also in what is spawned there. `seen`: what was looked at already. -/
 partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (seen : List String) : List String → Option String × List String
@@ -244,7 +238,7 @@ partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (s
     let spawned := if op.endsWith ".spawn" then bodies[(op.dropEnd ".spawn".length).toString]? else none
     let bad : Option String :=
       if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
-      else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.crosses t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
+      else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.bound t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
     match bad with
     | some e => (some e, seen)
     | none => p.first bodies (op :: seen) (((spawned <|> bodies[op]?).map (·.nodes.map (·.op))).getD [] ++ rest)
@@ -255,7 +249,7 @@ def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.run do
   let bodies := p.byName
   let label := s!"part {b.name}: "
   let mut out := []
-  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do if let some why := p.crosses t then
+  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do if let some why := p.bound t then
     out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
   for n in b.nodes do if let (some e, _) := p.first bodies [] [n.op] then
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out

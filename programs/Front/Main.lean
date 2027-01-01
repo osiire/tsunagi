@@ -11,23 +11,31 @@ tsu function lineOf (path : path) -> ok (line : bytes) := ok (path.1.push 10)
 tsu function textOf (answer : bytes) -> ok (body : text) | bad :=
   match String.fromUTF8? answer with | some s => ok s | none => bad
 
+tsu part visit (conn : connection, address : address) -> done
+  http.readHead seconds=10
+    | tooLong => http.refuse status=431 body="too long"; return done
+    | late => http.answer status=408 body="too slow"; return done
+    | gone => close it=conn; return done
+  http.pathIn start="GET /ask/"
+    | no => http.answer status=404 body="ask what?"; return done
+  lineOf
+  lines.ask seconds=5
+    | failed => http.answer status=502 body="no answer"; return done
+  textOf
+    | bad => http.answer status=502 body="no text"; return done
+  http.answer status=200
+  return done
+tsu part guest (conn : connection, seat : door.seat, address : address) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   net.listenOn port=18084
     | failed => exit status=1
   address text="127.0.0.1:18085"
     | bad => close it=socket; exit status=1
-  serve most=500
-    | err => close it=socket; exit status=1
-  http.readHead seconds=10
-    | tooLong => http.refuse status=431 body="too long"; finish
-    | late => http.answer status=408 body="too slow"; finish
-    | gone => close it=conn; finish
-  http.pathIn start="GET /ask/"
-    | no => http.answer status=404 body="ask what?"; finish
-  lineOf
-  lines.ask seconds=5
-    | failed => http.answer status=502 body="no answer"; finish
-  textOf
-    | bad => http.answer status=502 body="no text"; finish
-  http.answer status=200
-  finish
+  repeat
+    door.next most=500
+      | over | failed => exit status=1
+    guest.spawn

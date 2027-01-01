@@ -98,7 +98,6 @@ BAD = [
  ("a duty in a state", D + "tsu state p of lib.call", 14, "is not open in Linux"),
  ("a duty in a queue", D + "tsu queue p of lib.call most 3", 14, "is not open in Linux"),
  ("a duty in a cell", D + "tsu cell c : lib.call := 1", 14, "only parts can have a lib.call"),
- ("a duty to another thread", D + "tsu part f (it : lib.call) -> ok apart\n  lib.answer\n  return ok", 14, "belongs to the tasks of the first thread"),
  ("a cell in another thread", 'tsu cell n : nat := 0\ntsu function f -> ok (n : nat) apart reads n := ok n', 6, "nobody else could use these cells"),
  ("an update of what is no cell", 'tsu update f -> ok of n := ok 1', 5, "there is no cell 'n'"),
  ("an update that waits", 'tsu cell n : nat := 0\ntsu update f -> ok of n := if n = 0 then wait else ok n', 6, "only `tsu updateWhen`"),
@@ -149,7 +148,7 @@ BAD = [
  ("a spawned task that waits with anything that is open", 'tsu part a (conn : connection) -> done\n  receive most=10\n    | got | again | eof =>\n      close it=conn\n      return done\n    | err =>\n      after seconds=1\n      sleepUntil\n      close it=conn\n      return done\ntsu part b (conn : connection) -> never\n  a\n  finish\ntsu part f (conn : connection) -> done\n  b.spawn\n  return done', 19, "'b' goes on in any thread, and 'a' in it waits at 'sleepUntil' with 'conn' (handle) still open"),
  ("another thread that waits with anything that is open", 'tsu part a (conn : connection) -> done apart\n  receive most=10\n    | got | again | eof =>\n      close it=conn\n      return done\n    | err =>\n      after seconds=1\n      sleepUntil\n      close it=conn\n      return done\n', 12, "waits at 'sleepUntil' with 'conn' (handle) still open, and another thread may go on then"),
  ("a thread that ends the program", 'tsu part f -> ok apart\n  exit status=1', 6, "only the first thread"),
- ("a thread whose part needs the first one", 'tsu part g -> ok\n  serving\n  return ok\ntsu part f -> ok apart\n  g\n  return ok', 9, "only the first thread"),
+ ("a thread whose part needs the first one", 'tsu part g -> ok\n  nameProcess name="here"\n  return ok\ntsu part f -> ok apart\n  g\n  return ok', 9, "only the first thread"),
  ("no threads at all", 'tsu threads 0', 5, "1 to 1000"),
  ("two numbers of threads", 'tsu threads 2\ntsu threads 3', 6, "said already"),
  ("a file is left open", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  fileSize\n    | other | err => return done\n  close it=file\n  return done", 8, "leaves 'file' (file) open"),
@@ -234,7 +233,7 @@ SAYS = [
  ("what there is", "tsu part f (path : path) -> done\n  openFile\n    | missing | err => return done\n  ?\n  close it=file\n  return done", 8, "file: file, path: path"),
  ("where a spawned part goes on", 'tsu part a (n : nat) -> never\n  finish\ntsu help a.spawn', 7, "a.spawn (n: nat) -> ok. It goes on in whichever thread has time"),
  ("why one stays", 'tsu part a (n : nat) -> never\n  exit status=n\ntsu part b -> ok\n  a.spawn n=1\n  return ok\ntsu help b.spawn', 9, "b.spawn -> ok. It stays in the first thread, as it uses 'exit', which only the first thread can do"),
- ("why one with a duty stays", D + "tsu part a (it : lib.call) -> done\n  lib.answer\n  return done\ntsu help a.spawn", 17, "It stays in the first thread, as it uses 'a.spawn', and 'it' cannot leave the first thread"),
+ ("one with a duty goes on anywhere too", D + "tsu part a (it : lib.call) -> done\n  lib.answer\n  return done\ntsu help a.spawn", 17, "It goes on in whichever thread has time"),
  ("help", "tsu help http.answerWith", 5, "http.answerWith (conn: http.owing, data: bytes, seconds: nat) -> done | failed"),
 ]
 # One mistake is said once, and not again wherever what it is in is used. What is wrong besides is still said: with how many errors, and where.

@@ -68,14 +68,19 @@ tsu part calls -> never
     grpc.waitCall
     answer.spawn
 
+tsu part guest (conn : connection, seat : door.seat) -> done
+  grpc.serveOn
+  door.leave
+  return done
+
 tsu main
   calls.spawn
   net.listenOn port=18209
     | failed => print text="the port is in use\n"; exit status=1
-  serve most=1000
-    | err => close it=socket; exit status=1
-  grpc.serveOn
-  finish
+  repeat
+    door.next most=1000
+      | over | failed => exit status=1
+    guest.spawn
 ```
 
 One task has a connection and does all the sending and taking for it: `grpc.serveOn`. The calls over all connections come to whoever does `grpc.waitCall`, and each gets a task of its own. So a slow call holds up no other, also over the same connection. These tasks go on in whichever thread has time, several at once, so look at a cell and change it in one `tsu update`, and not in two steps.
@@ -102,7 +107,7 @@ The time that a client gives (`grpc-timeout`) is kept: when it is over, the clie
 
 `grpc.serveNames names=names` with `["test.v1.Talk"]` names the services for `grpc.health.v1.Health`, which is answered by `takeCall` itself. A balancer (ELB) or Kubernetes asks for it. The name `""` is always there.
 
-`grpc.drain seconds=10` ends well, for example after SIGTERM: clients are told to go elsewhere, health says that we do not serve, and it waits until all calls have ended. Take `door.next` in place of `serve`, and nobody new comes in meanwhile. `../programs/Talk/Main.lean` does all of this.
+`grpc.drain seconds=10` ends well, for example after SIGTERM: clients are told to go elsewhere, health says that we do not serve, and it waits until all calls have ended. Nobody new comes in meanwhile. `../programs/Talk/Main.lean` does all of this.
 
 `grpc.limitMessages most=bytes` is how long a message may be that comes, 4 MB if nothing is said, and `grpc.limitCalls most=100` how many calls a client may have at once over one connection.
 

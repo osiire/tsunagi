@@ -35,10 +35,8 @@ theorem does_call (call : Calls P) {home : String} (p) {s : Sig} (h : P.world.si
 theorem does_apart (call : Calls P) {home : String} (p) {s : Sig} (h : P.world.sigs[p] = s) (goes ends) (e w) :
     does call (opApart (home := home) p h goes ends) e w = apartAt p h goes e (callAt call p h e) w := by
   subst h; rfl
-theorem forks_apart {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (goes ends) : (s.outs.isEmpty || (opApart (W := W) (home := home) p h goes ends).forks) = false := by subst h; change (_ || false) = false; rw [ends]; rfl
-theorem whole_apart {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (goes ends) : (opApart (W := W) (home := home) p h goes ends).wholeTask = false := by subst h; change (_ || false) = false; rw [ends]; rfl
-theorem forks_call {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) : (opCall (W := W) (home := home) p h).forks = false := by subst h; rfl
-theorem whole_call {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (ends : s.outs.isEmpty = false) : (opCall (W := W) (home := home) p h).wholeTask = false := by subst h; change (_ || false) = false; rw [ends]; rfl
+theorem whole_apart {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (goes ends) : (opApart (W := W) (home := home) p h goes ends).wholeTask = false := by subst h; exact ends
+theorem whole_call {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (ends : s.outs.isEmpty = false) : (opCall (W := W) (home := home) p h).wholeTask = false := by subst h; exact ends
 
 theorem le_refl (r : Res) : r.le r = true := by simp [Res.le]
 /-- To make a state of the library, and to open it, under a number that is not known here. -/
@@ -48,9 +46,7 @@ def opOpen {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] 
 @[inline] def openAt (i : Fin P.world.states.length) (S : State) (e : Env T (S.opening i).needs) (w : Around P) : Run P (S.opening i) := .done (.ok (w, S.open i e))
 theorem does_make (call : Calls P) (i) {S : State} (h : P.world.states[i] = S) (e w) : does call (opMake i h) e w = makeAt i S e w := by subst h; rfl
 theorem does_open (call : Calls P) (i) {S : State} (h : P.world.states[i] = S) (e w) : does call (opOpen i h) e w = openAt i S e w := by subst h; rfl
-theorem forks_make {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : ((S.making i).outs.isEmpty || (opMake i h).forks) = false := by subst h; rfl
 theorem whole_make {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : (opMake i h).wholeTask = false := by subst h; rfl
-theorem forks_open {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : ((S.opening i).outs.isEmpty || (opOpen i h).forks) = false := by subst h; rfl
 theorem whole_open {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : (opOpen i h).wholeTask = false := by subst h; rfl
 
 /-- The same for what one has to do. -/
@@ -60,9 +56,7 @@ def opSettle {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i]
 @[inline] def settleAt (i : Fin P.world.duties.length) (S : Owed) (e : Env T (S.opening i).needs) (w : Around P) : Run P (S.opening i) := .done (.ok (w, S.open i e))
 theorem does_owe (call : Calls P) (i) {S : Owed} (h : P.world.duties[i] = S) (e w) : does call (opOwe i h) e w = oweAt i S e w := by subst h; rfl
 theorem does_settle (call : Calls P) (i) {S : Owed} (h : P.world.duties[i] = S) (e w) : does call (opSettle i h) e w = settleAt i S e w := by subst h; rfl
-theorem forks_owe {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : ((S.making i).outs.isEmpty || (opOwe i h).forks) = false := by subst h; rfl
 theorem whole_owe {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : (opOwe i h).wholeTask = false := by subst h; rfl
-theorem forks_settle {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : ((S.opening i).outs.isEmpty || (opSettle i h).forks) = false := by subst h; rfl
 theorem whole_settle {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : (opSettle i h).wholeTask = false := by subst h; rfl
 
 /-- It goes on by itself. -/
@@ -72,7 +66,6 @@ def spawnAt (p : Fin P.world.sigs.size) {s : Sig} (h : P.world.sigs[p] = s) (pla
   let entry := (P.body p).entry
   .stop (.spawn ⟨p, entry.target, entry.fits.run (cast (by rw [h]; rfl) e), .alone p (by rw [h]; exact plain)⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T s.spawning)))
 theorem does_spawn (call : Calls P) {home : String} (p) {s : Sig} (h : P.world.sigs[p] = s) (plain) (e w) : does call (opSpawn (home := home) p h plain) e w = spawnAt p h plain e w := by subst h; rfl
-theorem forks_spawn {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (plain) : (s.spawning.outs.isEmpty || (opSpawn (W := W) (home := home) p h plain).forks) = false := by subst h; rfl
 theorem whole_spawn {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (plain) : (opSpawn (W := W) (home := home) p h plain).wholeTask = false := by subst h; rfl
 
 /-- What one does with an inbox. -/
@@ -92,18 +85,13 @@ def receiveAt (i : Fin P.world.queues.length) {S : Queue} (h : P.world.queues[i]
 def receiveByAt (i : Fin P.world.queues.length) {S : Queue} (h : P.world.queues[i] = S) (e : Env T (S.receivingBy i).needs) (w : Around P) : Run P (S.receivingBy i) :=
   .stop (.receiveBy e.1 i e.2.1.ms) w fun data w => .done (.ok (w, S.came i e.1 (cast (by rw [h]) data)))
 theorem does_openBox (call : Calls P) {home : String} (i) {S : Queue} (h : P.world.queues[i] = S) (e w) : does call (opOpenBox (home := home) i h) e w = openBoxAt i h e w := by subst h; rfl
-theorem forks_openBox {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : ((Queue.opening i).outs.isEmpty || (opOpenBox (W := W) (home := home) i h).forks) = false := by subst h; rfl
 theorem whole_openBox {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : (opOpenBox (W := W) (home := home) i h).wholeTask = false := by subst h; rfl
 theorem does_closeBox (call : Calls P) {home : String} (i) {S : Queue} (h : P.world.queues[i] = S) (e w) : does call (opCloseBox (home := home) i h) e w = closeBoxAt i h e w := by subst h; rfl
-theorem forks_closeBox {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : ((Queue.closing i).outs.isEmpty || (opCloseBox (W := W) (home := home) i h).forks) = false := by subst h; rfl
 theorem whole_closeBox {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : (opCloseBox (W := W) (home := home) i h).wholeTask = false := by subst h; rfl
 theorem does_post (call : Calls P) {home : String} (i) {S : Queue} (h : P.world.queues[i] = S) (lies) (e w) : does call (opPost (home := home) i h lies) e w = postAt i h lies e w := by subst h; rfl
-theorem forks_post {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) (lies) : ((S.sending i).outs.isEmpty || (opPost (W := W) (home := home) i h lies).forks) = false := by subst h; rfl
 theorem whole_post {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) (lies) : (opPost (W := W) (home := home) i h lies).wholeTask = false := by subst h; rfl
 theorem does_receive (call : Calls P) {home : String} (i) {S : Queue} (h : P.world.queues[i] = S) (e w) : does call (opReceive (home := home) i h) e w = receiveAt i h e w := by subst h; rfl
-theorem forks_receive {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : ((S.receiving i).outs.isEmpty || (opReceive (W := W) (home := home) i h).forks) = false := by subst h; rfl
 theorem whole_receive {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : (opReceive (W := W) (home := home) i h).wholeTask = false := by subst h; rfl
 theorem does_receiveBy (call : Calls P) {home : String} (i) {S : Queue} (h : P.world.queues[i] = S) (e w) : does call (opReceiveBy (home := home) i h) e w = receiveByAt i h e w := by subst h; rfl
-theorem forks_receiveBy {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : ((S.receivingBy i).outs.isEmpty || (opReceiveBy (W := W) (home := home) i h).forks) = false := by subst h; rfl
 theorem whole_receiveBy {W : World T} {home : String} (i : Fin W.queues.length) {S : Queue} (h : W.queues[i] = S) : (opReceiveBy (W := W) (home := home) i h).wholeTask = false := by subst h; rfl
 end Tsunagi.Fun

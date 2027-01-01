@@ -34,11 +34,11 @@ tsu state client of connection with left : Rest
 
 /-! ## Clients that say nothing
 
-They stay, so that they need not connect again, but each holds one of the places that `serve` has. So there is a limit. -/
+They stay, so that they need not connect again, but each holds a seat of `door`. So there is a limit. -/
 
 tsu cell idleClients : nat := 0
 tsu cell mostIdle : nat := 32
-/-- how many clients may stay without a request at a time. Take less than `serve` allows, or silent ones could keep all others out. It is 32 if nothing is said. Whoever comes after that has to connect again -/
+/-- how many clients may stay without a request at a time. Take less than `door.next` allows, or silent ones could keep all others out. It is 32 if nothing is said. Whoever comes after that has to connect again -/
 tsu function limitIdle (most : nat) -> ok writes mostIdle := ok most
 /-- `full`: there are too many already -/
 tsu function goIdle -> ok | full reads mostIdle writes idleClients := if idleClients < mostIdle then ok (idleClients + 1) else full idleClients
@@ -50,8 +50,7 @@ tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
 tsu function lastOne (now : Exchange) -> ok (now : Exchange) | logged (now : Exchange) reads httpEnd.ending, log.state :=
   let now := if ending then { now with stays := false } else now
   if httpLog.wantedIn state then logged now else ok now
-/-- `tasks` are those of `serve` -/
-tsu function anybody (tasks : nat) -> yes (tasks : nat) | no reads door.guests := if tasks + guests == 0 then no else yes (tasks + guests)
+tsu function anybody -> yes (tasks : nat) | no reads door.guests := if guests == 0 then no else yes guests
 
 /-- ends well, for example after SIGTERM: from now on `httpEnd.ending` is true, for `https` too. Who has no request is let go, and all others get their answer and nothing more. Then it waits until all tasks that began with a connection are over, or for `seconds`. Nobody new comes in through `door.next` from then on. After it the program can `exit`. `late`: so many `tasks` are still there. Who waits in an answer without an end must hear of it: see `httpEnd.ending`. Do not call it from such a task, as that would wait for itself -/
 tsu part drain (seconds : nat) -> done | late (tasks : nat)
@@ -59,7 +58,6 @@ tsu part drain (seconds : nat) -> done | late (tasks : nat)
   httpEnd.begin
   after
   repeat
-    serving
     anybody
       | no => return done
     isOver

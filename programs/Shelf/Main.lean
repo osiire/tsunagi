@@ -139,6 +139,25 @@ tsu part giveUp (why : text) -> never
   cannotStart
   log.exit status=1
 
+tsu part visit (conn : connection) -> done
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => return done
+    other
+      | over => return done
+      | file =>
+        http.replyPlace seconds=60
+          | next => continue
+          | over => return done
+          | missing => said status=404 text="The file is gone."
+    http.reply seconds=20
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu logged main (outside : outside)
   arguments
     | err => giveUp why="there are no arguments"
@@ -161,18 +180,7 @@ tsu logged main (outside : outside)
   net.listenOn port=18093
     | failed => giveUp why="the port is in use"
   started port=18093
-  serve most=50
-    | err => close it=socket; giveUp why="nobody can connect any more"
-  http.welcome
   repeat
-    http.nextRequest idle=60 seconds=10
-      | over => finish
-    other
-      | over => finish
-      | file =>
-        http.replyPlace seconds=60
-          | next => continue
-          | over => finish
-          | missing => said status=404 text="The file is gone."
-    http.reply seconds=20
-      | over => finish
+    door.next most=50
+      | over | failed => giveUp why="nobody can connect any more"
+    guest.spawn

@@ -346,7 +346,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
           outs := outs ++ [{ there := Ρ.rename name ++ rest, target, names := Ρ, fits := fitsS f, gives := fun old new => fitsV any f (new ++ (takeV any take old).2) }]
         if outs.length != sig.outs.length then continue
         let renamed := (sig.outs.flatMap (·.2.map (·.1))).eraseDups.filterMap fun x => if name x == x then none else some (x, name x)
-        let act : Option (Bool × Bool) := match kind with | .act => (acts[((op.drop ".act act_".length).toString).toNat!]?.map fun (a : String × Sigma Act) => (a.2.2.forks, a.2.2.wholeTask)) | _ => none
+        let act : Option (Bool × Bool) := match kind with | .act => (acts[((op.drop ".act act_".length).toString).toNat!]?.map fun (a : String × Sigma Act) => (a.2.1.outs.isEmpty, a.2.2.wholeTask)) | _ => none
         let closed := sig.outs.isEmpty || (act.map (·.1)).getD false
         let whole := (act.map (·.2)).getD closed
         made := made.push { op, kind, closed, whole, sig, sigName, take := takeS take, rest, name := renamed, args, argsOf := fun e => (takeV any take e).1, outs }
@@ -549,10 +549,10 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let edges := ", ".intercalate (m.outs.zipIdx.map fun (o, j) => s!"⟨⟨{j}, (Nat.le_of_ble_eq_true rfl)⟩, ⟨{targetS o.target}, as% ({unsure o.fits} : Fits {ctxText o.there} {ends o.target})⟩⟩")
       let sig := match m.kind with | .act | .fn .. | .when_ .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let (closed, whole) := match m.kind with
-        | .call _ => ("no (by rw [forks_call]; rfl)", "no (whole_call _ _ rfl)")
-        | .apart _ => ("no (forks_apart ..)", "no (whole_apart ..)")
+        | .call _ => ("no rfl", "no (whole_call _ _ rfl)")
+        | .apart _ => ("no rfl", "no (whole_apart ..)")
         | .act | .fn .. | .when_ .. => ("no rfl", "no rfl")
-        | .other a => (s!"no (forks_{word a} {homed a}{with_ m.kind " rfl"})", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
+        | .other a => ("no rfl", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
       write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
   blockOf (s := {sig}) (rest := {ctxText m.rest}) ({m.op}) (as% ({unsure m.take} : Take ctx_{p}_{i} {ctxText m.sig.needs} {ctxText m.rest})) ({name}) [{edges}] same% ({if m.closed then "fun _ => rfl" else closed}) ({if m.whole then "fun _ => rfl" else whole})"
     write s!"def body_{p} : Body W {home} sig_{p} := \{ ctxs := ctxs_{p}, block := {tableS ((List.range ctxs.size).map (s!"block_{p}_{·}"))}, entry := ⟨{targetS entry.target}, {unsure entry.fits}⟩, start := Fits.plan _ }"

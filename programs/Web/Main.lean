@@ -106,42 +106,50 @@ tsu part events (conn : http.owing, request : http.Request) -> over
       | tooMuch => http.breakOff; return over
       | failed => return over
 
-tsu main
-  net.listenOn port=18084
-    | failed => print text="the port is in use\n"; exit status=1
-  http.limitIdle most=40
-  serve most=60
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   http.welcome
   repeat
     http.nextRequest idle=5 seconds=2
-      | over => finish
+      | over => return done
     route
       | file =>
         http.replyFile cache="no-cache" seconds=5
           | next => continue
-          | over => finish
+          | over => return done
           | missing => notFound
       | upload =>
         upload
-          | gone => finish
+          | gone => return done
       | events =>
         events
-        finish
+        return done
       | say =>
         http.takeBody most=10000 seconds=2
-          | over => finish
+          | over => return done
         keep
           | noText => noText
       | large => large
       | small => small
       | echo =>
         http.takeBody most=1000000 seconds=2
-          | over => finish
+          | over => return done
         same
       | numbers =>
         numbers
-          | over => finish
+          | over => return done
         continue
     http.reply seconds=5
-      | over => finish
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port=18084
+    | failed => print text="the port is in use\n"; exit status=1
+  http.limitIdle most=40
+  repeat
+    door.next most=60
+      | over | failed => exit status=1
+    guest.spawn

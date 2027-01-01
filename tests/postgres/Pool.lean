@@ -63,6 +63,14 @@ tsu part listen_ -> ok (socket : listener) | failed
   net.listenOn
     | failed => return failed
   return ok
+tsu part guest (conn : connection, seat : door.seat) -> done
+  asker.client
+  door.leave
+  return done
+tsu part safeGuest (conn : connection, seat : door.seat) -> done
+  safeAsker.client
+  door.leave
+  return done
 tsu main
   environment name="DATABASE"
     | missing => exit status=9
@@ -73,10 +81,10 @@ tsu main
       postgres.setUpPool
       listen_
         | failed => exit status=9
-      serve most=100
-        | err => close it=socket; exit status=9
-      asker.client
-      finish
+      repeat
+        door.next most=100
+          | over | failed => exit status=9
+        guest.spawn
   bytesOf_
   trustIn
     | bad => exit status=9
@@ -85,7 +93,7 @@ tsu main
   postgresTls.setUpPool
   listen_
     | failed => exit status=9
-  serve most=100
-    | err => close it=socket; exit status=9
-  safeAsker.client
-  finish
+  repeat
+    door.next most=100
+      | over | failed => exit status=9
+    safeGuest.spawn

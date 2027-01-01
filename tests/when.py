@@ -116,9 +116,9 @@ tsu part fighter -> done apart
     | late => print text="late\\n"
   finish_
   return done
--- `serving` is only in the first thread, so these stay there.
+-- `nameProcess` is only in the first thread, so these stay there.
 tsu part here_ -> done
-  serving
+  nameProcess name="here"
   slowly
   finish_
   return done
@@ -231,14 +231,14 @@ tsu main
       exit status=0
     | none => exit status=1
 '''
-# No other thread does anything for it: with `serving` the tasks stay in the first one.
+# No other thread does anything for it: with `nameProcess` the tasks stay in the first one.
 ALONE = CELLS + '''
 tsu part workerHere (most : nat) -> never
-  serving
+  nameProcess name="here"
   worker
   finish
 tsu part playerHere (me : nat, all : nat, most : nat) -> never
-  serving
+  nameProcess name="here"
   player
   finish
 tsu main
@@ -338,15 +338,23 @@ tsu part elsewhere (conn : connection, seen : nat) -> never
   talk
     | over => finish
     | away => close it=conn; finish
+tsu part visit (conn : connection) -> done
+  nowSeen n=seen
+  talk
+    | over => return done
+    | away => elsewhere.spawn; return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   net.listenOn port=PORT
     | failed => exit status=3
-  serve most=300
-    | err => close it=socket; exit status=4
-  nowSeen n=seen
-  talk
-    | over => finish
-    | away => elsewhere.spawn; finish
+  repeat
+    door.next most=300
+      | over | failed => exit status=4
+    guest.spawn
 '''
 with tempfile.TemporaryDirectory() as d:
     made = {}

@@ -37,23 +37,31 @@ tsu part waiting (conn : http.owing, name : text) -> next (conn : http.client) |
   http.last seconds=2
     | over => return over
   return next
-tsu main
-  net.listenOn port=%d
-    | failed => exit status=1
-  serve most=50
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   http.welcome
   repeat
     http.nextRequest idle=5 seconds=2
-      | over => finish
+      | over => return done
     kind
       | wait =>
         waiting
-          | over => finish
+          | over => return done
         continue
     tellAll
     http.reply seconds=2
-      | over => finish
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port=%d
+    | failed => exit status=1
+  repeat
+    door.next most=50
+      | over | failed => exit status=1
+    guest.spawn
 ''' % PORT
 if TLS:
     PROGRAM = PROGRAM.replace("http.", "https.").replace("https.Request", "http.Request").replace("https.Answer", "http.Answer").replace("  https.welcome\n", '  tlsServer.currentIdentity\n    | missing => close it=conn; finish\n  tlsServer.agree seconds=5\n    | failed => finish\n  https.welcome\n').replace("tsu main\n", 'tsu main\n  loadFile name=".cert" data=certificate\n    | missing | err => exit status=2\n  loadFile name=".key" data=key\n    | missing | err => exit status=2\n  identityIn\n    | bad => exit status=2\n  tlsServer.setIdentity\n', 1)

@@ -171,8 +171,6 @@ inductive Turn (P : Prog T) (A : Type u)
   | wait (until_ : Nat) (ready timeout : A)
   /-- Only where there is no epoll. `self`: the same task at the node where it waits. Whoever goes on with it asks `At.resume` where. What is a function has none. -/
   | rest (fd : Option (UInt32 × UInt32)) (until_ : Nat) (self : Option A)
-  | serve (listener : Handle) (most : Nat) (connection : Handle → A) (after_ : Reason → A)
-  | count (a : Nat → A)
   /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
   `here`: without other threads. -/
   | apart (job : Job P) (back : Did T P.world.sigs[job.part] → A) (here : A)
@@ -193,7 +191,7 @@ def Report.give {A : Type u} (part : Fin P.world.sigs.size) (back : Did T P.worl
   if h : r.part = part then some (back (h ▸ r.did)) else none
 
 /-- Runs one node. -/
-def At.turn (all : Shared P) (epoll : Option UInt32) (id : Nat) (busy : Bool) (a : At P) :
+def At.turn (all : Shared P) (epoll : Option UInt32) (id : Nat) (a : At P) :
     Talk (Shared P × Turn P (At P)) :=
   match a with
   | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
@@ -207,14 +205,11 @@ where
       (block : Block P.world (P.world.homes part) (P.body part).ctxs (P.world.sigs[part]'part.2).outs Γ) (rest : Env T block.rest)
       (stack : Stack P (P.world.sigs[part]'part.2)) : {s : Sig} → (op : Op P.world (P.world.homes part) s) → Env T s.needs → s = block.sig →
       (op.wholeTask = true → (P.world.sigs[part]'part.2).outs.isEmpty = true) → Talk (Shared P × Turn P (At P))
-    | _, .act a, e, same, _ => (perform epoll id busy a e).bind fun step => .done (all, match step with
+    | _, .act a, e, same, _ => (perform epoll id a e).bind fun step => .done (all, match step with
       | .did d => .go ((same ▸ d : Did T block.sig).go block rest stack)
       | .wait until_ ready timeout => .wait until_ ((same ▸ ready : Did T block.sig).go block rest stack)
           ((same ▸ timeout : Did T block.sig).go block rest stack)
       | .rest fd until_ => .rest fd until_ (some self)
-      | .count d => .count fun n => (same ▸ d n : Did T block.sig).go block rest stack
-      | .serve listener most connection err => .serve listener most
-          (fun c => (same ▸ connection c : Did T block.sig).go block rest stack) (fun why => (same ▸ err why : Did T block.sig).go block rest stack)
       | .finish => .finish
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>
@@ -229,12 +224,12 @@ where
         | .error why => .done (all, .go ((same ▸ f.failed r a (.of why) : Did T block.sig).go block rest stack))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
-      .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
+      .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole h) stack⟩)
     | _, .apart callee goes _, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .apart ⟨id, callee, goes, e⟩
         (fun d => (same ▸ (d : Did T P.world.sigs[callee]) : Did T block.sig).go block rest stack)
-        ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
+        ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole h) stack⟩)
     | _, .make i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].make i e : Did T block.sig).go block rest stack))
     | _, .owe i _, e, same, _ =>
@@ -298,25 +293,25 @@ def At.resume (why : Why) (a : At P) : At P := match a with
     | none => a
 
 /-- The same with what was worked out when the program started. -/
-def At.turnFast (all : Shared P) (epoll : Option UInt32) (id : Nat) (busy : Bool) (a : At P) : Talk (Shared P × Turn P (At P)) :=
+def At.turnFast (all : Shared P) (epoll : Option UInt32) (id : Nat) (a : At P) : Talk (Shared P × Turn P (At P)) :=
   match a with
   | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
   | ⟨part, .node i, env, stack⟩ =>
     let block := (P.body part).block i
-    At.turn.node epoll id busy all a block (block.left.1.run () env) stack block.op (block.needs.1.run () env) rfl block.whole
+    At.turn.node epoll id all a block (block.left.1.run () env) stack block.op (block.needs.1.run () env) rfl block.whole
 @[csimp] theorem At.turn_fast : @At.turn = @At.turnFast := by
-  funext T P all epoll id busy a
+  funext T P all epoll id a
   match a with
   | ⟨_, .exit _, _, _⟩ => rfl
   | ⟨part, .node i, env, stack⟩ =>
     let block := (P.body part).block i
-    exact (congr (congrArg (fun rest needs => At.turn.node epoll id busy all ⟨part, .node i, env, stack⟩ block rest stack block.op needs rfl block.whole) (block.left.2 env)) (block.needs.2 env)).symm
+    exact (congr (congrArg (fun rest needs => At.turn.node epoll id all ⟨part, .node i, env, stack⟩ block rest stack block.op needs rfl block.whole) (block.left.2 env)) (block.needs.2 env)).symm
 
 /-- Goes on until the task waits or ends, or for `n` more nodes. So the machine need not be put together again after each node. -/
-def At.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At P → Talk (Shared P × Turn P (At P))
-  | 0, all, a => a.turn all epoll id busy
-  | n + 1, all, a => (a.turn all epoll id busy).bind fun
-    | (all, .go a) => At.turns epoll id busy n all a
+def At.turns (epoll : Option UInt32) (id : Nat) : Nat → Shared P → At P → Talk (Shared P × Turn P (At P))
+  | 0, all, a => a.turn all epoll id
+  | n + 1, all, a => (a.turn all epoll id).bind fun
+    | (all, .go a) => At.turns epoll id n all a
     | out => .done out
 
 /-- What needs neither Linux nor the machine is done here at once: functions and calls of parts. `go` is how it goes on, and `other` is for all else. -/
@@ -343,7 +338,7 @@ def At.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P
   | _, .call callee, same, whole =>
     let body := P.body callee
     go all callee body.entry.target (body.start.1.run () (same ▸ block.needs.1.run () env : Env T P.world.sigs[callee].needs))
-      (.push part block (block.left.1.run () env) same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack)
+      (.push part block (block.left.1.run () env) same (fun h => whole h) stack)
   | _, _, _, _ => other ()
 
 /-- The same at the end of a part that another one has called. -/
@@ -356,29 +351,29 @@ def At.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P
   | _, _, _ => other ()
 
 /-- `At.turns`, but it makes no `At` for what is done at once. -/
-def At.fast (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → (part : Fin P.world.sigs.size) →
+def At.fast (epoll : Option UInt32) (id : Nat) : Nat → Shared P → (part : Fin P.world.sigs.size) →
     (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
     Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → Talk (Shared P × Turn P (At P))
-  | 0, all, part, target, env, stack => At.turn all epoll id busy ⟨part, target, env, stack⟩
+  | 0, all, part, target, env, stack => At.turn all epoll id ⟨part, target, env, stack⟩
   | n + 1, all, part, .exit e, env, stack =>
-    stack.quick (fun part target env stack => At.fast epoll id busy n all part target env stack) (fun _ => At.turn all epoll id busy ⟨part, .exit e, env, stack⟩) ⟨e, env⟩
+    stack.quick (fun part target env stack => At.fast epoll id n all part target env stack) (fun _ => At.turn all epoll id ⟨part, .exit e, env, stack⟩) ⟨e, env⟩
   | n + 1, all, part, .node i, env, stack =>
     let block := (P.body part).block i
-    At.quick all block env stack (fun all part target env stack => At.fast epoll id busy n all part target env stack)
-      (fun _ => (At.turn all epoll id busy ⟨part, .node i, env, stack⟩).bind fun
-        | (all, .go a) => At.fast epoll id busy n all a.part a.target a.env a.stack
+    At.quick all block env stack (fun all part target env stack => At.fast epoll id n all part target env stack)
+      (fun _ => (At.turn all epoll id ⟨part, .node i, env, stack⟩).bind fun
+        | (all, .go a) => At.fast epoll id n all a.part a.target a.env a.stack
         | out => .done out) block.op rfl block.whole
-def At.turnsFast (epoll : Option UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (a : At P) : Talk (Shared P × Turn P (At P)) :=
-  At.fast epoll id busy n all a.part a.target a.env a.stack
+def At.turnsFast (epoll : Option UInt32) (id : Nat) (n : Nat) (all : Shared P) (a : At P) : Talk (Shared P × Turn P (At P)) :=
+  At.fast epoll id n all a.part a.target a.env a.stack
 
-theorem At.quick_eq (epoll : Option UInt32) (id : Nat) (busy : Bool) (all : Shared P) {part : Fin P.world.sigs.size} {Γ : Ctx} {β : Type}
+theorem At.quick_eq (epoll : Option UInt32) (id : Nat) (all : Shared P) {part : Fin P.world.sigs.size} {Γ : Ctx} {β : Type}
     (block : Block P.world (P.world.homes part) (P.body part).ctxs P.world.sigs[part].outs Γ) (env : Env T Γ) (stack : Stack P P.world.sigs[part]) (self : At P)
     (go : Shared P → (part : Fin P.world.sigs.size) → (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
       Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → Talk β) (other : Unit → Talk β)
     (f : Shared P × Turn P (At P) → Talk β) (goes : ∀ all a, f (all, .go a) = go all a.part a.target a.env a.stack)
     {s : Sig} (op : Op P.world (P.world.homes part) s) (same : s = block.sig) (whole : op.wholeTask = true → P.world.sigs[part].outs.isEmpty = true)
-    (others : other () = (At.turn.node epoll id busy all self block (block.take.run env).2 stack op (same ▸ (block.take.run env).1) same whole).bind f) :
-    At.quick all block env stack go other op same whole = (At.turn.node epoll id busy all self block (block.take.run env).2 stack op (same ▸ (block.take.run env).1) same whole).bind f := by
+    (others : other () = (At.turn.node epoll id all self block (block.take.run env).2 stack op (same ▸ (block.take.run env).1) same whole).bind f) :
+    At.quick all block env stack go other op same whole = (At.turn.node epoll id all self block (block.take.run env).2 stack op (same ▸ (block.take.run env).1) same whole).bind f := by
   have needs := block.needs.2 env
   have left := block.left.2 env
   cases op with
@@ -415,14 +410,14 @@ theorem Stack.quick_eq {β : Type} (all : Shared P) (go : (part : Fin P.world.si
   | bottom => exact d.outcome.elim0
   | job | alone => exact others _ rfl
   | push => simp only [Stack.quick, Stack.leave, goes, Did.go, (Block.next _ _).late.2]
-theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (part : Fin P.world.sigs.size)
+theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (n : Nat) (all : Shared P) (part : Fin P.world.sigs.size)
     (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) (env : Env T (there (P.body part).ctxs P.world.sigs[part].outs target)) (stack : Stack P P.world.sigs[part]) :
-    At.fast epoll id busy n all part target env stack = At.turns epoll id busy n all ⟨part, target, env, stack⟩ := by
+    At.fast epoll id n all part target env stack = At.turns epoll id n all ⟨part, target, env, stack⟩ := by
   induction n generalizing all part target env stack with
   | zero => rfl
   | succ n ih =>
     let f : Shared P × Turn P (At P) → Talk (Shared P × Turn P (At P)) := fun
-      | (all, .go a) => At.turns epoll id busy n all a
+      | (all, .go a) => At.turns epoll id n all a
       | out => .done out
     cases target with
     | exit e =>
@@ -430,10 +425,10 @@ theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (busy : Bool) (n : Nat) (a
       exact Stack.quick_eq all _ _ f (fun _ => rfl) stack ⟨e, env⟩ fun r h => by simp only [At.turn, h]; cases r <;> rfl
     | node i =>
       simp only [At.fast, ih]
-      exact At.quick_eq epoll id busy all ((P.body part).block i) env stack ⟨part, .node i, env, stack⟩ _ _ f (fun _ _ => rfl) _ rfl _ rfl
+      exact At.quick_eq epoll id all ((P.body part).block i) env stack ⟨part, .node i, env, stack⟩ _ _ f (fun _ _ => rfl) _ rfl _ rfl
 /-- **What runs does just what `At.turns` says**, and only for that reason the compiler takes it. So all that is proved of `At.turns` in `Tsunagi/Run/Safe.lean` is true of what runs. -/
 @[csimp] theorem At.turns_fast : @At.turns = @At.turnsFast := by
-  funext T P epoll id busy n all a
-  exact (At.fast_eq epoll id busy n all a.part a.target a.env a.stack).symm
+  funext T P epoll id n all a
+  exact (At.fast_eq epoll id n all a.part a.target a.env a.stack).symm
 
 end Tsunagi.Core

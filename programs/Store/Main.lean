@@ -152,6 +152,15 @@ tsu part keeper (place : nat) -> never
   print text=": cannot write .store, or another program has it\n"
   exit status=1
 
+tsu part visit (conn : connection) -> done
+  talk
+  close it=conn
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   loadFile name=".store"
     | missing => nothing rest=data
@@ -161,8 +170,7 @@ tsu main
   keeper.spawn
   net.listenOn port=18086
     | failed => print text="the port is in use\n"; exit status=1
-  serve most=1000
-    | err => close it=socket; exit status=1
-  talk
-  close it=conn
-  finish
+  repeat
+    door.next most=1000
+      | over | failed => exit status=1
+    guest.spawn

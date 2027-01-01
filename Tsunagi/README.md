@@ -18,18 +18,26 @@ tsu function greet -> ok (body : text) writes count :=
 
 theorem greet_counts (n : Nat) : (greet.run n).2.1.1 = n + 1 := by simp [greet.run]
 
+tsu part visit (conn : connection) -> done
+  http.readHead seconds=5
+    | tooLong => http.refuse status=431 body="too long\n"; return done
+    | late => http.answer status=408 body="too slow\n"; return done
+    | gone => close it=conn; return done
+  greet
+  http.answer status=200
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   net.listenOn port=18209
     | failed => print text="the port is in use\n"; exit status=1
-  serve most=100
-    | err => close it=socket; exit status=1
-  http.readHead seconds=5
-    | tooLong => http.refuse status=431 body="too long\n"; finish
-    | late => http.answer status=408 body="too slow\n"; finish
-    | gone => close it=conn; finish
-  greet
-  http.answer status=200
-  finish
+  repeat
+    door.next most=100
+      | over | failed => exit status=1
+    guest.spawn
 ```
 
 Take the package in `lakefile.toml`, with an executable whose root is this file. A web server takes `tsunagi-http` instead, which brings this one along: see `http/README.md`, also for clients that ask more than once. It needs Linux 7.0 or later (or 6.12 or 6.18, but [without `confine`](Linux/README.md#kernels)), `cc` and the headers of libc (`libc6-dev`). The version of Lean is in `lean-toolchain`. `programs/` is a project of this kind.
@@ -85,9 +93,9 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
 
 - One operation to a line, or some with `;` between them. The lines below with `|` say what happens at its outcomes, on the same line or in a deeper block. Outcomes that do the same share one, `| missing | err => return failed`, and stand on one line. The one outcome without a `|` goes on with the next line: so to do nothing at `no`, leave it out. A block that does not leave goes on there too.
 - `return done` leaves the part, and hands over the things that `done` names in its type. `repeat` begins again at its end; `break` and `continue` work as usual.
-- `tsu main` has no type, but it can ask for the right to touch files anywhere: `tsu main (outside : outside)`. A task ends with `finish`, the program with `exit status=1`. `serve` begins a task for every connection, in their order; a task runs until it waits. `serving` says how many of those tasks are still there. A server that is to end well takes `door` in place of `serve`, see below.
+- `tsu main` has no type, but it can ask for the right to touch files anywhere: `tsu main (outside : outside)`. A task ends with `finish`, the program with `exit status=1`.
 - Tasks wait for each other with cells and inboxes, see `Actors` and "Functions, cells, libraries": `updateWhen` waits until a cell is as the task needs it, and `.orRead` until then or until something comes over a connection. Do not lend a connection to other tasks so that they can send on it: let each task send to its own client. `programs/Chat/Main.lean` is an example.
-- `door.next` lets one connection in, for a server that is to end well:
+- A server lets one connection in after the other with `door.next`, and spawns a part for each:
 
       tsu part guest (conn : connection, seat : door.seat) -> ok
         app.client
@@ -100,9 +108,9 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
           | failed => exit status=1
         guest.spawn
 
-  At most 100 are here at a time. Whoever comes in has a `seat`, which has to be given back with `door.leave` on every way, or the program does not build. After `door.stop` nobody new comes in, the port is closed, and `door.next` says `over`. `http.drain` and `grpc.drain` say `door.stop` and wait for those who are here. `door.rest` waits until another task ends the program. There is one door for the whole program. Whoever has a seat stays in the first thread.
+  At most 100 are here at a time. Whoever comes in has a `seat`, which has to be given back with `door.leave` on every way, or the program does not build. After `door.stop` nobody new comes in, the port is closed, and `door.next` says `over`. `http.drain` and `grpc.drain` say `door.stop` and wait for those who are here. `door.rest` waits until another task ends the program; where nobody says `door.stop`, `over` can end it like `failed`. There is one door for the whole program, and `door.count` says how many are here. The clients go on in whichever thread has time, several at once: see `Actors`, and "Between two of them somebody else can come in" below.
 - `watcher.spawn` begins the part `watcher` as a task of its own, and goes on at once: see `Actors` below. What the part needs is written as for a call, and what is open in that goes with it. `sleepUntil` only waits.
-- **The program is over when `main` is**, with status 0, whatever all other tasks do then: what is spawned, what `serve` has begun, and what another thread does and nobody waits for. So if one of them is what the program is there for, let `main` wait for it.
+- **The program is over when `main` is**, with status 0, whatever all other tasks do then: what is spawned, such as the clients of a server, and what another thread does and nobody waits for. So if one of them is what the program is there for, let `main` wait for it.
 - A wait ends with `ready` if there is something, even when its time is over. So a stream that never pauses never leads to `timeout`. If the whole must end in time, ask `isOver` too.
 - Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
 - A part that goes on for ever, or ends the task or the program, says `-> never`: `tsu part keep -> never`. Then nothing comes after a call of it, as with `finish` and `exit`, and nothing may be open there. Only `main` and other such parts can call it, since the caller of any other part may hold something open.
@@ -117,7 +125,7 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
         | err => return failed
       return done
 
-The tasks of `serve` run in one thread, the first one, and `main` with them. What takes long there holds up the others: a calculation, a disk, a program that reads slowly what we `write`. With `apart` after the outcomes, another thread does it. It is called like any other, `shrink` or `store name=".data"`, and the task waits for the outcome while other tasks go on.
+`main` runs in the first thread, and so do all who use what only that one has, see `Actors`. What takes long there holds up the others in it: a calculation, a disk, a program that reads slowly what we `write`. With `apart` after the outcomes, another thread does it. It is called like any other, `shrink` or `store name=".data"`, and the task waits for the outcome while other tasks go on.
 
 - Four threads are started with the program, if anything in it is `apart` or spawned and can go there, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
 - What is open can go to another thread and come back, `tsu part talk (conn : connection) -> ok (conn : connection) | gone apart`. While it is there, nobody here has it. It goes as it is, also in the middle: what one thread has begun to send as `unsent`, another can send to its end.
@@ -192,8 +200,8 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
 - **What is open can be sent too**: `tsu queue clients of connection most 100`. Then it is called `it` and not `data`. Who has sent it does not have it any more after `ok`, and has it back after `full` and `gone`, where it must be closed or used. Who receives it must do something with it, as with everything open. What still lies in an inbox when it is closed is closed with it. These can be sent: connections of all kinds, also with TLS, `socket bound listener file data input output udp notices`, and the states that libraries make of them. These cannot: `child` and an inbox, since they cannot be closed just like that, and what cannot go to another thread. To send a value with it, make a state of both.
 - So something that is to be used again, such as a connection, can be kept by a task of its own, which waits until somebody asks for it and then sends it there. `programs/Front/Lines.lean` and the pool of `tsunagi-postgres` do that.
 - `counter.spawn` begins a part as a task of its own. Any part will do but `main`. What it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never` is the usual kind.
-- **Which thread does it is not yours to choose**, and changes: whoever has waited, for a letter, a connection, a time or a cell, goes on in whichever thread has time. So a thousand that wait need no thread, and none of them is late because one thread calculates. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others. Nobody can wait with a `handle` open, as what it is would not be known in the next thread: that is an error when the program is built. Only the tasks of the first thread stay there, see the next point.
-- Some things only the first thread has: `serve`, signals, the terminal, `exit`, and what concerns the whole process, such as `confine`. A part that uses one of them, however deep, stays in the first thread when it is spawned, with `main` and all that `serve` begins. That is found out when the program is built, and `tsu help counter.spawn` says where the part goes on, and why. Tasks of the first thread share it: there a long calculation holds up all others.
+- **Which thread does it is not yours to choose**, and changes: whoever has waited, for a letter, a connection, a time or a cell, goes on in whichever thread has time. So a thousand that wait need no thread, and none of them is late because one thread calculates. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others. Nobody can wait with a `handle` open, as what it is would not be known in the next thread: that is an error when the program is built. Only who needs the first thread stays there, see the next point.
+- Some things only the first thread has: signals, the terminal, `exit`, and what concerns the whole process, such as `confine`. A part that uses one of them, however deep, stays in the first thread when it is spawned, with `main`. That is found out when the program is built, and `tsu help counter.spawn` says where the part goes on, and why. Tasks of the first thread share it: there a long calculation holds up all others.
 - **Another task may come in between any two uses of a cell**, if they are in different threads. So look at a cell and change it in one `tsu update`, and not in two steps.
 - An actor can use cells, `metrics` and the log.
 - An inbox is for work and for news, and a cell for what is so now. If all want to know the same number, put it into a cell, and do not ask an actor for it. Who has to wait until it is as they need it takes `tsu updateWhen`.
@@ -269,7 +277,7 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 | `tsu histogram` | `packing milliseconds=30`: how long something took, as `elapsed` gives it | `shop_packing_seconds` |
 
 - `metrics.page` gives all of them as `text`, in the text format of Prometheus. **Mostly nobody calls it, since `httpMetrics.keep` in `tsunagi-http` answers with it**: see `http/README.md`, also for a page of charts in Grafana.
-- On it is also what Linux says of the program, under the names that programs in other languages use: `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds` and `process_start_time_seconds`. `tsunagi_connections` is how many connections of `serve` and `door` there are. It works after `confine` and `harden` too.
+- On it is also what Linux says of the program, under the names that programs in other languages use: `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds` and `process_start_time_seconds`. `tsunagi_connections` is how many connections `door` has let in. It works after `confine` and `harden` too.
 - What stands in the brackets are labels: `text`, `nat`, `Int` or `Bool`. **Each different value is one more number that is kept, here and in Prometheus.** So take words of your own of which there are few, and never what somebody writes, a path or the number of a user. After 1000 of them for one name no new ones are taken, so that nobody can fill the memory (`Family.change_fits`), and `tsunagi_metrics_lost_total` says how often something was not counted. `metrics.limitLabels most=5000` allows more.
 - A counter is there from the first time that it is used. Prometheus does not see that first step, so say `shop.ordersTaken.add size="small" amount=0` at the beginning.
 - The buckets go from 1 millisecond to 10 seconds. `below 10, 100, 1000` at the end of the declaration has others, in milliseconds. `elapsed` gives whole milliseconds, so what takes less than one counts as 0 in the sum.
@@ -360,9 +368,9 @@ The same operations take a `path` or a `place`; `loadFile`, `saveFile`, `saveToD
 
 | For | Operations | Example in `programs/` |
 |---|---|---|
-| TCP | `bindTo`, `bindShared` or `socket reuse bind bindAll`, then `listen accept serve serving connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress` (the last one also over TLS). Better take `net` | `Site/`, `Proxy/` |
+| TCP | `bindTo`, `bindShared` or `socket reuse bind bindAll`, then `listen accept connect connected receive send sendRest endSending`, `noDelay keepAlive peerAddress` (the last one also over TLS). Better take `net` | `Site/`, `Proxy/` |
 | TLS, for who connects | `public import Tsunagi.Tls`. `tls.connectTo` gives a `secure` connection, `tls.sendAll receiveSome close` go on with it. `revocation.check` in `tsunagi-http` asks whether the certificate was called back. The operations below are `trustIn secure handshake send sendRest receive endSecure revocationPlaces checkRevocation`. `tls.agreeOn protocols=protocols` also agrees on what is spoken over it (ALPN), such as `h2`, by way of `offer agreed`; `tlsServer.agreeOn` does the same for a server | `Fetch/` |
-| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. After `serve`, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. What has become of that is in the log, as `tlsFiles.renewed` or `tlsFiles.notRenewed`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo/App.lean` |
+| TLS, for servers | `public import Tsunagi.Tls`. `identityIn` makes an `identity` of two files. In the part that `door.next` lets in, `tlsServer.agree` makes a `served` connection, and `tlsServer` goes on with it. In `TsunagiHttp.Https`, `https` has all that `http` has. To change the certificate while the server runs, hand it to `tlsServer.setIdentity`, and take `tlsServer.currentIdentity` before each `agree`. `public import Tsunagi.TlsFiles` does both with files: `tlsFiles.load` takes `.certificate.pem` and `.key.pem` from the directory where the program runs, and `tlsFiles.renew`, in a task of its own, looks every ten seconds whether they have changed. What has become of that is in the log, as `tlsFiles.renewed` or `tlsFiles.notRenewed`. With `agreeApart` in place of `agree` other threads make the signatures; that is worth it with an RSA key. With `joinIdentities` a server has several, and shows the one for the name that the client wants. The operations below are `identityIn joinIdentities secureAs handshake send sendRest receive endSending endSecure` | `Memo/App.lean` |
 | gzip | `public import Tsunagi.Gzip`. `gzip.pack data=text` packs all at once, and `gzip.begin piece finish` piece by piece. Written in Lean, about 16 MB a second, and the other tasks wait meanwhile. `gzip.unpack most=1000000` unpacks what is there as a whole, and stops at `most` bytes. `packApart pieceApart unpackApart` do the same in another thread, and only the task that asks waits | `tests/pack.py` |
 | names of computers | `dns.server`, `dns.connectTo dns.lookUpAll`, and `dns.lookUp` (IPv4) and `dns.lookUpSix` (IPv6) alone | `Names/`, `Fetch/` |
 | the same inside of this computer | `listenLocal connectLocal peerUser removeOwnFile` | `Status/` |
@@ -457,7 +465,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 
 ## A faster program, for what is released
 
-**For now this does not work for programs over `http`, `grpc`, `rabbitmq` or `redis`**, as in the example below: it does not know `orRead` yet, see `LIMITS.md`.
+**For now this does not work for programs that use `door`, `http`, `grpc`, `rabbitmq` or `redis`**, as in the example below: it does not know `orRead` yet, see `LIMITS.md`.
 
 `tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)). It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
 
@@ -562,11 +570,11 @@ PDF needs none, as it is plain Lean. A library that you took once more with `tsu
       ok s!"{count}\n"
 
 - `tsu state owing of connection` makes a state of something open, and `tsu state sending of connection with left : nat` one with a value that belongs to it. `owing.make it=conn` puts a connection into the state, and `sending.make it=conn left=size` takes the value too. `sending.open it=conn` gives both back. Only the parts of the same namespace can use these two.
-- `tsu state call of nothing with at : Ref` makes a state of nothing that is open. It is for what must be done just once and is not the business of Linux, such as an answer to one of many calls that come over the same connection. All else is as with other states: it must be handed on, on every way, until a part of its library opens it. `call.make at=ref` makes one, and `call.open` gives the value back. It cannot be sent to an inbox, and stays in the first thread. `nothing` is only this word if you have no type of that name.
+- `tsu state call of nothing with at : Ref` makes a state of nothing that is open. It is for what must be done just once and is not the business of Linux, such as an answer to one of many calls that come over the same connection. All else is as with other states: it must be handed on, on every way, until a part of its library opens it. `call.make at=ref` makes one, and `call.open` gives the value back. It cannot be sent to an inbox, but goes with a part that is spawned, and with its task into any thread. `nothing` is only this word if you have no type of that name.
 - `tsu queue asks of Ask most 1000` makes a kind of inbox, see "Actors". The room is from 1 to 1000000.
 - A `cell` is a value that all tasks share, whichever thread they are in. Only functions that name it can see it. One declaration makes one cell for the whole program, and there can be as many as you like; none are made while it runs.
 - `tsu update` changes cells. After `->` come the outcomes, and after `of` the cells. Each outcome takes what it gives and then the new values of these cells. It can read them too, and others with `reads a, b` after that. **All of it is one step**: all cells after `of` and `reads` belong together, and nobody sees one changed and the other not, or comes in between. `tsu function .. writes count` means the same and is the older way to write it.
-- **Between two of them somebody else can come in.** If you look with one function, decide, and change with another, what you saw may be old. In the first thread that is so only if the task waits in between, but with a cell that something `apart` uses too, always. So decide within the update, and give what came of it as outcomes: `-> ok | none of free := if free > 0 then ok (free - 1) else none free`. If something has to happen between the two, such as to write a file, let one task alone do all such changes, one after the other, and send it what is wanted: `programs/Memo/File.lean` does so, and `programs/Shelf/Main.lean` has one that always writes the newest.
+- **Between two of them somebody else can come in.** If you look with one function, decide, and change with another, what you saw may be old. That is so always, also if the task does not wait in between, as others run at the same time in other threads. So decide within the update, and give what came of it as outcomes: `-> ok | none of free := if free > 0 then ok (free - 1) else none free`. If something has to happen between the two, such as to write a file, let one task alone do all such changes, one after the other, and send it what is wanted: `programs/Memo/File.lean` does so, and `programs/Shelf/Main.lean` has one that always writes the newest.
 - `tsu updateWhen` is an update that may come too early. Where there is nothing for it yet it says `wait`, in place of an outcome:
 
       tsu cell free : nat := 4

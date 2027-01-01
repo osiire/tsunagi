@@ -59,6 +59,19 @@ tsu part answerTo (request : http.Request) -> ok (answer : http.Answer)
   hello
   return ok
 
+tsu part visit (conn : connection) -> done
+  http.welcome
+  repeat
+    http.nextRequest idle=60 seconds=10
+      | over => return done
+    answerTo
+    http.reply seconds=10
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu logged main (outside : outside)
   settings.load
     | bad => cannotStart; log.exit status=2
@@ -67,15 +80,10 @@ tsu logged main (outside : outside)
     | failed => cannotStart; log.exit status=2
   net.listenAt
     | failed => reasonText text=why; cannotStart; log.exit status=2
-  serve most=100
-    | err => close it=socket; log.exit status=1
-  http.welcome
   repeat
-    http.nextRequest idle=60 seconds=10
-      | over => finish
-    answerTo
-    http.reply seconds=10
-      | over => finish
+    door.next most=100
+      | over | failed => log.exit status=1
+    guest.spawn
 ```
 
 | Words | For |

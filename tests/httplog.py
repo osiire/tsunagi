@@ -30,6 +30,13 @@ tsu part client (conn : connection) -> done
           | over => return done
 end app
 tsu use app as safeApp with http as https, connection as served
+tsu part visit (conn : connectionNEEDS) -> done
+  RUN
+  return done
+tsu part guest (conn : connection, seat : door.seatNEEDS) -> done
+  visit
+  door.leave
+  return done
 MAIN
   arguments
     | err => exit status=9
@@ -38,10 +45,10 @@ MAIN
   net.listenOn port=%d
     | failed => exit status=1
   START
-  serve most=20
-    | err => close it=socket; exit status=1
-  RUN
-  finish
+  repeat
+    door.next most=20
+      | over | failed => exit status=1
+    guest.spawn
 ''' % PORT
 START = '''loadFile name=".cert" data=certificate
     | missing | err => close it=socket; exit status=1
@@ -54,57 +61,65 @@ SHORT = r'''
 tsu function route (request : bytes) -> whole | pieces | few | back | body | bad :=
   match ((String.fromUTF8Lossy request).splitOn " ")[1]?.getD "" with | "/whole?SECRET" => whole | "/pieces" => pieces | "/few" => few | "/back" => back | "/body" => body | _ => bad
 tsu function some_ -> ok (data : bytes) := ok "12345".toUTF8
+tsu part visit (conn : connection) -> done
+  http.readHead seconds=1
+    | gone => close it=conn; return done
+    | late => http.refuse status=408 body="slow"; return done
+    | tooLong => http.refuse status=431 body="long"; return done
+  route
+    | whole => http.answer status=200 body="fine"; return done
+    | bad => http.answer status=500 body="bad"; return done
+    | body =>
+      http.readBody most=100 seconds=1
+        | gone => close it=conn; return done
+        | bad | late | tooLong => http.refuse status=400 body="no"; return done
+      http.answer status=200 body="fine"; return done
+    | back =>
+      address text="127.0.0.1:%d" address=there
+        | bad => http.answer status=502 body="no"; return done
+      net.connectTo address=there seconds=2 conn=back
+        | failed => http.answer status=502 body="no"; return done
+      net.receiveSome conn=back data=piece seconds=2
+        | eof | failed => close it=back; http.answer status=502 body="no"; return done
+      http.relay seconds=2 wait=2
+      return done
+    | few =>
+      http.begin status=200 type="a/b" size=6 seconds=2
+        | failed => return done
+      some_
+      http.more seconds=2
+        | tooMuch => http.breakOff; return done
+        | failed => return done
+      http.end
+        | short => return done
+      return done
+    | pieces =>
+      http.begin status=201 type="a/b" size=5 seconds=2
+        | failed => return done
+      some_
+      http.more seconds=2
+        | tooMuch => http.breakOff; return done
+        | failed => return done
+      http.end
+        | short => return done
+      return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
 tsu logged main
   net.listenOn port=%d
     | failed => exit status=1
-  serve most=20
-    | err => close it=socket; exit status=1
-  http.readHead seconds=1
-    | gone => close it=conn; finish
-    | late => http.refuse status=408 body="slow"; finish
-    | tooLong => http.refuse status=431 body="long"; finish
-  route
-    | whole => http.answer status=200 body="fine"; finish
-    | bad => http.answer status=500 body="bad"; finish
-    | body =>
-      http.readBody most=100 seconds=1
-        | gone => close it=conn; finish
-        | bad | late | tooLong => http.refuse status=400 body="no"; finish
-      http.answer status=200 body="fine"; finish
-    | back =>
-      address text="127.0.0.1:%d" address=there
-        | bad => http.answer status=502 body="no"; finish
-      net.connectTo address=there seconds=2 conn=back
-        | failed => http.answer status=502 body="no"; finish
-      net.receiveSome conn=back data=piece seconds=2
-        | eof | failed => close it=back; http.answer status=502 body="no"; finish
-      http.relay seconds=2 wait=2
-      finish
-    | few =>
-      http.begin status=200 type="a/b" size=6 seconds=2
-        | failed => finish
-      some_
-      http.more seconds=2
-        | tooMuch => http.breakOff; finish
-        | failed => finish
-      http.end
-        | short => finish
-      finish
-    | pieces =>
-      http.begin status=201 type="a/b" size=5 seconds=2
-        | failed => finish
-      some_
-      http.more seconds=2
-        | tooMuch => http.breakOff; finish
-        | failed => finish
-      http.end
-        | short => finish
-      finish
-''' % (PORT + 2, PORT + 3)
+  repeat
+    door.next most=20
+      | over | failed => exit status=1
+    guest.spawn
+''' % (PORT + 3, PORT + 2)
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:1200], flush=True)
 with tempfile.TemporaryDirectory() as d:
-    text = PROGRAM.replace("  START\n", f"  {START}\n" if TLS else "").replace("RUN", "tlsServer.agree seconds=5\n    | failed => finish\n  safeApp.client" if TLS else "app.client")
+    text = PROGRAM.replace("  START\n", f"  {START}\n" if TLS else "").replace("NEEDS", ", identity : identity" if TLS else "").replace("RUN", "tlsServer.agree seconds=5\n    | failed => return done\n  safeApp.client" if TLS else "app.client")
     todo = [("logged", text.replace("MAIN", "tsu logged main")), ("plain", text.replace("MAIN", "tsu main"))] + ([] if TLS else [("short", SHORT)])
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         for (name, _), (ok, out) in zip(todo, pool.map(lambda x: build.build(d, *x, HEAD), todo)): check(f"{name} builds", ok and "warning" not in out, out[out.find("error"):])

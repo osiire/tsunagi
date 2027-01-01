@@ -63,12 +63,6 @@ inductive Act : Sig → Type
       [("ok", [r "socket" .listener]), ("err", [r "socket" .bound, v "why" .reason])]⟩
   | accept : Act ⟨[r "socket" .listener], [("ok", [r "socket" .listener, r "conn" .connection]),
       ("again", [r "socket" .listener]), ("err", [r "socket" .listener, v "why" .reason])]⟩
-  /-- Every connection becomes a task of its own, which begins at `connection` and ends with `finish`.
-  Values that are there go to each task as well. No more than `most` tasks run at a time. -/
-  | serve : Act ⟨[r "socket" .listener, v "most" .nat],
-      [("connection", [r "conn" .connection]), ("err", [r "socket" .listener, v "why" .reason])]⟩
-  /-- How many tasks are there that began with a connection of `serve`. The one that asks does not count. -/
-  | serving : Act ⟨[], [("ok", [v "tasks" .nat])]⟩
   | connect : Act ⟨[v "address" .address], [("started", [r "conn" .connecting]), ("err", [v "why" .reason])]⟩
   /-- Whether it worked. First wait until the connection is writable: too early counts as `err`. -/
   | connected : Act ⟨[r "conn" .connecting], [("ok", [r "conn" .connection]), ("err", [r "conn" .handle, v "why" .reason])]⟩
@@ -331,12 +325,9 @@ inductive Act : Sig → Type
   /-- Ends the program. -/
   | exit : Act ⟨[v "status" .nat], []⟩
 
-/-- Whether another task begins at the first outcome. It gets no resources but those of the outcome. -/
-def Act.forks {s : Sig} : Act s → Bool | .serve => true | _ => false
-
 /-- These concern the whole task and not only the part that they are in: they never come back to it. With
 `exit` the kernel closes all. -/
-def Act.wholeTask {s : Sig} : Act s → Bool | .exit => false | a => s.outs.isEmpty || a.forks
+def Act.wholeTask {s : Sig} : Act s → Bool | .exit => false | _ => s.outs.isEmpty
 
 def waits (name : String) (d : Direction) : List (String × Sigma Act) :=
   Thing.names.filterMap fun (_, t) => if can : t.waits = true then some (name, ⟨_, .wait d t can⟩) else none
@@ -344,7 +335,7 @@ def waits (name : String) (d : Direction) : List (String × Sigma Act) :=
 /-- Operations by name. If a name is there more than once, the first that fits counts. -/
 def acts : List (String × Sigma Act) :=
   [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo false⟩), ("bindShared", ⟨_, .bindTo true⟩), ("listen", ⟨_, .listen⟩),
-   ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("serving", ⟨_, .serving⟩), ("connect", ⟨_, .connect⟩),
+   ("accept", ⟨_, .accept⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
    ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("offer", ⟨_, .offer .known⟩), ("offer", ⟨_, .offer .anybody⟩), ("agreed", ⟨_, .agreed .known⟩), ("agreed", ⟨_, .agreed .anybody⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
    ("handshake", ⟨_, .handshake .known⟩), ("handshake", ⟨_, .handshake .anybody⟩), ("endSecure", ⟨_, .endSecure .known⟩), ("endSecure", ⟨_, .endSecure .anybody⟩),
@@ -631,10 +622,9 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- What is open in its needs goes with it. Nothing open can come back, or it would be lost. -/
   | spawn (part : Fin W.sigs.size) (plain : W.sigs[part].outs.all (·.2.noRes) = true) : Op W home W.sigs[part].spawning
 
-def Op.forks {W : World T} {home : String} {s : Sig} : Op W home s → Bool | .act a => a.forks | _ => false
 def Op.wholeTask {W : World T} {home : String} {s : Sig} : Op W home s → Bool
   | .act a => a.wholeTask
-  | op => s.outs.isEmpty || op.forks
+  | _ => s.outs.isEmpty
 
 /-- An edge goes to a node, or leaves the part by an exit. -/
 inductive Target (nodes exits : Nat) | node (i : Fin nodes) | exit (e : Fin exits)
@@ -693,9 +683,9 @@ structure Block (W : World T) (home : String) (ctxs : Array Ctx) (outs : List (S
   /-- The names of the results here. -/
   name : String → String
   next : Table fun i : Fin sig.outs.length => Way T ctxs outs take (sig.outs.get i).2 name
-  /-- Where a task ends or begins, nothing is open but what the operation knows of. -/
-  closed : (sig.outs.isEmpty || op.forks) = true → rest.noRes = true
-  /-- Only a graph without exits may end or double its task, or call a part that has no exits. Whoever
+  /-- Where a task ends, nothing is open. -/
+  closed : sig.outs.isEmpty = true → rest.noRes = true
+  /-- Only a graph without exits may end its task, or call a part that has no exits. Whoever
   calls such a part leaves nothing open behind, by `closed`. So nothing open is forgotten in the
   callers either, however many there are. -/
   whole : op.wholeTask = true → outs.isEmpty = true

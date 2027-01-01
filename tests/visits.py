@@ -26,6 +26,13 @@ with tempfile.TemporaryDirectory() as d:
         p.send_signal(signal.SIGKILL); p.wait(); p = start()
         check("after a restart", (get(b"served")[1], get(b"lost")[1]), (b"30 a.txt\n0 (others)\n30 (total)\n", b"7 x\n0 (others)\n7 (total)\n"))
         check("own memory has no file", get(b"total")[1], b"30 files, asked 3 times\n")
+        # Many at once, and each time that all have their answers: the newest counts are in the file, and not some that were written late.
+        want, last = 7, lambda: open(f"{d}/.lost", "rb").read()  # the last digit comes first there
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            for turn in range(1000):
+                list(pool.map(get, [b"x"] * 12)); want += 12
+                if f"\n{str(want)[::-1]} %78\n".encode() not in last(): break
+        check("counted at the same time", (turn, last() if turn < 999 else b""), (999, b""))
         p.kill(); p.wait(); open(f"{d}/.lost", "w").write("nonsense"); p = start(); time.sleep(0.2)
         check("a broken file ends the server", (p.poll(), open(f"{d}/.lost").read()), (1, "nonsense"))
     finally: p.kill(); p.wait()

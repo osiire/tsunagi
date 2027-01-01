@@ -1,5 +1,6 @@
 module
 public import Tsunagi.Net
+public import Tsunagi.Door
 /-! A chat for `nc` or telnet: one line is one message, and the first line is the name. Every connection belongs to its own task. They share only the log, and each task sends from there what its client has not got yet. So a slow client delays nobody, and needs no memory of its own. -/
 
 public section
@@ -91,16 +92,24 @@ tsu part talk (conn : connection, name : bytes, rest : bytes, seen : nat) -> ove
             | eof | err => return over
             | got => break
 
-tsu main
-  net.listenOn port=18083
-    | failed => exit status=1
-  serve most=5000
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   readName
-    | gone => close it=conn; finish
+    | gone => close it=conn; return done
   now
   announce what=" is here"
   talk
   close it=conn
   announce what=" has left"
-  finish
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port=18083
+    | failed => exit status=1
+  repeat
+    door.next most=5000
+      | over | failed => exit status=1
+    guest.spawn

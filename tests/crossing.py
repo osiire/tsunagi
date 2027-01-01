@@ -293,15 +293,23 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
   net.sendAll seconds=40
     | failed => close it=conn; return gone
   return ok
-tsu main (outside : outside)
-  net.listenOn port=PORT
-    | failed => exit status=1
-  serve most=900
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection, outside : outside) -> done
   repeat
     client
       | ok => continue
-      | gone => finish
+      | gone => return done
+tsu part guest (conn : connection, seat : door.seat, outside : outside) -> done
+  visit
+  door.leave
+  return done
+
+tsu main (outside : outside)
+  net.listenOn port=PORT
+    | failed => exit status=1
+  repeat
+    door.next most=900
+      | over | failed => exit status=1
+    guest.spawn
 '''
 def program(threads=""):
     text = PROGRAM.replace("PORT1", str(PORT + 1)).replace("PORT2", str(PORT + 2)).replace("PORT", str(PORT)).replace("SIZE", str(SIZE))

@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as d:
         # Many at once, and killed right after the last answer: the list in the file is the newest, and not one that was written late.
         # One from before is in the list, and its file is gone.
         old = len(re.findall("/get/", ask("GET", "/").body.decode()))
-        for turn in range(5):
+        for turn in range(12):
             with concurrent.futures.ThreadPoolExecutor(12) as pool: got = list(pool.map(lambda i: put(f"{turn}-{i}", "x/y", b"1").status, range(40)))
             p.kill(); p.wait(); p = start(); page = ask("GET", "/").body.decode(); names = {n for n in re.findall(r"\d+-\d+(?=<)", page)}
             there = len(re.findall("/get/", page)); files = len(os.listdir(d + "/files"))

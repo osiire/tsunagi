@@ -200,13 +200,14 @@ try:
             os.utime(root + "/short.txt", (i, i)); s.sendall(b"HEAD /short.txt HTTP/1.1\r\n" + H + b"\r\n"); a = r.answer(True)[1].get("last-modified")
             if a != email.utils.formatdate(i, usegmt=True): wrong.append((i, a))
     os.utime(root + "/short.txt", (1e9, 1e9)); check("dates are right", not wrong, wrong)
-    # Many who ask without a pause take turns. They all ask while the server stands still, so that only the order counts, and not the time.
-    l = [connect() for _ in range(4)]; get(b"/sub/"); os.kill(p.pid, signal.SIGSTOP); os.waitpid(p.pid, os.WUNTRACED)
-    for i, s in enumerate(l): s.sendall((b"POST /say HTTP/1.1\r\n" + H + b"Content-Length: 1\r\n\r\n%d" % i) * 20)
+    # More ask without a pause than there are threads, and nobody has to wait until another is done. They all ask while the server stands still, so that only the order counts, and not the time.
+    l = [connect() for _ in range(8)]; get(b"/sub/"); os.kill(p.pid, signal.SIGSTOP); os.waitpid(p.pid, os.WUNTRACED)
+    for i, s in enumerate(l): s.sendall((b"POST /say HTTP/1.1\r\n" + H + b"Content-Length: 1\r\n\r\n%d" % i) * 10)
     os.kill(p.pid, signal.SIGCONT)
-    for s in l: r = Reader(s); [r.answer() for _ in range(20)]; s.close()
+    for s in l: r = Reader(s); [r.answer() for _ in range(10)]; s.close()
     x = Listener(b"Last-Event-ID: 23"); a = [int(x.next().split(b"data: ")[1]) for _ in range(80)]; x.s.close()
-    check("clients that ask without a pause take turns", all(a[i:i + 4].count(c) <= 2 for i in range(77) for c in range(4)), a)
+    first = min([i for i, c in enumerate(a) if c == x][9] for x in range(8)); least = min(a[:first].count(c) for c in range(8))
+    check("clients that ask without a pause take turns", least >= 3, (least, a))
     # Time
     def silent(data, low, high, want):
         with connect() as s: s.sendall(data); t = time.time(); a = rest(s); t = time.time() - t; return low < t < high and a.count(b"HTTP/1.1 ") == want.count(b"HTTP/1.1 ") and a.startswith(want[:12]), (t, a)

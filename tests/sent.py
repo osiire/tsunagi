@@ -89,15 +89,22 @@ tsu part client (conn : connection, context : log.Fields) -> done
     access.answered
 end app
 tsu use app as safeApp with http as https, connection as served
+tsu part visit (conn : connectionNEEDS) -> done
+  another
+  RUN
+  return done
+tsu part guest (conn : connection, seat : door.seatNEEDS) -> done
+  visit
+  door.leave
+  return done
 tsu logged main
   net.listenOn port=%d
     | failed => exit status=1
   START
-  serve most=20
-    | err => close it=socket; exit status=1
-  another
-  RUN
-  finish
+  repeat
+    door.next most=20
+      | over | failed => exit status=1
+    guest.spawn
 ''' % PORT
 PLAIN = ("", "app.client")
 SAFE = ('''loadFile name=".cert" data=certificate
@@ -106,13 +113,13 @@ SAFE = ('''loadFile name=".cert" data=certificate
     | missing | err => close it=socket; exit status=1
   identityIn
     | bad => close it=socket; exit status=1''', '''tlsServer.agree seconds=5
-    | failed => finish
+    | failed => return done
   safeApp.client''')
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:900], flush=True)
 with tempfile.TemporaryDirectory() as d:
     start, run = SAFE if TLS else PLAIN
-    ok, out = build.build(d, "p", PROGRAM.replace("  START\n", f"  {start}\n" if start else "").replace("RUN", run), HEAD); check("builds", ok and "warning" not in out, out[out.find("error"):])
+    ok, out = build.build(d, "p", PROGRAM.replace("  START\n", f"  {start}\n" if start else "").replace("RUN", run).replace("NEEDS", ", identity : identity" if TLS else ""), HEAD); check("builds", ok and "warning" not in out, out[out.find("error"):])
     if not ok: sys.exit(1)
     if TLS: subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=x", "-days", "9", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", d + "/.key", "-out", d + "/.cert"], check=True, capture_output=True); trust = ssl.create_default_context(cafile=d + "/.cert")
     open(d + "/.log.conf", "w").write("format = json"); open(d + "/a.txt", "w").write("line\n" * 1000); open(d + "/b.bin", "wb").write(os.urandom(300000)); os.utime(d + "/a.txt", (1e9, 1e9)); os.utime(d + "/b.bin", (1e9, 1e9))

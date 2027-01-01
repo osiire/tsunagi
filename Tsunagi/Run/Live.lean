@@ -22,8 +22,6 @@ inductive How | ready | late | told
 /-- What a task can want of the machine, and what it hears when it goes on. -/
 inductive Ask (P : Prog T) : Type → Type
   | wait (until_ : Nat) : Ask P Bool
-  | count : Ask P Nat
-  | serve (listener : Handle) (most : Nat) : Ask P (Handle ⊕ Reason)
   /-- `()`: there are no other threads, so it has to do it itself. -/
   | apart (job : Job P) : Ask P (Did T P.world.sigs[job.part] ⊕ Unit)
 
@@ -43,8 +41,6 @@ inductive Ask (P : Prog T) : Type → Type
   | exit (status : UInt8) : Ask P Empty
 def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A) → Turn P A
   | _, .wait u, g => .wait u (g true) (g false)
-  | _, .count, g => .count g
-  | _, .serve listener most, g => .serve listener most (fun c => g (.inl c)) (fun why => g (.inr why))
   | _, .apart job, g => .apart job (fun d => g (.inl d)) (g (.inr ()))
 
 
@@ -62,8 +58,6 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .go a => .go (f a)
   | .wait u a b => .wait u (f a) (f b)
   | .rest fd u self => .rest fd u (self.map f)
-  | .serve listener most c e => .serve listener most (fun x => f (c x)) (fun x => f (e x))
-  | .count a => .count fun n => f (a n)
   | .apart job back here => .apart job (fun d => f (back d)) (f here)
   | .report r => .report r
 
@@ -90,7 +84,6 @@ structure Around (P : Prog T) where
   epoll : Option UInt32
   all : Shared P
   id : Nat
-  busy : Bool
 
 end Tsunagi.Core
 namespace Tsunagi.Fun
@@ -107,7 +100,7 @@ variable {T : Types} {P : Prog T}
 
 /-- A whole task. `error`: the function has given up, since it counts how often it goes round, and this is what it leaves. -/
 abbrev Whole (P : Prog T) := Fun.Task (Ask P) (Around P) (Except (Around P) (Around P × Report P))
-abbrev Around.turn (w : Around P) (a : At P) : Talk (Shared P × Turn P (At P)) := a.turn w.all w.epoll w.id w.busy
+abbrev Around.turn (w : Around P) (a : At P) : Talk (Shared P × Turn P (At P)) := a.turn w.all w.epoll w.id
 
 /-- The function does what `u` says, then what the graph says. Nodes that ask nobody are gone through at once. -/
 inductive Follows : Around P → Talk (Shared P × Turn P (At P)) → Whole P → Prop
@@ -161,8 +154,8 @@ def speak : (t : Whole P) → {w : Around P} → (u : Ghost (Talk (Shared P × T
   | .stop q left f, _, _, h => .done (left.all, q.turn fun i => .fn (f i) ⟨(· = h.of_stop.choose i), _, fun _ => .rfl⟩ (by change ∀ w, Follows w (w.turn (Ghost.of (h.of_stop.choose i)).out) _; rw [Ghost.out_of]; exact h.of_stop.choose_spec.2 i))
 
 /-- Goes on until the task waits or ends, or, in the graph, for 1000 nodes. -/
-def Live.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) (all : Shared P) : Live P → Talk (Shared P × Turn P (Live P))
-  | .graph a => (At.turns epoll id busy 1000 all a).bind fun (all, turn) => .done (all, turn.map .graph)
-  | .fn run at_ ok => speak (run ⟨epoll, all, id, busy⟩) (w := ⟨epoll, all, id, busy⟩) ⟨(· = At.turn all epoll id busy at_.out), _, fun _ => .rfl⟩ (by change Follows _ (Ghost.of (At.turn all epoll id busy at_.out)).out _; rw [Ghost.out_of]; exact ok ⟨epoll, all, id, busy⟩)
+def Live.turns (epoll : Option UInt32) (id : Nat) (all : Shared P) : Live P → Talk (Shared P × Turn P (Live P))
+  | .graph a => (At.turns epoll id 1000 all a).bind fun (all, turn) => .done (all, turn.map .graph)
+  | .fn run at_ ok => speak (run ⟨epoll, all, id⟩) (w := ⟨epoll, all, id⟩) ⟨(· = At.turn all epoll id at_.out), _, fun _ => .rfl⟩ (by change Follows _ (Ghost.of (At.turn all epoll id at_.out)).out _; rw [Ghost.out_of]; exact ok ⟨epoll, all, id⟩)
 
 end Tsunagi.Core

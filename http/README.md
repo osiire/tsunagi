@@ -39,30 +39,38 @@ tsu function route (request : http.Request) -> file (path : path) | other (answe
     | .inr _ => other (.text "not found\n" 404)
 tsu function notFound -> ok (answer : http.Answer) := ok (.text "not found\n" 404)
 
-tsu main
-  net.listenOn port=18209
-    | failed => print text="the port is in use\n"; exit status=1
-  serve most=100
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   http.welcome
   repeat
     http.nextRequest idle=60 seconds=10
-      | over => finish
+      | over => return done
     route
       | file =>
         http.replyFile cache="no-cache" seconds=10
           | next => continue
-          | over => finish
+          | over => return done
           | missing => notFound
     http.reply seconds=10
-      | over => finish
+      | over => return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port=18209
+    | failed => print text="the port is in use\n"; exit status=1
+  repeat
+    door.next most=100
+      | over | failed => exit status=1
+    guest.spawn
 ```
 
 The types keep the order. `welcome` makes a `client` of a connection, and `nextRequest` makes it `owing`. Only an answer makes it a `client` again, so none is forgotten, none is given twice, and nobody asks for the next request before. **`over` always means that the connection is closed already**, and that the client was told why if it did something wrong. For a log there is more to know, see below.
 
 | Words | For |
 |---|---|
-| `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time: take less than `serve` has places |
+| `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time: take less than `door.next` lets in |
 | `http.takeBody` | the body, as a whole |
 | `http.takePiece` | the body piece by piece, for what should not be in memory |
 | `http.takeForm storeForm` | a form with files, in memory or into a directory: see below |
@@ -345,7 +353,7 @@ When a program is replaced by a new one, nobody should lose an answer:
         guest.spawn
 
 - `http.untilStopped` waits for SIGTERM or Ctrl-C.
-- `door.next` takes the place of `serve`. `http.drain` closes the door, so nobody new comes in. A `seat` that is not given back is an error when the program is built.
+- `http.drain` closes the door, so nobody new comes in. A `seat` that is not given back is an error when the program is built.
 - `http.drain` lets those go who have no request, and makes `httpEnd.ending` true, which browsers that listen must hear of: see below. All others get their answer. Who has connected and asked nothing yet has one more second.
 - `late` comes after `seconds`, with how many `tasks` are still there. Docker kills ten seconds after SIGTERM, if nobody has told it otherwise, and systemd after 90. So take less.
 - With `http` and `https` in one program, `http.drain` is for both.
@@ -409,8 +417,8 @@ Linux then gives each new connection to one of them, and it stays there. They mu
       if ending then over else if seen ≥ said.count then wait else ...
 
 - **Read `httpEnd.ending` in it too**, and let the browser go then. Otherwise `http.drain` waits for it until its time is over. A browser with an `EventSource` connects again by itself. It is one cell for `http` and `https`.
-- `ready` says that something came from the browser. `http.heard` looks: it is `over` if the browser has gone, which is noticed at once, and then its place in `serve` is free again. Otherwise go on and wait again. What the browser asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. What is left of the body of its request is thrown away.
-- `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web/Main.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
+- `ready` says that something came from the browser. `http.heard` looks: it is `over` if the browser has gone, which is noticed at once, and then its seat is free again. Otherwise go on and wait again. What the browser asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. What is left of the body of its request is thrown away.
+- `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web/Main.lean` has all of it. Each browser holds one of the seats of `door`, so allow enough of them.
 
 ## One request for each connection
 

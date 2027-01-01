@@ -85,6 +85,22 @@ tsu part answer (conn : https.owing, request : bytes, back : nat) -> done
       return done
     | other => https.answer status=404 body="not here"; return done
 
+tsu part visit (conn : connection, back : nat) -> done
+  tlsServer.currentIdentity
+    | missing => close it=conn; return done
+  tlsServer.agree seconds=3
+    | failed => noted; print; return done
+  https.readHead seconds=3
+    | tooLong => https.refuse status=431 body="too long"; return done
+    | late => https.answer status=408 body="late"; return done
+    | gone => close it=conn; return done
+  answer
+  return done
+tsu part guest (conn : connection, seat : door.seat, back : nat) -> done
+  visit
+  door.leave
+  return done
+
 tsu main
   arguments
     | err => exit status=9
@@ -108,18 +124,10 @@ tsu main
   tlsServer.setIdentity
   net.listenOn
     | failed => exit status=6
-  serve most=300
-    | err => close it=socket; exit status=5
-  tlsServer.currentIdentity
-    | missing => close it=conn; finish
-  tlsServer.agree seconds=3
-    | failed => noted; print; finish
-  https.readHead seconds=3
-    | tooLong => https.refuse status=431 body="too long"; finish
-    | late => https.answer status=408 body="late"; finish
-    | gone => close it=conn; finish
-  answer
-  finish
+  repeat
+    door.next most=300
+      | over | failed => exit status=5
+    guest.spawn
 '''
 with tempfile.TemporaryDirectory() as d:
     def sh(*a): return subprocess.run(a, cwd=d, check=True, capture_output=True)

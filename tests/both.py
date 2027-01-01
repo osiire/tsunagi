@@ -29,24 +29,28 @@ tsu part talk (conn : connection) -> over (conn : handle)
   said
   print
   return over
+tsu part guest (conn : connection, seat : door.seat) -> never
+  talk
+  close it=conn
+  door.leave
+  exit status=0
 tsu main
   net.listenOn port=%d
     | failed => exit status=1
-  serve most=5
-    | err => close it=socket; exit status=1
-  talk
-  close it=conn
-  exit status=0
+  repeat
+    door.next most=5
+      | over | failed => exit status=1
+    guest.spawn
 ''' % (SIZE, PORT)
 if TLS:
     PROGRAM = PROGRAM.replace("net.receive", "tlsServer.receive").replace("(conn : connection) ->", "(conn : served) ->").replace("  talk\n", '''  loadFile name=".cert" data=certificate
-    | missing | err => close it=conn; exit status=1
+    | missing | err => close it=conn; door.leave; exit status=1
   loadFile name=".key" data=key
-    | missing | err => close it=conn; exit status=1
+    | missing | err => close it=conn; door.leave; exit status=1
   identityIn
-    | bad => close it=conn; exit status=1
+    | bad => close it=conn; door.leave; exit status=1
   tlsServer.agree seconds=5
-    | failed => exit status=1
+    | failed => door.leave; exit status=1
   talk
 ''')
 def check(n, ok, got=""):

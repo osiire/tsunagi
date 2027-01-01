@@ -20,32 +20,40 @@ PROGRAM = '''tsu part pieces (conn : http.owing, size : nat) -> full | short | t
   http.«end»
     | short => return short
   return full
-tsu main
-  net.listenOn port=%d
-    | failed => exit status=1
-  serve most=9
-    | err => close it=socket; exit status=1
+tsu part visit (conn : connection) -> done
   http.readHead seconds=1
-    | tooLong => http.answer status=431 body="long"; finish
-    | late => http.answer status=408 body="late"; finish
-    | gone => close it=conn; finish
+    | tooLong => http.answer status=431 body="long"; return done
+    | late => http.answer status=408 body="late"; return done
+    | gone => close it=conn; return done
   startsWith data=request start="GET /exact "
     | yes =>
       pieces size=8
-        | short | tooMuch => finish
-      finish
+        | short | tooMuch => return done
+      return done
   startsWith data=request start="GET /more "
     | yes =>
       pieces size=5
-        | short | tooMuch => finish
-      finish
+        | short | tooMuch => return done
+      return done
   startsWith data=request start="GET /less "
     | yes =>
       pieces size=100
-        | short | tooMuch => finish
-      finish
+        | short | tooMuch => return done
+      return done
   http.answer status=404 body="no"
-  finish
+  return done
+tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+
+tsu main
+  net.listenOn port=%d
+    | failed => exit status=1
+  repeat
+    door.next most=9
+      | over | failed => exit status=1
+    guest.spawn
 ''' % PORT
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:500])
@@ -56,7 +64,7 @@ def ask(data, wait=0):
         while p := s.recv(65536): got += p
         return got.split(b"\r\n\r\n", 1)
 with tempfile.TemporaryDirectory() as d:
-    ok, out = build.build(d, "p", PROGRAM.replace("        | short | tooMuch => finish\n", "", 1)); check("outcomes that nobody handles", not ok and "have no `|` line" in out, out)
+    ok, out = build.build(d, "p", PROGRAM.replace("        | short | tooMuch => return done\n", "", 1)); check("outcomes that nobody handles", not ok and "have no `|` line" in out, out)
     ok, out = build.build(d, "p", PROGRAM); check("builds", ok, out)
     if ok:
         p = subprocess.Popen([d + "/p"], cwd=d); time.sleep(.3); fds = lambda: sorted(os.readlink(f"/proc/{p.pid}/fd/{f}") for f in os.listdir(f"/proc/{p.pid}/fd")); idle = fds()

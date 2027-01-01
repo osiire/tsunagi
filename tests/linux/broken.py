@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """broken.py PORT: connections that fail. What can be done with them, what the reason is, and answers that must arrive."""
-import os, random, socket, struct, subprocess, sys, tempfile, time
+import os, random, re, socket, struct, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/.."); import build as tools; PORT = int(sys.argv[1]); failed = 0
 HEAD = '''tsu function number (why : reason) -> ok (n : nat) := ok (match why with | .refused => 40 | .reset => 41 | .inUse => 42 | .impossible => 43 | .timeout => 44 | _ => 45)
 '''
-SERVE = f'''tsu main
+def server(body):
+    """A server whose clients do this."""
+    return "tsu part visit (conn : connection) -> done\n" + re.sub(r"\bfinish\b", "return done", body) + f'''tsu part guest (conn : connection, seat : door.seat) -> done
+  visit
+  door.leave
+  return done
+tsu main
   net.listenOn port={PORT}
     | failed => number; exit status=n
-  serve most=9
-    | err => close it=socket; exit status=1
+  repeat
+    door.next most=9
+      | over | failed => exit status=1
+    guest.spawn
 '''
 CLIENT = '''tsu main
   address text="127.0.0.1:%d"
@@ -29,11 +37,11 @@ with tempfile.TemporaryDirectory() as d:
         ok, out = tools.build(d, name, HEAD + text); return int(not ok), out
     def start(name): p = subprocess.Popen([f"{d}/{name}"], cwd=d); time.sleep(.3); return p
     # Linux tells an error once. Whoever reads again would see a normal end.
-    code, out = build("again", SERVE + READ % (2, "\n      net.receiveSome seconds=2\n        | got | eof | failed => close it=conn; finish")); check("read again after an error", code != 0 and "needs conn: connection, but 'conn' is handle" in out, out)
-    code, out = build("again2", SERVE + "  send data=\"one\"\n    | err => close it=conn; finish\n    | done => close it=conn; finish\n    | part => send data=\"two\"\n        | done | part | err => close it=conn; finish\n"); check("something new before the rest", "needs conn: connection, but 'conn' is unsent" in out, out)
-    code, out = build("half", SERVE + "  send data=\"one\"\n    | done | err => close it=conn; finish\n    | part => endSending\n        | ok | err => close it=conn; finish\n"); check("the end before the rest", "needs conn: connection, but 'conn' is unsent" in out, out)
-    code, out = build("sent", SERVE + "  endSending\n    | err => close it=conn; finish\n  net.sendAll data=\"x\" seconds=1\n    | done | failed => close it=conn; finish\n"); check("send after the end", code != 0 and "'conn' is receiving" in out, out)
-    code, out = build("read", SERVE + READ % (1, "number; close it=conn; exit status=n")); check("builds", code == 0, out)
+    code, out = build("again", server(READ % (2, "\n      net.receiveSome seconds=2\n        | got | eof | failed => close it=conn; finish"))); check("read again after an error", code != 0 and "needs conn: connection, but 'conn' is handle" in out, out)
+    code, out = build("again2", server("  send data=\"one\"\n    | err => close it=conn; finish\n    | done => close it=conn; finish\n    | part => send data=\"two\"\n        | done | part | err => close it=conn; finish\n")); check("something new before the rest", "needs conn: connection, but 'conn' is unsent" in out, out)
+    code, out = build("half", server("  send data=\"one\"\n    | done | err => close it=conn; finish\n    | part => endSending\n        | ok | err => close it=conn; finish\n")); check("the end before the rest", "needs conn: connection, but 'conn' is unsent" in out, out)
+    code, out = build("sent", server("  endSending\n    | err => close it=conn; finish\n  net.sendAll data=\"x\" seconds=1\n    | done | failed => close it=conn; finish\n")); check("send after the end", code != 0 and "'conn' is receiving" in out, out)
+    code, out = build("read", server(READ % (1, "number; close it=conn; exit status=n"))); check("builds", code == 0, out)
     if code == 0:
         p = start("read"); second = subprocess.run([d + "/read"], timeout=5).returncode; check("the port is in use", second == 42, second)
         s = socket.create_connection(("127.0.0.1", PORT)); s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); s.close()
@@ -41,13 +49,13 @@ with tempfile.TemporaryDirectory() as d:
         p = start("read"); s = socket.create_connection(("127.0.0.1", PORT)); check("too slow", p.wait(5) == 44, p.returncode); s.close()
     code, out = build("client", CLIENT % PORT); r = subprocess.run([d + "/client"], timeout=5).returncode if code == 0 else out; check("nobody listens", r == 40, r)
     def errors(name, part):
-        code, out = build(name, SERVE + f'''  http.readHead seconds=2
+        code, out = build(name, server(f'''  http.readHead seconds=2
     | gone => close it=conn; finish
     | late => http.answer status=408 body="late"; finish
     | tooLong => http.{part} status=431 body="long"; finish
   http.answer status=200 body="ok"
   finish
-'''); p = start(name); bad = 0
+''')); p = start(name); bad = 0
         fds = lambda: sorted(os.readlink(f"/proc/{p.pid}/fd/{f}") for f in os.listdir(f"/proc/{p.pid}/fd")); idle = fds()
         try:
             for i in range(40):
@@ -69,7 +77,7 @@ with tempfile.TemporaryDirectory() as d:
   return b
 tsu cell all : bytes := bytesFrom 0 3000000
 tsu function piece (from_ : nat, to : nat) -> ok (data : bytes) reads all := ok (all.extract from_ to)
-""" + SERVE + "".join(f"  piece from_={x} to={y}\n  net.sendAll seconds=5\n    | failed => close it=conn; finish\n" for x, y in ((0, 1), (1, 2000003), (2000003, 3000000))) + "  close it=conn\n  finish\n")
+""" + server("".join(f"  piece from_={x} to={y}\n  net.sendAll seconds=5\n    | failed => close it=conn; finish\n" for x, y in ((0, 1), (1, 2000003), (2000003, 3000000))) + "  close it=conn\n  finish\n"))
     check("three pieces build", code == 0, out)
     if code == 0:
         p = start("pieces"); want = bytes((i * i // 251 + i) % 256 for i in range(3000000)); rnd = random.Random(1)
