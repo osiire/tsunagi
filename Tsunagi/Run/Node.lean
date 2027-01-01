@@ -170,9 +170,7 @@ structure Tries (P : Prog T) where
 inductive Turn (P : Prog T) (A : Type u)
   | go (a : A)
   | wait (until_ : Nat) (ready timeout : A)
-  | listen (until_ : Nat) (key : Nat) (ready told timeout : A)
-  | tell (key : Nat) (a : A)
-  | serve (listener : Handle) (most : Nat) (key : Option Nat) (connection : Handle → A) (after_ : Ending → A)
+  | serve (listener : Handle) (most : Nat) (connection : Handle → A) (after_ : Reason → A)
   | count (a : Nat → A)
   /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
   `here`: without other threads. -/
@@ -216,11 +214,8 @@ where
       | .did d => .go ((same ▸ d : Did T block.sig).go block rest stack)
       | .wait until_ ready timeout => .wait until_ ((same ▸ ready : Did T block.sig).go block rest stack)
           ((same ▸ timeout : Did T block.sig).go block rest stack)
-      | .listen until_ key ready told timeout => .listen until_ key ((same ▸ ready : Did T block.sig).go block rest stack)
-          ((same ▸ told : Did T block.sig).go block rest stack) ((same ▸ timeout : Did T block.sig).go block rest stack)
-      | .tell key d => .tell key ((same ▸ d : Did T block.sig).go block rest stack)
       | .count d => .count fun n => (same ▸ d n : Did T block.sig).go block rest stack
-      | .serve listener most key connection err => .serve listener most key
+      | .serve listener most connection err => .serve listener most
           (fun c => (same ▸ connection c : Did T block.sig).go block rest stack) (fun why => (same ▸ err why : Did T block.sig).go block rest stack)
       | .finish => .finish
       | .exit status => .exit status)

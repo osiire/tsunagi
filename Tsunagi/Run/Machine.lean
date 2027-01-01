@@ -26,8 +26,8 @@ inductive Wanted (P : Prog T)
   | letter (box : UInt32) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → Live P)
   | cells (t : Tries P) (got : Did T t.f.sig → Live P)
 
-/-- What programs take as a key is mostly small, or a hash of 64 bits. If one of them is that of an inbox all the same, a task looks once more than it must. -/
-def boxKey (box : UInt32) : Nat := 2 ^ 64 + box.toNat
+/-- Under which key stand those who wait for a letter of this inbox. -/
+def boxKey (box : UInt32) : Nat := box.toNat
 /-- The key of all in a thread that wait for cells. No inbox has this number. -/
 def cellsKey : Nat := boxKey 0
 
@@ -44,16 +44,16 @@ structure Parked (P : Prog T) where
   go : How → Option (Live P)
   /-- The same for what another thread did. -/
   back : Report P → Option (Live P) := fun _ => none
-  /-- The key with which somebody can tell it something. -/
+  /-- That of its inbox, or of the cells: under it stands who looks again when something comes. -/
   key : Option Nat := none
   whose : Whose
   /-- If somebody tells it something, it looks there, and goes on only if there is what it wants. -/
   wants : Option (Wanted P) := none
 
-def onEvent (ready timeout told : Live P) : How → Option (Live P)
+def onEvent (ready timeout : Live P) : How → Option (Live P)
   | .ready => some ready
   | .late => some timeout
-  | .told => some told
+  | .told => none
 /-- What waits for a letter or for cells goes on without one only when it is late, or when something else that it waits for is ready. -/
 def onLate (late : Option (Live P)) (ready : Option (Live P) := none) : How → Option (Live P) | .late => late | .ready => ready | .told => none
 /-- If it can go on in another thread. What is a function cannot: nobody but itself knows what is open in it. -/
@@ -84,22 +84,15 @@ def Ears.drop (e : Ears) (key id : Nat) : Ears := e.alter key fun
 structure Server (P : Prog T) where
   listener : Handle
   most : Nat
-  /-- Who says `tell` with it ends the serving. -/
-  key : Option Nat
   connection : Handle → Live P
   /-- How the task goes on that wanted to serve. -/
-  after_ : Ending → Live P
+  after_ : Reason → Live P
   whose : Whose := .main
-  /-- Somebody has said that it is to end. -/
-  stopping : Bool := false
   live : Nat := 0
   /-- `accept` failed, and may work again when a task is over. -/
   paused : Bool := false
   /-- Whether epoll looks at the listener. -/
   listens : Bool := true
-
-/-- Somebody has said `tell` with this key. -/
-def Server.hears (key : Nat) (s : Server P) : Server P := if s.key == some key then { s with stopping := true } else s
 
 /-- The threads of a program: one that has everything, and others that only do jobs. Each has a `Machine` of its own. -/
 inductive Role (P : Prog T)
@@ -182,24 +175,18 @@ def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
     | _, turn => match turn with
       | .go a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩
       | .wait until_ ready timeout => .done <|
-        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout timeout, fun _ => none, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures, came⟩
-      | .listen until_ key ready heard timeout => .done <|
-        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout heard, fun _ => none, some key, whose, none⟩, id + 1, server, none, todo, knock, ears.add key id, told, futures, came⟩
-      | .tell key a => .done <|
-        match ears[key]? with
-        | none => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, whose), todo, knock, ears, told, futures, came⟩
-        | some ids => .go ⟨epoll, role, all, loop, id, server.map (·.hears key), some (a, whose), todo, knock, ears.erase key, ids.fold (fun l i => i :: l) told, futures, came⟩
+        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout, fun _ => none, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures, came⟩
       -- All others wait now, so they are all there.
       | .count a => .done <|
         .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.whose == .client then n + 1 else n) 0), whose), todo, knock, ears, told, futures, came⟩
-      | .serve listener most key connection after_ => .done <|
-        .go ⟨epoll, role, all, loop, id, some { listener, most, key, connection, after_, whose }, none, todo, knock, ears, told, futures, came⟩
+      | .serve listener most connection after_ => .done <|
+        .go ⟨epoll, role, all, loop, id, some { listener, most, connection, after_, whose }, none, todo, knock, ears, told, futures, came⟩
       | .apart _ _ here => .done <| .go ⟨epoll, role, all, loop, id, server, some (here, whose), todo, knock, ears, told, futures, came⟩
       | .report r => Machine.hear ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ r
       -- Without other threads, or in one of them, it is a task of its own here.
       | .begin job a =>
         let new := Live.graph (job.start true)
-        .done <| .go ⟨epoll, role, all, loop.park (id + 1) 0 ⟨onEvent new new new, fun _ => none, none, .main, none⟩, id + 1 + 1, server, some (a, whose), todo, knock, ears, told, futures.insert id .running, came⟩
+        .done <| .go ⟨epoll, role, all, loop.park (id + 1) 0 ⟨onEvent new new, fun _ => none, none, .main, none⟩, id + 1 + 1, server, some (a, whose), todo, knock, ears, told, futures.insert id .running, came⟩
       | .await future part back => match futures[future]? with
         | some .running => .done <|
           .go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give part back, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures.insert future (.awaited id), came⟩
@@ -250,7 +237,7 @@ def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
           (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩)
         -- Without other threads, or if it uses what only the first one has, it is a task of its own here.
         | _, _ => .done <|
-          .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new) (.graph new), fun _ => none, none, .spawned, none⟩, id + 1, server, some (a, whose), todo, knock, ears, told, futures, came⟩
+          .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new), fun _ => none, none, .spawned, none⟩, id + 1, server, some (a, whose), todo, knock, ears, told, futures, came⟩
       | .finish =>
         -- The program is over with `main`. Linux closes what the others have.
         if whose == .main && !(loop.tasks.isEmpty && futures.isEmpty && server.isNone) then .done (.exit 0) else .done <|
@@ -265,9 +252,9 @@ def Machine.run : Machine P → Live P × Whose → Talk (Next P)
       Machine.take ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ whose turn
 
 /-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
-def Machine.stop (m : Machine P) (s : Server P) (how : Ending) : Talk (Next P) :=
+def Machine.stop (m : Machine P) (s : Server P) (why : Reason) : Talk (Next P) :=
   .call (.epollCtl m.epoll .change s.listener.fd 0 0) fun _ =>
-    .done (.go { m with knock := 0, server := none, current := some (s.after_ how, s.whose) })
+    .done (.go { m with knock := 0, server := none, current := some (s.after_ why, s.whose) })
 
 /-- The listener is ready. -/
 def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
@@ -277,7 +264,7 @@ def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
     | .error e =>
       if acceptAgain.contains e then .done (.go { m with knock := 0 }) else
       if s.live > 0 then .done (.go { m with knock := 0, server := some { s with paused := true } }) else
-      m.stop s (.failed (.of e))
+      m.stop s (.of e)
 
 /-- Epoll looks at the listener as long as there is room for another task. -/
 def Machine.look (m : Machine P) : Talk (Machine P) :=
@@ -363,7 +350,7 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
       | none => broken "an answer is for somebody else"
     | _, _ => broken "nobody waits for an answer"
   | m => match m.server with
-    | some s => if s.stopping then m.stop s .told else if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
+    | some s => if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
     | none => match m.role with
       | .other crew bell took => work m crew bell took
       | _ => if m.loop.tasks.isEmpty && m.futures.isEmpty then .done (.over m.all.pools) else m.look.bind Machine.sleep

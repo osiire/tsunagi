@@ -34,24 +34,28 @@ def change (p : RawProg) : IO RawProg := do
 def fuzz (rounds : Nat) : IO Unit := do
   let .ok p := readProg tsuGraph | throw (.userError "no graph")
   let fns := standard ++ tsuFunctions
-  let cells := fns.foldl (init := []) fun l (_, f) => l ++ f.cells.filter fun c => !l.contains c
+  let used := fns.map (·.2.cells) ++ tsuWhens.map (·.2.cells)
+  let cells := used.foldl (init := []) fun l f => l ++ f.filter fun c => !l.contains c
+  -- Those that may wait, each with its `orRead`.
+  let sigs := fns.map (fun (n, f) => (n, f.sig)) ++ tsuWhens.flatMap fun (n, f) => (n, f.sig) :: f.sig.orReads p.names.kept n
   let mut accepted := 0; let mut wrong := 0; let mut changed := 0
   for seed in List.range rounds do
     IO.setRandSeed (seed + 1)
     let mut q := p
     for _ in List.range (← IO.rand 1 2) do q ← change q
     if q != p then changed := changed + 1
-    let (problems, _) := q.problems (fns.map fun (n, f) => (n, f.sig))
+    let (problems, _) := q.problems sigs
     -- Nodes that nothing reaches do no harm. Without them, more of the broken graphs are of use here.
     let real := problems.filter fun s => (s.splitOn "cannot be reached").length == 1
     if real.isEmpty then
       let used := q.bodies.map fun b =>
-        let f := b.infer (q.sigs (fns.map fun (n, f) => (n, f.sig))) (showTy p.names)
+        let f := b.infer (q.sigs sigs) (showTy p.names)
         { b with nodes := b.nodes.filter fun n => (f.ctxs[n.name]?).isSome }
       if q != p then accepted := accepted + 1
-      match ({ q with bodies := used } : RawProg).prog fns cells with
+      match ({ q with bodies := used } : RawProg).prog fns cells tsuWhens with
       | .ok _ => pure ()
       | .error e => wrong := wrong + 1; IO.println s!"seed {seed + 1}: {e}"
   IO.println s!"{rounds} rounds, {changed} changed, {accepted} of these accepted, {wrong} disagreements"
-  if wrong > 0 || accepted < 50 then IO.Process.exit 1
+  -- With `exit` nothing of what was printed would be seen.
+  if wrong > 0 || accepted < 50 then throw (.userError "they disagree, or too few were accepted")
 #eval fuzz 1500

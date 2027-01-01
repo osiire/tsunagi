@@ -251,8 +251,8 @@ def RawProg.strangers (p : RawProg) : List String :=
 
 /-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
 def onlyFirst : List String :=
-  ["exit", "tell", "serving", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
-   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor", "serve", "serveOrTold"]
+  ["exit", "serving", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
+   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor", "serve"]
 
 /-- Why a value cannot leave its thread, or `none` if it can. -/
 def RawProg.bound (p : RawProg) (t : Ty) : Option String :=

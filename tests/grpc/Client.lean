@@ -149,27 +149,24 @@ tsu cell good_ : nat := 0
 tsu cell over_ : nat := 0
 tsu function plus -> ok writes good_ := ok (good_ + 1)
 tsu function gone -> ok writes over_ := ok (over_ + 1)
-tsu function all (want : nat) -> yes (good : Bool, got : text) | no reads good_, over_ := if over_ == want then yes (good_ == want) s!"{good_}" else no
+tsu updateWhenBy all (want : nat) -> ok (good : Bool, got : text) reads good_, over_ := if over_ == want then ok (good_ == want) s!"{good_}" else wait
 tsu function isGood (good : Bool) -> yes | no := if good then yes else no
 /-- one of many at the same time -/
 tsu part among (count : nat) -> done
   asks name="slow" size=count
   Talk.One seconds=20
-    | failed => gone; tell key=5; return done
+    | failed => gone; return done
   isSay name="slow" size=count
   isGood
     | yes => plus
   gone
-  tell key=5
   return done
 tsu part waitAll (want : nat) -> done
   after seconds=20
-  repeat
-    all
-      | yes => check name="500 at once"; return done
-    waitTold key=5
-      | told => continue
-      | timeout => no; check name="500 at once" got="too slow"; return done
+  all
+    | late => no; check name="500 at once" got="too slow"; return done
+  check name="500 at once"
+  return done
 
 tsu function pick (mode : text) -> all | once | steady := match mode with | "one" => once | "steady" => steady | _ => all
 tsu function sure (n : nat) -> ok (good : Bool, got : text) := ok (n > 20) s!"{n}"

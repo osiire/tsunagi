@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""chat.py PORT tell|pool: a chat (`tell`), or connections that are used again (`pool`). Uses PORT to PORT + 2."""
+"""chat.py PORT chat|pool: a chat (`chat`), or connections that are used again (`pool`). Uses PORT to PORT + 2."""
 import build as tools, os, select, shutil, socket, socketserver, subprocess, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.abspath(__file__)) + "/.."; PORT = int(sys.argv[1]); WHAT = sys.argv[2]; failed = 0
 def check(n, ok, got=""):
@@ -48,21 +48,26 @@ def types():
     refused("something else in a pool", main("  endSending\n    | err => close it=conn; finish\n  idle.put it=conn key=0\n    | full => close it=conn; finish\n  finish\n"), "needs it: connection, but 'conn' is receiving")
     refused("the pool of a library", "tsu main\n  lines.idle.take it=conn key=0\n    | none => finish\n  close it=conn\n  finish\n", "only the library 'lines' can use 'lines.idle.take'", "")
     refused("a value in a pool", "tsu main\n  finish\n", "'nat' is a value", "tsu pool numbers of nat most 3\n")
-    refused("a call from somebody and nobody hears it", main("  after seconds=1\n  waitReadOrTold key=0\n    | timeout | err => close it=conn; finish\n  close it=conn\n  finish\n"), "have no `|` line")
 
 # --- the chat
-STORM = f'''tsu main
+STORM = f'''tsu cell turn : nat := 0
+/-- Each time that it has changed, it is changed again. -/
+tsu updateWhen other (seen : nat) -> ok (seen : nat) of turn := if turn != seen then ok (turn + 1) (turn + 1) else wait
+tsu update first -> ok (seen : nat) of turn := ok turn (turn + 1)
+tsu function kind (data : bytes) -> player | visitor := if data == "p".toUTF8 then player else visitor
+tsu main
   net.listenOn port={PORT + 1}
     | failed => exit status=1
   serve most=9
     | err => close it=socket; exit status=1
-  repeat
-    after seconds=60
-    waitReadOrTold key=7
-      | told => tell key=7; continue
-      | timeout | err => close it=conn; finish
-    break
-  tell key=7
+  after seconds=60
+  net.receiveBy most=1
+    | eof | late | failed => close it=conn; finish
+  kind
+    | player =>
+      first
+      repeat
+        other
   net.sendAll data="here" seconds=1
     | failed => close it=conn; finish
   close it=conn
@@ -119,8 +124,8 @@ def chat():
     try:
         def visit():
             with socket.create_connection(("127.0.0.1", PORT + 1), 5) as s: s.sendall(b"x"); return s.recv(9)
-        two = [socket.create_connection(("127.0.0.1", PORT + 1)) for _ in range(2)]; time.sleep(.1); visit(); u = r.cpu(); time.sleep(.2)
-        busy = r.cpu() - u; t = time.time(); got = [visit() for _ in range(50)]; check("who is told all the time does not keep others waiting", busy > .1 and got == [b"here"] * 50 and time.time() - t < 1, (busy, got[:3], time.time() - t))
+        two = [socket.create_connection(("127.0.0.1", PORT + 1)) for _ in range(2)]; [s.sendall(b"p") for s in two]; time.sleep(.1); visit(); u = r.cpu(); time.sleep(.2)
+        busy = r.cpu() - u; t = time.time(); got = [visit() for _ in range(50)]; check("two that wake each other all the time do not keep others waiting", busy > .1 and got == [b"here"] * 50 and time.time() - t < 1, (busy, got[:3], time.time() - t))
     finally: r.p.kill(); r.p.wait()
 
 # --- connections that are used again
@@ -165,5 +170,5 @@ def pool():
         out = ask("slow"); check("an answer that comes too late", out == b"502 no answer", out); time.sleep(1.2)
         check("is not taken for the next one", [ask("a"), ask("b")] == [b"200 you said a", b"200 you said b"])
     finally: r.p.kill(); r.p.wait(); back.stop()
-{'tell': lambda: chat(), 'pool': lambda: (types(), pool())}[WHAT]()
+{'chat': lambda: chat(), 'pool': lambda: (types(), pool())}[WHAT]()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

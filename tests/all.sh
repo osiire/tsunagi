@@ -40,7 +40,7 @@ run files files
 run web python3 -B tests/web.py "$MADE/web" 18263
 run proxy python3 -B tests/proxy.py "$MADE/proxy" 18222 18223
 run visits python3 -B tests/visits.py "$MADE/visits" 18224
-run tell python3 -B tests/chat.py 18225 tell
+run chat python3 -B tests/chat.py 18225 chat
 run pool python3 -B tests/chat.py 18228 pool
 memo() { python3 -B tests/memo.py 18231 && python3 -B tests/memo.py 18231 tls; }
 run memo memo

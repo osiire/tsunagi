@@ -86,7 +86,7 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
 - One operation to a line, or some with `;` between them. The lines below with `|` say what happens at its outcomes, on the same line or in a deeper block. Outcomes that do the same share one, `| missing | err => return failed`, and stand on one line. The one outcome without a `|` goes on with the next line: so to do nothing at `no`, leave it out. A block that does not leave goes on there too.
 - `return done` leaves the part, and hands over the things that `done` names in its type. `repeat` begins again at its end; `break` and `continue` work as usual.
 - `tsu main` has no type, but it can ask for the right to touch files anywhere: `tsu main (outside : outside)`. A task ends with `finish`, the program with `exit status=1`. `serve` begins a task for every connection, in their order; a task runs until it waits. `serving` says how many of those tasks are still there. A server that is to end well takes `door` in place of `serve`, see below.
-- Tasks wake each other with `tell key=0`: it wakes all that wait in `waitReadOrTold key=0`, which ends with `ready`, `told` or `timeout`. It works for all that `waitRead` works for. Over TLS something may be there already, so `receive` first; `net.receiveOrTold` and `tlsServer.receiveOrTold` do both. A task that does not wait at that moment does not hear it. So put what there is to say into a cell first, then `tell`; and look at the cell first, then wait. Between the two no other task runs. Do not lend a connection to other tasks so that they can send on it: let each task send to its own client. `programs/Chat/Main.lean` is an example.
+- Tasks wait for each other with cells and inboxes, see `Actors` and "Functions, cells, libraries": `updateWhen` waits until a cell is as the task needs it, and `.orRead` until then or until something comes over a connection. Do not lend a connection to other tasks so that they can send on it: let each task send to its own client. `programs/Chat/Main.lean` is an example.
 - `door.next` lets one connection in, for a server that is to end well:
 
       tsu part guest (conn : connection, seat : door.seat) -> ok
@@ -101,7 +101,7 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
         guest.spawn
 
   At most 100 are here at a time. Whoever comes in has a `seat`, which has to be given back with `door.leave` on every way, or the program does not build. After `door.stop` nobody new comes in, the port is closed, and `door.next` says `over`. `http.drain` and `grpc.drain` say `door.stop` and wait for those who are here. `door.rest` waits until another task ends the program. There is one door for the whole program. Whoever has a seat stays in the first thread.
-- `watcher.spawn` begins the part `watcher` as a task of its own, and goes on at once: see `Actors` below. What the part needs is written as for a call, and what is open in that goes with it. `sleepUntil` and `waitTold` only wait.
+- `watcher.spawn` begins the part `watcher` as a task of its own, and goes on at once: see `Actors` below. What the part needs is written as for a call, and what is open in that goes with it. `sleepUntil` only waits.
 - **The program is over when `main` is**, with status 0, whatever all other tasks do then: what is spawned, what `serve` has begun, and what another thread does and nobody waits for. So if one of them is what the program is there for, let `main` wait for it.
 - A wait ends with `ready` if there is something, even when its time is over. So a stream that never pauses never leads to `timeout`. If the whole must end in time, ask `isOver` too.
 - Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
@@ -123,7 +123,7 @@ The tasks of `serve` run in one thread, the first one, and `main` with them. Wha
 - What is open can go to another thread and come back, `tsu part talk (conn : connection) -> ok (conn : connection) | gone apart`. While it is there, nobody here has it. It goes as it is, also in the middle: what one thread has begun to send as `unsent`, another can send to its end.
 - These can go: connections of all kinds, also with TLS, `file data input output unsentOutput child udp notices`, and the states that libraries make of them. These cannot: `socket bound listener signals terminal screen`, a future, and `handle`, since nobody there would know what it is. So a part that fails closes the connection itself and gives only `why`.
 - A part there can also open files, connections and programs of its own, and wait for them. Its thread takes other work meanwhile, but the part goes on in that same thread. So if that calculates for long just then, the part has to wait for it. `write` and a slow disk still keep the whole thread. So do the waiting for clients here, and give away only what takes long. `tlsServer.agreeApart` in `Tsunagi/Tls.lean` is an example: one step of the agreement at a time goes to another thread.
-- A part there can use cells, see "Functions, cells, libraries". A `function` that is `apart` itself cannot, as nobody else could use them while it calculates: give it what it needs, and put what comes back in with a `tsu update`. In between others may have changed the cell. There are no pools in another thread, since these belong to the tasks of the first one, and no `tell`.
+- A part there can use cells, see "Functions, cells, libraries". A `function` that is `apart` itself cannot, as nobody else could use them while it calculates: give it what it needs, and put what comes back in with a `tsu update`. In between others may have changed the cell. There are no pools in another thread, since these belong to the tasks of the first one.
 - To go on at once, ask with `shrink.begin`, and take the outcome later:
 
       shrink.begin it=job
@@ -135,7 +135,7 @@ The tasks of `serve` run in one thread, the first one, and `main` with them. Wha
 
   `begin` needs what `shrink` needs, and gives `it : shrink.future`. `await` takes that and has the outcomes of `shrink`. Who does not need the outcome says `shrink.forget it=job`, but not if something open can come back: that must be taken. A future is like something open: on every way through the program there must be one `await` or one `forget` for it, or it is an error at that line. Other parts can take it and give it back, `(job : shrink.future)`. It cannot lie in a cell or a pool, or go to another thread.
 - `forget` does not stop it. What was forgotten is still done, as long as the program runs.
-- `exit`, `tell`, signals, the terminal, `confine`, `harden` and the limits are for the first thread alone.
+- `exit`, signals, the terminal, `confine`, `harden` and the limits are for the first thread alone.
 - What is `apart` inside of something that is `apart` is an ordinary call: it is in another thread already. With `begin` it is one more task of that thread, so it can wait for two connections at once there, but not calculate two things at once.
 - Nothing stops what another thread does, and `await` has no time limit. A `steps` limits a function there too, and a part has its `after`.
 - To hand something over and get the answer takes about a hundredth of a millisecond, so it is not worth it for what is short.
@@ -187,7 +187,7 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
 - `asks.receive` gives `data`. If there is nothing, the task sleeps and its thread does other work. It waits without a limit. `asks.receiveBy deadline=end` has the outcomes `got` and `late`.
 - `counter.spawn` begins a part as a task of its own. Any part will do but `main`. What it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never` is the usual kind.
 - **Which thread does it is not yours to choose**, and changes: an actor that slept in `receive` goes on in whichever thread has time. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others. It stays in its thread while it waits for a connection or a time, in `receiveBy`, and in a `receive` within a part that a program of `tsu functions` calls from its first thread.
-- Some things only the first thread has: pools, `tell` and what waits for it, `serve`, signals, the terminal, `exit`, and what concerns the whole process, such as `confine`. A part that uses one of them, however deep, stays in the first thread when it is spawned, with `main` and all that `serve` begins. That is found out when the program is built, and `tsu help counter.spawn` says where the part goes on, and why. Tasks of the first thread share it: there a long calculation holds up all others.
+- Some things only the first thread has: pools, `serve`, signals, the terminal, `exit`, and what concerns the whole process, such as `confine`. A part that uses one of them, however deep, stays in the first thread when it is spawned, with `main` and all that `serve` begins. That is found out when the program is built, and `tsu help counter.spawn` says where the part goes on, and why. Tasks of the first thread share it: there a long calculation holds up all others.
 - **Another task may come in between any two uses of a cell**, if they are in different threads. So look at a cell and change it in one `tsu update`, and not in two steps.
 - An actor can use cells, `metrics` and the log.
 - An inbox is for work and for news, and a cell for what is so now. If all want to know the same number, put it into a cell, and do not ask an actor for it. Who has to wait until it is as they need it takes `tsu updateWhen`.
@@ -451,6 +451,8 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 
 ## A faster program, for what is released
 
+**For now this does not work for programs over `http`, `grpc`, `rabbitmq` or `redis`**, as in the example below: it does not know `orRead` yet, see `LIMITS.md`.
+
 `tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory ([numbers](../README.md#is-it-fast-enough)). The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)). It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
 
 The program stands in a file without a `main` of its own, and two short files say which way it is made:
@@ -566,10 +568,10 @@ PDF needs none, as it is plain Lean. A library that you took once more with `tsu
       tsu updateWhen takeOne -> ok of free := if free > 0 then ok (free - 1) else wait
       tsu update giveBack -> ok of free := ok (free + 1)
 
-  Then no cell is changed, and the task sleeps until somebody has changed one of the cells after `of` or `reads`. Then the function is asked again, and so on. To look and to change are one step, so of two that want the last one only one gets it. No change is missed, also if it comes just when the task goes to sleep, and nobody has to say `tell`. It works in every thread. For who calls it, it is an operation as others are: `wait` is no outcome.
+  Then no cell is changed, and the task sleeps until somebody has changed one of the cells after `of` or `reads`. Then the function is asked again, and so on. To look and to change are one step, so of two that want the last one only one gets it. No change is missed, also if it comes just when the task goes to sleep, and nobody has to be woken by hand. It works in every thread. For who calls it, it is an operation as others are: `wait` is no outcome.
 - `tsu updateWhenBy` is the same with a limit: it needs `deadline : time` too, and has one more outcome, `late`. It looks at least once, also if the deadline is over already. Neither of the two can have `steps`.
 - With `reads` and without `of`, `tsu updateWhen` only waits and changes nothing: `tsu updateWhen allDone (n : nat) -> ok reads finished := if finished ≥ n then ok else wait`.
-- **All who wait for a cell look again each time that it changes**, in no certain order, and who comes first gets it. So with `updateWhen` nobody has a place in a row, and if hundreds wait for one cell, each change costs hundreds of looks. If just one of many is meant, give each an inbox, or a key for `tell`.
+- **All who wait for a cell look again each time that it changes**, in no certain order, and who comes first gets it. So with `updateWhen` nobody has a place in a row, and if hundreds wait for one cell, each change costs hundreds of looks. If just one of many is meant, give each an inbox.
 - `takeOne.orRead` waits for the cells and for something open at once, whichever is first. It works for all that `waitRead` works for, and for a `tsu state` made of that, such as `http.sending`, which stays closed. It works in every thread:
 
       heard.orRead n=seen          -- tsu updateWhen heard (seen : nat) -> ok (n : nat) reads news := ..

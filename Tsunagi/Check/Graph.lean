@@ -62,11 +62,7 @@ inductive Act : Sig → Type
   Values that are there go to each task as well. No more than `most` tasks run at a time. -/
   | serve : Act ⟨[r "socket" .listener, v "most" .nat],
       [("connection", [r "conn" .connection]), ("err", [r "socket" .listener, v "why" .reason])]⟩
-  /-- The same, until a task says `tell` with this key. Then this task goes on at `told` and has the listener again, so it can close it.
-  The tasks that began with a connection go on: `serving` says how many there are. Who says `tell` before this has begun is not heard. -/
-  | serveOrTold : Act ⟨[r "socket" .listener, v "most" .nat, v "key" .nat],
-      [("connection", [r "conn" .connection]), ("told", [r "socket" .listener]), ("err", [r "socket" .listener, v "why" .reason])]⟩
-  /-- How many tasks are there that began with a connection of `serve` or `serveOrTold`. The one that asks does not count. -/
+  /-- How many tasks are there that began with a connection of `serve`. The one that asks does not count. -/
   | serving : Act ⟨[], [("ok", [v "tasks" .nat])]⟩
   | connect : Act ⟨[v "address" .address], [("started", [r "conn" .connecting]), ("err", [v "why" .reason])]⟩
   /-- Whether it worked. First wait until the connection is writable: too early counts as `err`. -/
@@ -142,14 +138,6 @@ inductive Act : Sig → Type
   `isOver` as well if the whole must end in time. -/
   | wait (direction : Direction) (kind : Thing) (can : kind.waits = true) : Act ⟨[b "conn" kind, v "deadline" .time],
       [("ready", [b "conn" kind]), ("timeout", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩
-  /-- Waits until it is readable, or until a task says `tell` with the same key. A task that does
-  not wait at that moment does not hear it. So first look at the cells, and then wait. -/
-  | waitReadOrTold (kind : Thing) (can : kind.waits = true) : Act ⟨[b "conn" kind, v "key" .nat, v "deadline" .time],
-      [("ready", [b "conn" kind]), ("told", [b "conn" kind]), ("timeout", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩
-  /-- Wakes all tasks that wait with this key. They run after this one has ended or waits. -/
-  | tell : Act ⟨[v "key" .nat], [("ok", [])]⟩
-  /-- Waits until a task says `tell` with this key. -/
-  | waitTold : Act ⟨[v "key" .nat, v "deadline" .time], [("told", []), ("timeout", [])]⟩
   /-- Only waits. The other tasks go on. -/
   | sleepUntil : Act ⟨[v "deadline" .time], [("ok", [])]⟩
   /-- The moment in so many seconds. -/
@@ -339,7 +327,7 @@ inductive Act : Sig → Type
   | exit : Act ⟨[v "status" .nat], []⟩
 
 /-- Whether another task begins at the first outcome. It gets no resources but those of the outcome. -/
-def Act.forks {s : Sig} : Act s → Bool | .serve | .serveOrTold => true | _ => false
+def Act.forks {s : Sig} : Act s → Bool | .serve => true | _ => false
 
 /-- These concern the whole task and not only the part that they are in: they never come back to it. With
 `exit` the kernel closes all. -/
@@ -351,7 +339,7 @@ def waits (name : String) (d : Direction) : List (String × Sigma Act) :=
 /-- Operations by name. If a name is there more than once, the first that fits counts. -/
 def acts : List (String × Sigma Act) :=
   [("socket", ⟨_, .socket⟩), ("reuse", ⟨_, .reuse⟩), ("bind", ⟨_, .bind false⟩), ("bindAll", ⟨_, .bind true⟩), ("bindTo", ⟨_, .bindTo false⟩), ("bindShared", ⟨_, .bindTo true⟩), ("listen", ⟨_, .listen⟩),
-   ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("serveOrTold", ⟨_, .serveOrTold⟩), ("serving", ⟨_, .serving⟩), ("connect", ⟨_, .connect⟩),
+   ("accept", ⟨_, .accept⟩), ("serve", ⟨_, .serve⟩), ("serving", ⟨_, .serving⟩), ("connect", ⟨_, .connect⟩),
    ("connected", ⟨_, .connected⟩), ("receive", ⟨_, .receive⟩),
    ("receive", ⟨_, .receiveLast⟩), ("receive", ⟨_, .receiveUnsent⟩), ("send", ⟨_, .send⟩), ("sendRest", ⟨_, .sendRest⟩), ("endSending", ⟨_, .endSending⟩), ("trustIn", ⟨_, .trustIn⟩), ("secure", ⟨_, .secure⟩), ("identityIn", ⟨_, .identityIn⟩), ("secureAs", ⟨_, .secureAs⟩), ("offer", ⟨_, .offer .known⟩), ("offer", ⟨_, .offer .anybody⟩), ("agreed", ⟨_, .agreed .known⟩), ("agreed", ⟨_, .agreed .anybody⟩), ("joinIdentities", ⟨_, .joinIdentities⟩), ("revocationPlaces", ⟨_, .revocationPlaces⟩), ("checkRevocation", ⟨_, .checkRevocation⟩), ("endSending", ⟨_, .endSendingSecure .known⟩), ("endSending", ⟨_, .endSendingSecure .anybody⟩),
    ("handshake", ⟨_, .handshake .known⟩), ("handshake", ⟨_, .handshake .anybody⟩), ("endSecure", ⟨_, .endSecure .known⟩), ("endSecure", ⟨_, .endSecure .anybody⟩),
@@ -359,8 +347,8 @@ def acts : List (String × Sigma Act) :=
    ("fileSize", ⟨_, .fileSize⟩), ("readFile", ⟨_, .readFile⟩), ("close", ⟨_, .close⟩),
    ("loadFile", ⟨_, .loadFile⟩), ("loadFile", ⟨_, .loadAt⟩), ("saveFile", ⟨_, .saveFile⟩), ("saveFile", ⟨_, .saveAt false⟩),
    ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("clockMilliseconds", ⟨_, .clockMilliseconds⟩), ("moment", ⟨_, .moment⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
-   ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
-   ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
+   ("exit", ⟨_, .exit⟩),
+   ("sleepUntil", ⟨_, .sleepUntil⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
    ("now", ⟨_, .now⟩), ("elapsed", ⟨_, .elapsed⟩), ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
    ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("nameSettings", ⟨_, .nameSettings⟩), ("random", ⟨_, .random⟩),
    ("openSignals", ⟨_, .openSignals⟩), ("nextSignal", ⟨_, .nextSignal⟩), ("listDirectory", ⟨_, .listDirectory .below⟩), ("listDirectory", ⟨_, .listDirectory .anywhere⟩),
@@ -380,7 +368,6 @@ def acts : List (String × Sigma Act) :=
    ("usage", ⟨_, .usage⟩), ("usageNow", ⟨_, .usageNow⟩), ("diskSpace", ⟨_, .diskSpace .below⟩), ("diskSpace", ⟨_, .diskSpace .anywhere⟩)] ++ waits "waitRead" .readable ++ waits "waitWrite" .writable
   -- Only in the middle of sending: all else is writable nearly always, so this would not wait.
   ++ [("waitEither", ⟨_, .wait .either .unsent rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .known) rfl⟩), ("waitEither", ⟨_, .wait .either (.unsentSecure .anybody) rfl⟩)]
-  ++ Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ("waitReadOrTold", ⟨_, .waitReadOrTold t can⟩) else none
 
 /-! ## Functions -/
 

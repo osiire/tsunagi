@@ -72,10 +72,8 @@ def act {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Run P s :=
   (ask (perform w.epoll w.id w.busy a e)).bind fun
     | .did d => .done (.ok (w, d))
     | .wait u ready timeout => .stop (.wait u) w fun b w => .done (.ok (w, if b then ready else timeout))
-    | .listen u key ready told timeout => .stop (.listen u key) w fun how w => .done (.ok (w, match how with | .ready => ready | .late => timeout | .told => told))
-    | .tell key d => .stop (.tell key) w fun _ w => .done (.ok (w, d))
     | .count d => .stop .count w fun n w => .done (.ok (w, d n))
-    | .serve listener most key c e => .stop (.serve listener most key) w fun x w => .done (.ok (w, match x with | .inl x => c x | .inr x => e x))
+    | .serve listener most c e => .stop (.serve listener most) w fun x w => .done (.ok (w, match x with | .inl x => c x | .inr x => e x))
     | .finish => .stop .finish w fun x => x.elim
     | .exit status => .stop (.exit status) w fun x => x.elim
 /-- Another thread does it, or `here` if there is none. -/
@@ -171,10 +169,8 @@ def graph : Nat → (p : Fin P.world.sigs.size) → Goes p
 def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Turn P (At P) → Whole P
   | (all, .go a) => on { w with all } a
   | (all, .wait u ready timeout) => .stop (.wait u) { w with all } fun b w => on w (if b then ready else timeout)
-  | (all, .listen u key ready told timeout) => .stop (.listen u key) { w with all } fun how w => on w (match how with | .ready => ready | .late => timeout | .told => told)
-  | (all, .tell key a) => .stop (.tell key) { w with all } fun _ w => on w a
   | (all, .count a) => .stop .count { w with all } fun n w => on w (a n)
-  | (all, .serve listener most key c e) => .stop (.serve listener most key) { w with all } fun x w => on w (match x with | .inl x => c x | .inr x => e x)
+  | (all, .serve listener most c e) => .stop (.serve listener most) { w with all } fun x w => on w (match x with | .inl x => c x | .inr x => e x)
   | (all, .apart job back here) => .stop (.apart job) { w with all } fun x w => on w (match x with | .inl d => back d | .inr () => here)
   | (all, .begin job a) => .stop (.begin job) { w with all } fun _ w => on w a
   | (all, .await id part back) => .stop (.await id part) { w with all } fun d w => on w (back d)
@@ -618,10 +614,8 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | go a => exact .go (follows_all (ih _ _ _ h) w.all)
         | report r => cases h with | none => exact .none _ _ _ | same => exact .report { w with all } r
         | wait u a b => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.wait u) (fun x => if x then a else b) h
-        | listen u key a b c => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.listen u key) (fun x => match x with | .ready => a | .late => c | .told => b) h
-        | tell key a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.tell key) (fun _ => a) h
         | count a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .count a h
-        | serve l m k c e => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.serve l m k) (fun x => match x with | .inl x => c x | .inr x => e x) h
+        | serve l m c e => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.serve l m) (fun x => match x with | .inl x => c x | .inr x => e x) h
         | apart job back here => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.apart job) (fun x => match x with | .inl d => back d | .inr () => here) h
         | begin job a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.begin job) (fun _ => a) h
         | await id part back => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.await id part) back h

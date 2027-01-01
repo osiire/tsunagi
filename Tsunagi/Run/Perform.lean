@@ -13,22 +13,11 @@ namespace Tsunagi.Core
 variable {T : Types}
 open Linux
 
-/-- Why a program serves no longer. -/
-inductive Ending
-  /-- A task has said so. -/
-  | told
-  | failed (why : Reason)
-
 inductive Step (T : Types) (s : Sig)
   | did (d : Did T s)
   /-- Epoll will tell. -/
   | wait (until_ : Nat) (ready timeout : Did T s)
-  /-- The same, but `tell` can end it too. -/
-  | listen (until_ : Nat) (key : Nat) (ready told timeout : Did T s)
-  /-- Wakes those who wait with this key. -/
-  | tell (key : Nat) (d : Did T s)
-  /-- `key`: with it, `tell` ends it. -/
-  | serve (listener : Handle) (most : Nat) (key : Option Nat) (connection : Handle → Did T s) (after_ : Ending → Did T s)
+  | serve (listener : Handle) (most : Nat) (connection : Handle → Did T s) (after_ : Reason → Did T s)
   /-- Wants to know how many tasks began with a connection. -/
   | count (d : Nat → Did T s)
   | finish
@@ -96,18 +85,8 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
   | _, .serve, (h, most, _) => do
     if busy then return .did ⟨1, h, .impossible, ()⟩ else
     match ← (Call.epollCtl epoll (if h.known then .change else .add) h.fd 1 0).ask with
-    | .ok _ => return .serve { h with known := true } (max 1 most) none (fun c => ⟨0, c, ()⟩) fun
-      | .failed why => ⟨1, { h with known := true }, why, ()⟩
-      -- Without a key nobody can say so.
-      | .told => ⟨1, { h with known := true }, .impossible, ()⟩
+    | .ok _ => return .serve { h with known := true } (max 1 most) (fun c => ⟨0, c, ()⟩) fun why => ⟨1, { h with known := true }, why, ()⟩
     | .error e => return .did ⟨1, h, .of e, ()⟩
-  | _, .serveOrTold, (h, most, key, _) => do
-    if busy then return .did ⟨2, h, .impossible, ()⟩ else
-    match ← (Call.epollCtl epoll (if h.known then .change else .add) h.fd 1 0).ask with
-    | .ok _ => return .serve { h with known := true } (max 1 most) (some key) (fun c => ⟨0, c, ()⟩) fun
-      | .told => ⟨1, { h with known := true }, ()⟩
-      | .failed why => ⟨2, { h with known := true }, why, ()⟩
-    | .error e => return .did ⟨2, h, .of e, ()⟩
   | _, .serving, _ => return .count fun n => ⟨0, n, ()⟩
   | _, .connect, (a, _) => do
     match ← (Call.socket true a.ip.isSix).ask with
@@ -274,12 +253,6 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .ok _ => return .wait t.ms ⟨0, { h with known := true }, ()⟩ ⟨1, { h with known := true }, ()⟩
     -- EPERM: a file. It is always ready.
     | .error e => return .did (if e == 1 then ⟨0, h, ()⟩ else ⟨2, h, .of e, ()⟩)
-  | _, .waitReadOrTold _ _, (h, key, t, _) => do
-    match ← watch h .readable with
-    | .ok _ => return .listen t.ms key ⟨0, { h with known := true }, ()⟩ ⟨1, { h with known := true }, ()⟩ ⟨2, { h with known := true }, ()⟩
-    | .error e => return .did ⟨3, h, .of e, ()⟩
-  | _, .tell, (key, _) => return .tell key ⟨0, ()⟩
-  | _, .waitTold, (key, t, _) => return .listen t.ms key ⟨1, ()⟩ ⟨0, ()⟩ ⟨1, ()⟩
   | _, .sleepUntil, (t, _) => return .wait t.ms ⟨0, ()⟩ ⟨0, ()⟩
   | _, .after, (seconds, _) => do
     match ← Call.now.ask with
@@ -694,10 +667,8 @@ def Did.good {s : Sig} (bases : List Res) (k : Kernel) (old : List UInt32) (k' :
 def Step.good {s : Sig} (a : Act s) (bases : List Res) (busy : Bool) (k : Kernel) (old : List UInt32) (k' : Kernel) : Step T s → Prop
   | .did d => d.good bases k old k'
   | .wait _ ready timeout => ready.good bases k old k' ∧ timeout.good bases k old k'
-  | .listen _ _ ready told timeout => ready.good bases k old k' ∧ told.good bases k old k' ∧ timeout.good bases k old k'
-  | .tell _ d => d.good bases k old k'
   | .count d => ∀ n, (d n).good bases k old k'
-  | .serve listener _ _ connection err => (a.forks = true ∧ a.wholeTask = true) ∧ busy = false ∧ listener.known = true ∧ (∀ why, (err why).good bases k old k' ∧ (err why).env.fds = [listener.fd]) ∧
+  | .serve listener _ connection err => (a.forks = true ∧ a.wholeTask = true) ∧ busy = false ∧ listener.known = true ∧ (∀ why, (err why).good bases k old k' ∧ (err why).env.fds = [listener.fd]) ∧
       Holds bases k' .listener listener ∧
       ∀ c, (connection c).env.fds = [c.fd] ∧ ∀ φ : Res → Handle → Prop, φ .connection c → (connection c).env.all φ
   | .finish => (s.outs.isEmpty = true ∧ a.wholeTask = true) ∧ old = [] ∧ k' = k
@@ -922,7 +893,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
       exact ⟨by simp [ne], by simp, by simp [free], fun x _ a => Kernel.set_other k _ (by simp at a; exact a.2)⟩
     · split <;> exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
   case serving => exact fun _ => good_same once rfl trivial
-  case serve | serveOrTold =>
+  case serve =>
     obtain ⟨h, most, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho w
     simp only [perform.eq_def]; split
@@ -932,7 +903,7 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     refine ⟨watchable eo ep ho w.1 (by simp [Res.true, Thing.holds] at tr; simp [tr, Phase.watchable, Phase.isSocket]), fun _ _ x => ?_,
       fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
     cases x
-    exact ⟨⟨rfl, rfl⟩, by simpa using free, rfl, fun why => by cases why <;> exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., tr, rfl, w.2⟩, trivial⟩, rfl⟩, ⟨_, Kernel.set_same .., tr, rfl, w.2⟩,
+    exact ⟨⟨rfl, rfl⟩, by simpa using free, rfl, fun _ => ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., tr, rfl, w.2⟩, trivial⟩, rfl⟩, ⟨_, Kernel.set_same .., tr, rfl, w.2⟩,
       fun c => ⟨rfl, fun _ h => ⟨h, trivial⟩⟩⟩
   case connected =>
     obtain ⟨h, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
@@ -1298,7 +1269,6 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
       exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
         good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩⟩
     · split <;> exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
-  case waitTold => exact ⟨good_same once rfl trivial, good_same once rfl trivial, good_same once rfl trivial⟩
   case sleepUntil => exact ⟨good_same once rfl trivial, good_same once rfl trivial⟩
   case nameSettings =>
     simp only [perform.eq_def, Talk.safe_bind']
@@ -1552,17 +1522,6 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     · split
       · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., by simp [Res.true, Thing.holds, Phase.closable, st], w.1, rfl⟩, trivial⟩
       · rw [change_at ho]; exact good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., rfl, w⟩, trivial⟩
-  case tell => exact good_same once rfl trivial
-  case waitReadOrTold kind can =>
-    obtain ⟨h, key, t, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
-    simp only [Res.thing] at ho w
-    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
-    refine ⟨watchable eo ep ho w.1 (Thing.watchable_of can tr), fun _ _ x => ?_,
-      fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
-    cases x
-    exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
-      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
-      good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩⟩
   case fileSize =>
     obtain ⟨h, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho

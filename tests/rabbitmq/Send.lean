@@ -30,11 +30,11 @@ tsu function failedText (why : text) -> ok (text : text) := ok s!"failed {why}\n
 tsu function zero -> ok (round : nat) := ok 0
 tsu function add (tasks : nat) -> ok writes working := ok tasks
 tsu function less -> ok writes working := ok (working - 1)
-tsu function idle -> yes | no reads working := if working == 0 then yes else no
+tsu updateWhenBy idle -> ok reads working := if working == 0 then ok else wait
 tsu function down (tasks : nat) -> more (tasks : nat) | none := if tasks == 0 then none else more (tasks - 1)
 tsu function own (tasks : nat, count : nat) -> more (message : rmq.Message, count : nat) | none := if count == 0 then none else more { exchange := "shop", key := "a.b", id := s!"t{tasks}-{count}", body := "x".toUTF8 } (count - 1)
 tsu function finish_ -> ok writes finished := ok true
-tsu function isFinished -> yes | no reads finished := if finished then yes else no
+tsu updateWhenBy isFinished -> ok reads finished := if finished then ok else wait
 
 namespace sender
 tsu part worker (tasks : nat, count : nat, seconds : nat) -> never
@@ -47,12 +47,11 @@ tsu part worker (tasks : nat, count : nat, seconds : nat) -> never
           | refused => refusedText; print; continue
           | unknown => unknownText; print; continue
   less
-  tell key=7
   finish
 tsu part steps_ (seconds : nat) -> never
   repeat
     next
-      | done => finish_; tell key=8; rmq.leave; finish
+      | done => finish_; rmq.leave; finish
       | pause => afterMilliseconds; sleepUntil; continue
       | tasks =>
         add
@@ -62,13 +61,10 @@ tsu part steps_ (seconds : nat) -> never
             | more =>
               worker.spawn
               continue
-        repeat
-          idle
-            | yes => print text="tasks done\n"; break
-            | no =>
-              after seconds=60
-              waitTold key=7
-                | told | timeout => continue
+        after seconds=60
+        idle
+          | late => print text="the tasks hang\n"; continue
+        print text="tasks done\n"
         continue
       | one =>
         rmq.publish
@@ -89,13 +85,9 @@ tsu part steps_ (seconds : nat) -> never
         continue
 tsu part over (status : nat) -> never
   after seconds=30
-  repeat
-    isFinished
-      | yes => exit
-      | no =>
-        waitTold key=8
-          | told => continue
-          | timeout => print text="it hangs\n"; exit
+  isFinished
+    | late => print text="it hangs\n"; exit
+  exit
 tsu part go (server : rmq.Server, seconds : nat) -> never
   steps_.spawn
   rmq.session

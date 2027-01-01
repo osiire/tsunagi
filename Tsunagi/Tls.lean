@@ -254,19 +254,6 @@ tsu part receiveNow (conn : served, most : nat) -> got (conn : served, data : by
     | err => return failed
   return got
 
-/-- the next piece, or `told` if a task says `tell` with this key first: see `net.receiveOrTold` -/
-tsu part receiveOrTold (conn : served, most : nat, key : nat, deadline : time) -> got (conn : served, data : bytes) | told (conn : served) | eof (conn : served) | late (conn : served) | failed (conn : handle, why : reason)
-  repeat
-    receive
-      | got => return got
-      | eof => return eof
-      | cut => brokenOff; return failed
-      | err => return failed
-    waitReadOrTold
-      | told => return told
-      | timeout => return late
-      | err => return failed
-
 /-- the next piece, though not all that we `send` has gone out yet: takes what comes, and sends more whenever the other side takes some. After `got` call it again, until `sent`. Two that both only send, and take nothing meanwhile, wait for each other forever, so whoever sends much to somebody who also sends much needs this and not `sendAll` -/
 tsu part receiveWhileSending (conn : unsentServed, most : nat, deadline : time) -> sent (conn : served) | got (conn : unsentServed, data : bytes) | eof (conn : unsentServed) | late (conn : unsentServed) | failed (conn : handle, why : reason)
   repeat

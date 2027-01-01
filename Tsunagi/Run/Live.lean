@@ -16,16 +16,14 @@ def Ghost.of {α : Type u} (a : α) : Ghost α := ⟨(· = a), a, fun _ => .rfl�
 noncomputable def Ghost.out {α : Type u} (g : Ghost α) : α := Classical.choose g.one
 @[simp] theorem Ghost.out_of {α : Type u} (a : α) : (Ghost.of a).out = a := (((Classical.choose_spec (Ghost.of a).one) a).1 rfl).symm
 
-/-- How a wait ended. -/
+/-- How a wait ended. `told`: a letter has come, or a cell has changed, so it looks again. -/
 inductive How | ready | late | told
 
 /-- What a task can want of the machine, and what it hears when it goes on. -/
 inductive Ask (P : Prog T) : Type → Type
   | wait (until_ : Nat) : Ask P Bool
-  | listen (until_ key : Nat) : Ask P How
-  | tell (key : Nat) : Ask P Unit
   | count : Ask P Nat
-  | serve (listener : Handle) (most : Nat) (key : Option Nat) : Ask P (Handle ⊕ Ending)
+  | serve (listener : Handle) (most : Nat) : Ask P (Handle ⊕ Reason)
   /-- `()`: there are no other threads, so it has to do it itself. -/
   | apart (job : Job P) : Ask P (Did T P.world.sigs[job.part] ⊕ Unit)
   | begin (job : Job P) : Ask P Unit
@@ -46,10 +44,8 @@ inductive Ask (P : Prog T) : Type → Type
   | exit (status : UInt8) : Ask P Empty
 def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A) → Turn P A
   | _, .wait u, g => .wait u (g true) (g false)
-  | _, .listen u key, g => .listen u key (g .ready) (g .told) (g .late)
-  | _, .tell key, g => .tell key (g ())
   | _, .count, g => .count g
-  | _, .serve listener most key, g => .serve listener most key (fun c => g (.inl c)) (fun how => g (.inr how))
+  | _, .serve listener most, g => .serve listener most (fun c => g (.inl c)) (fun why => g (.inr why))
   | _, .apart job, g => .apart job (fun d => g (.inl d)) (g (.inr ()))
   | _, .begin job, g => .begin job (g ())
   | _, .await id part, g => .await id part g
@@ -67,9 +63,7 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
 def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A → Turn P B
   | .go a => .go (f a)
   | .wait u a b => .wait u (f a) (f b)
-  | .listen u key a b c => .listen u key (f a) (f b) (f c)
-  | .tell key a => .tell key (f a)
-  | .serve listener most key c e => .serve listener most key (fun x => f (c x)) (fun x => f (e x))
+  | .serve listener most c e => .serve listener most (fun x => f (c x)) (fun x => f (e x))
   | .count a => .count fun n => f (a n)
   | .apart job back here => .apart job (fun d => f (back d)) (f here)
   | .report r => .report r

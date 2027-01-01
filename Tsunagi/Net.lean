@@ -100,18 +100,6 @@ tsu part receiveNow (conn : connection, most : nat) -> got (conn : connection, d
     | err => return failed
   return got
 
-/-- the next piece, or `told` if a task says `tell` with this key first. Between the look at what is there and the wait no other task runs. So look at the cells first, then call this, and no word is missed -/
-tsu part receiveOrTold (conn : connection, most : nat, key : nat, deadline : time) -> got (conn : connection, data : bytes) | told (conn : connection) | eof (conn : connection) | late (conn : connection) | failed (conn : handle, why : reason)
-  repeat
-    receive
-      | got => return got
-      | eof => return eof
-      | err => return failed
-    waitReadOrTold
-      | told => return told
-      | timeout => return late
-      | err => return failed
-
 /-- the next piece, though not all that we `send` has gone out yet: takes what comes, and sends more whenever the other side takes some. After `got` call it again, until `sent`. Two that both only send, and take nothing meanwhile, wait for each other forever, so whoever sends much to somebody who also sends much needs this and not `sendAll` -/
 tsu part receiveWhileSending (conn : unsent, most : nat, deadline : time) -> sent (conn : connection) | got (conn : unsent, data : bytes) | eof (conn : unsent) | late (conn : unsent) | failed (conn : handle, why : reason)
   repeat
