@@ -9,6 +9,19 @@ open Tsunagi
 
 tsu use app as safeApp with http as https, connection as served
 
+tsu part guest (conn : connection, seat : door.seat, scheme : text) -> ok
+  app.client
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat, scheme : text) -> ok
+  tlsServer.currentIdentity
+    | missing => close it=conn; door.leave; return ok
+  tlsServer.agree seconds=10
+    | failed => door.leave; return ok
+  safeApp.client
+  door.leave
+  return ok
+
 tsu logged main
   untilStopped.spawn
   memoFile.remember
@@ -19,23 +32,19 @@ tsu logged main
       plain
       startOn
         | failed => giveUp
-      serveOrTold most=200 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; reasonText text=why; giveUp
-      app.client
-      finish
+      repeat
+        door.next most=200
+          | over => door.rest
+          | failed => reasonText text=why; giveUp
+        guest.spawn
     | tls =>
       tlsFiles.renew.spawn
       overTls
       startOn
         | failed => giveUp
       memo.secured library=version
-      serveOrTold most=200 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; reasonText text=why; giveUp
-      tlsServer.currentIdentity
-        | missing => close it=conn; finish
-      tlsServer.agree seconds=10
-        | failed => finish
-      safeApp.client
-      finish
+      repeat
+        door.next most=200
+          | over => door.rest
+          | failed => reasonText text=why; giveUp
+        safeGuest.spawn

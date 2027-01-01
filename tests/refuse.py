@@ -82,6 +82,7 @@ BAD = [
  ("a message that is done twice", 'tsu part f (delivery : rmq.delivery) -> done\n  rmq.ack\n    | gone => return done\n  rmq.nack\n    | gone => return done\n  return done', 8, "there is no 'delivery'"),
  ("a message that is forgotten when something goes wrong", 'tsu function g -> ok | bad := bad\ntsu part f (delivery : rmq.delivery) -> done\n  g\n    | bad => return done\n  rmq.ack\n    | ok | gone => return done', 7, "leaves 'delivery' (rmq.delivery) open"),
  ("a message that waits for the database and is forgotten", 'tsu part f (delivery : rmq.delivery, received : rmq.Received, work : rmqPostgres.Work) -> done\n  rmqPostgres.handle seconds=5\n    | done | twice | later | never | stuck => return done', 6, "leaves 'delivery' (rmq.delivery) open"),
+ ("a seat that is not given back", 'tsu part f (conn : connection, seat : door.seat) -> ok\n  noDelay\n    | err => close it=conn; return ok\n  close it=conn\n  door.leave\n  return ok', 7, "leaves 'seat'"),
  ("a connection that breaks and nobody looks", 'tsu part f (delivery : rmq.delivery) -> done\n  rmq.ack\n  return done', 6, "gone"),
  ("a message that is sent and nobody asks what became of it", 'tsu part f (message : rmq.Message) -> done\n  rmq.publish seconds=1\n    | refused => return done\n  return done', 6, "unknown"),
  ("a notification that may be lost and nobody asks", 'tsu part f -> done\n  redis.receive channel="a"\n    | ended => return done\n  return done', 6, "missed"),

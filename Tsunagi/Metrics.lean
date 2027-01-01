@@ -1,5 +1,6 @@
 module
 public import Tsunagi.Syntax
+public import Tsunagi.Door
 public import Tsunagi.Data.Digits
 /-! What a program counts and measures, for Prometheus. `tsu counter orders "orders that were taken" (kind : text)` makes a part `orders`, which takes `kind` and counts one more. All numbers are in one cell, and `page` writes them down in the text format of Prometheus, together with what Linux says of the program: processor time, memory, and how much is open.
 
@@ -167,7 +168,7 @@ structure Process where
   milliseconds : Option Nat := none
   /-- The bytes of memory now, those that are asked for, and how much is open. -/
   now : Option (Nat × Nat × Nat) := none
-  /-- The connections of `serve`. -/
+  /-- The connections of `serve` and `door`. -/
   connections : Nat := 0
 
 /-- The names are those that programs in other languages have too, so that what others have made for them fits. -/
@@ -180,7 +181,7 @@ def Process.write (p : Process) (began : Option Nat) : String :=
       ++ one .gauge "process_open_fds" "Files, connections and all else that is open." (toString opened)
     | none => "")
   ++ (match began with | some t => one .gauge "process_start_time_seconds" "When this program began, in seconds since 1970." (seconds t) | none => "")
-  ++ one .gauge "tsunagi_connections" "Connections that a task of serve has." (toString p.connections)
+  ++ one .gauge "tsunagi_connections" "Connections of clients." (toString p.connections)
 
 def lostMetric : Metric := { name := "tsunagi_metrics_lost_total", help := "What was not counted, since the metric has too many different labels, or two have the same name.", kind := .counter, labels := ["metric"] }
 def State.write (s : State) (p : Process) : String :=
@@ -213,7 +214,7 @@ tsu part begin -> ok
   beganAt
   return ok
 
-tsu function unknown (connections : nat) -> ok (process : Process) := ok { connections }
+tsu function unknown (connections : nat) -> ok (process : Process) reads door.guests := ok { connections := connections + guests }
 tsu function withTime (process : Process, milliseconds : nat) -> ok (process : Process) := ok { process with milliseconds := some milliseconds }
 tsu function withNow (process : Process, memory : nat, asked : nat, opened : nat) -> ok (process : Process) := ok { process with now := some (memory, asked, opened) }
 tsu function written (process : Process) -> ok (text : text) reads state := ok (state.write process)

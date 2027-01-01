@@ -1,6 +1,7 @@
 module
 public import TsunagiHttp.Server
 public import TsunagiHttp.Message
+public import Tsunagi.Door
 /-! HTTP/1.1 for clients that stay: one request after the other over the same connection. `welcome` makes a `client` of a connection, `nextRequest` waits for a request, and then the connection is `owing`, as in `Server.lean`. Only an answer makes it a `client` again. So no request stays without an answer, none gets two, and nobody asks for the next one before.
 
 What is wrong with a request is answered here, and `over` always means that the connection is closed already. -/
@@ -49,10 +50,12 @@ tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
 tsu function lastOne (now : Exchange) -> ok (now : Exchange) | logged (now : Exchange) reads httpEnd.ending, log.state :=
   let now := if ending then { now with stays := false } else now
   if httpLog.wantedIn state then logged now else ok now
-tsu function anybody (tasks : nat) -> yes | no := if tasks == 0 then no else yes
+/-- `tasks` are those of `serve` -/
+tsu function anybody (tasks : nat) -> yes (tasks : nat) | no reads door.guests := if tasks + guests == 0 then no else yes (tasks + guests)
 
-/-- ends well, for example after SIGTERM: from now on `httpEnd.ending` is true, for `https` too. Who has no request is let go, and all others get their answer and nothing more. Then it waits until all tasks that began with a connection are over, or for `seconds`. Meanwhile nobody new should come: see `serveOrTold`. After it the program can `exit`. `late`: so many `tasks` are still there. Who waits in an answer without an end must hear of it: see `httpEnd.ending`. Do not call it from such a task, as that would wait for itself -/
+/-- ends well, for example after SIGTERM: from now on `httpEnd.ending` is true, for `https` too. Who has no request is let go, and all others get their answer and nothing more. Then it waits until all tasks that began with a connection are over, or for `seconds`. Nobody new comes in through `door.next` from then on. After it the program can `exit`. `late`: so many `tasks` are still there. Who waits in an answer without an end must hear of it: see `httpEnd.ending`. Do not call it from such a task, as that would wait for itself -/
 tsu part drain (seconds : nat) -> done | late (tasks : nat)
+  door.stop
   httpEnd.begin
   after
   repeat

@@ -18,6 +18,27 @@ tsu part keeper -> never
   desk.keep
   giveUp
 
+tsu part guest (conn : connection, seat : door.seat) -> ok
+  noDelay
+    | err => close it=conn; door.leave; return ok
+  app.client
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat) -> ok
+  noDelay
+    | err => close it=conn; door.leave; return ok
+  -- Without an address the client has gone already.
+  peerAddress address=client
+    | err => close it=conn; door.leave; return ok
+  tlsServer.currentIdentity
+    | missing => close it=conn; door.leave; return ok
+  -- Another thread signs, so that who listens already does not wait.
+  tlsServer.agreeApart seconds=10
+    | failed => access.noTls; door.leave; return ok
+  safeApp.client
+  door.leave
+  return ok
+
 tsu logged main
   nameProcess name="calendar"
   arguments
@@ -33,30 +54,18 @@ tsu logged main
       startOn
         | failed => giveUp
       sayPlain
-      serveOrTold most=1000 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; breakDown
-      noDelay
-        | err => close it=conn; finish
-      app.client
-      finish
+      repeat
+        door.next most=1000
+          | over => door.rest
+          | failed => breakDown
+        guest.spawn
     | tls =>
       tlsFiles.renew.spawn
       startOn
         | failed => giveUp
       sayTls
-      serveOrTold most=1000 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; breakDown
-      noDelay
-        | err => close it=conn; finish
-      -- Without an address the client has gone already.
-      peerAddress address=client
-        | err => close it=conn; finish
-      tlsServer.currentIdentity
-        | missing => close it=conn; finish
-      -- Another thread signs, so that who listens already does not wait.
-      tlsServer.agreeApart seconds=10
-        | failed => access.noTls; finish
-      safeApp.client
-      finish
+      repeat
+        door.next most=1000
+          | over => door.rest
+          | failed => breakDown
+        safeGuest.spawn

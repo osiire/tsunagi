@@ -119,16 +119,14 @@ tsu part untilStopped -> never
   http.untilStopped
     | failed => reasonText text=why; giveUp
   staff.stops
-  tell key=9
   http.drain seconds=8
     | late => staff.leaves
   log.exit status=0
 
-/-- `untilStopped` ends the program, and `main` waits for that: if it were over, the program would be too. -/
-tsu part rest -> never
-  repeat
-    after seconds=3600
-    sleepUntil
+tsu part guest (conn : connection, seat : door.seat) -> ok
+  client
+  door.leave
+  return ok
 
 tsu logged main (outside : outside)
   arguments
@@ -151,8 +149,8 @@ tsu logged main (outside : outside)
   net.listenAt
     | failed => reasonText text=why; giveUp
   staff.started
-  serveOrTold most=200 key=9
-    | told => close it=socket; rest
-    | err => close it=socket; reasonText text=why; giveUp
-  client
-  finish
+  repeat
+    door.next most=200
+      | over => door.rest
+      | failed => reasonText text=why; giveUp
+    guest.spawn

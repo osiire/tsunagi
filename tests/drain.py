@@ -34,15 +34,20 @@ tsu part client (conn : connection) -> done
       | over => return done
 end app
 tsu use app as safeApp with http as https, connection as served
-tsu part rest -> never
-  repeat
-    after seconds=3600
-    sleepUntil
+tsu part guest (conn : connection, seat : door.seat) -> ok
+  app.client
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat, identity : identity) -> ok
+  tlsServer.agree seconds=5
+    | failed => door.leave; return ok
+  safeApp.client
+  door.leave
+  return ok
 tsu part stopper -> never
   http.untilStopped
     | failed => exit status=9
   print text="asked\\n"
-  tell key=7
   http.drain seconds=3
     | late => lateText; print; exit status=3
   exit status=0
@@ -52,17 +57,23 @@ tsu main
     | failed => exit status=1
   print text="ready\\n"
 """ % PORT
-SERVE = """  serveOrTold most=50 key=7
-    | told => close it=socket; print text="closed\\n"; rest
-    | err => close it=socket; exit status=1
-"""
-PROGRAM += SERVE + "  app.client\n  finish\n" if not TLS else """  loadFile name=".cert" data=certificate
+PROGRAM += """  repeat
+    door.next most=50
+      | over => print text="closed\\n"; door.rest
+      | failed => exit status=1
+    guest.spawn
+""" if not TLS else """  loadFile name=".cert" data=certificate
     | missing | err => close it=socket; exit status=4
   loadFile name=".key" data=key
     | missing | err => close it=socket; exit status=4
   identityIn
     | bad => close it=socket; exit status=4
-""" + SERVE + "  tlsServer.agree seconds=5\n    | failed => finish\n  safeApp.client\n  finish\n"
+  repeat
+    door.next most=50
+      | over => print text="closed\\n"; door.rest
+      | failed => exit status=1
+    safeGuest.spawn
+"""
 HEAD = "module\npublic import Tsunagi public import TsunagiHttp.Https public import TsunagiHttp\npublic section\nopen Tsunagi\n"
 class Client:
     def __init__(self, *ask):

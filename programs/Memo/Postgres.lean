@@ -121,6 +121,19 @@ end memoTable
 tsu use app as tableApp with memoFile as memoTable
 tsu use app as safeTableApp with memoFile as memoTable, http as https, connection as served
 
+tsu part guest (conn : connection, seat : door.seat, scheme : text) -> ok
+  tableApp.client
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat, scheme : text) -> ok
+  tlsServer.currentIdentity
+    | missing => close it=conn; door.leave; return ok
+  tlsServer.agree seconds=10
+    | failed => door.leave; return ok
+  safeTableApp.client
+  door.leave
+  return ok
+
 tsu logged main (outside : outside)
   untilStopped.spawn
   memoTable.open_
@@ -131,23 +144,19 @@ tsu logged main (outside : outside)
       plain
       startOn
         | failed => giveUp
-      serveOrTold most=200 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; reasonText text=why; giveUp
-      tableApp.client
-      finish
+      repeat
+        door.next most=200
+          | over => door.rest
+          | failed => reasonText text=why; giveUp
+        guest.spawn
     | tls =>
       tlsFiles.renew.spawn
       overTls
       startOn
         | failed => giveUp
       memo.secured library=version
-      serveOrTold most=200 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; reasonText text=why; giveUp
-      tlsServer.currentIdentity
-        | missing => close it=conn; finish
-      tlsServer.agree seconds=10
-        | failed => finish
-      safeTableApp.client
-      finish
+      repeat
+        door.next most=200
+          | over => door.rest
+          | failed => reasonText text=why; giveUp
+        safeGuest.spawn

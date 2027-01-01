@@ -27,7 +27,6 @@ tsu part untilStopped -> over
 
 tsu part calls.stopper -> never
   untilStopped
-  tell key=9
   -- Calls that are there have ten seconds to end.
   grpc.drain seconds=10
     | done | late => exit status=0
@@ -43,11 +42,14 @@ tsu part calls.taker -> never
     calls.one.spawn
 tsu use calls as callsTls with grpc as grpcTls, talk as talkTls
 
-/-- `calls.stopper` ends the program, and `main` waits for that: if it were over, the program would be too. -/
-tsu part rest -> never
-  repeat
-    after seconds=3600
-    sleepUntil
+tsu part guest (conn : connection, seat : door.seat) -> ok
+  grpc.serveOn
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat, identity : identity) -> ok
+  grpcTls.serveSecure
+  door.leave
+  return ok
 
 tsu main (outside : outside)
   arguments
@@ -71,19 +73,19 @@ tsu main (outside : outside)
       callsTls.taker.spawn
       net.listenOn
         | failed => print text="the port is in use\n"; exit status=1
-      serveOrTold most=1000 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; exit status=1
-      grpcTls.serveSecure
-      finish
+      repeat
+        door.next most=1000
+          | over => door.rest
+          | failed => exit status=1
+        safeGuest.spawn
   talk.names
   grpc.serveNames
   calls.stopper.spawn
   calls.taker.spawn
   net.listenOn
     | failed => print text="the port is in use\n"; exit status=1
-  serveOrTold most=1000 key=9
-    | told => close it=socket; rest
-    | err => close it=socket; exit status=1
-  grpc.serveOn
-  finish
+  repeat
+    door.next most=1000
+      | over => door.rest
+      | failed => exit status=1
+    guest.spawn

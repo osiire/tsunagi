@@ -206,14 +206,8 @@ tsu part untilStopped -> never
   http.untilStopped
     | failed => breakDown
   calendar.stops
-  tell key=9
   http.drain seconds=8
     | late => calendar.leaves
   -- What somebody was told is on the disk. So there is nothing to do but to write the log.
   log.exit status=0
 
-/-- `untilStopped` ends the program, and `main` waits for that: if it were over, the program would be too. -/
-tsu part rest -> never
-  repeat
-    after seconds=3600
-    sleepUntil

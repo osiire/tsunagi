@@ -1,6 +1,7 @@
 module
 public import TsunagiGrpc.Words
 public import TsunagiGrpc.Door
+public import Tsunagi.Door
 public import Tsunagi.Data.Protobuf
 /-! gRPC. One task has a connection, and does all the sending and taking for it (`carry`). The calls belong to other tasks. All meet in the cell `all`, and whoever waits for something waits until it is there. So a slow call holds up no other, and a slow client only its own.
 
@@ -358,8 +359,9 @@ tsu function noMethod (request : Request) -> ok (status : Status) := ok (.unimpl
 tsu function retire -> ok writes all :=
   ok { all with leaving := true, links := all.links.map fun _ l => l.retire }
 tsu updateWhenBy allGone -> ok reads all := if all.links.isEmpty then ok else wait
-/-- takes no more calls, tells all clients so, and waits until those that are there have ended, or for `seconds`. New clients are told so at once. After that the program can `exit` -/
+/-- takes no more calls, tells all clients so, and waits until those that are there have ended, or for `seconds`. New clients are told so at once, and nobody comes in through `door.next`. After that the program can `exit` -/
 tsu part drain (seconds : nat) -> done | late
+  door.stop
   retire
   after
   allGone

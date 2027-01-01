@@ -326,28 +326,30 @@ When a program is replaced by a new one, nobody should lose an answer:
     tsu part ending -> never
       http.untilStopped
         | failed => exit status=1
-      tell key=9
       http.drain seconds=8
         | late => exit status=1
       exit status=0
 
+    tsu part guest (conn : connection, seat : door.seat) -> ok
+      app.client
+      door.leave
+      return ok
+
     tsu main
       ending.spawn
       ...
-      serveOrTold most=100 key=9
-        | told =>
-          close it=socket
-          -- `ending` ends the program.
-          repeat
-            after seconds=3600
-            sleepUntil
-        | err => close it=socket; exit status=1
+      repeat
+        door.next most=100
+          | over => door.rest
+          | failed => exit status=1
+        guest.spawn
 
-- `http.untilStopped` waits for SIGTERM or Ctrl-C. `tell` with the key of `serveOrTold` closes the door: the key is a number of your choice.
+- `http.untilStopped` waits for SIGTERM or Ctrl-C.
+- `door.next` takes the place of `serve`. `http.drain` closes the door, so nobody new comes in. A `seat` that is not given back is an error when the program is built.
 - `http.drain` lets those go who have no request, and makes `httpEnd.ending` true, which browsers that listen must hear of: see below. All others get their answer. Who has connected and asked nothing yet has one more second.
 - `late` comes after `seconds`, with how many `tasks` are still there. Docker kills ten seconds after SIGTERM, if nobody has told it otherwise, and systemd after 90. So take less.
 - With `http` and `https` in one program, `http.drain` is for both.
-- `main` must not `finish` at `told`: the program would be over at once, with all who wait for an answer.
+- `main` must not `finish` at `over`: the program would be over at once, with all who wait for an answer. `door.rest` waits until `ending` has ended it.
 - A program with a log ends with `log.exit`, in `ending`, as in `../programs/Staff/Main.lean`.
 - Who connects in the moment in which the door closes can be cut off. Only a balancer that sends nobody any more before it stops the program can prevent that.
 

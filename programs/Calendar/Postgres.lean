@@ -287,6 +287,27 @@ end deskTable
 tsu use app as tableApp with desk as deskTable
 tsu use app as safeTableApp with desk as deskTable, http as https, connection as served
 
+tsu part guest (conn : connection, seat : door.seat) -> ok
+  noDelay
+    | err => close it=conn; door.leave; return ok
+  tableApp.client
+  door.leave
+  return ok
+tsu part safeGuest (conn : connection, seat : door.seat) -> ok
+  noDelay
+    | err => close it=conn; door.leave; return ok
+  -- Without an address the client has gone already.
+  peerAddress address=client
+    | err => close it=conn; door.leave; return ok
+  tlsServer.currentIdentity
+    | missing => close it=conn; door.leave; return ok
+  -- Another thread signs, so that who listens already does not wait.
+  tlsServer.agreeApart seconds=10
+    | failed => access.noTls; door.leave; return ok
+  safeTableApp.client
+  door.leave
+  return ok
+
 tsu logged main (outside : outside)
   nameProcess name="calendar"
   arguments
@@ -311,30 +332,18 @@ tsu logged main (outside : outside)
       startOn
         | failed => giveUp
       sayPlain
-      serveOrTold most=1000 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; breakDown
-      noDelay
-        | err => close it=conn; finish
-      tableApp.client
-      finish
+      repeat
+        door.next most=1000
+          | over => door.rest
+          | failed => breakDown
+        guest.spawn
     | tls =>
       tlsFiles.renew.spawn
       startOn
         | failed => giveUp
       sayTls
-      serveOrTold most=1000 key=9
-        | told => close it=socket; rest
-        | err => close it=socket; breakDown
-      noDelay
-        | err => close it=conn; finish
-      -- Without an address the client has gone already.
-      peerAddress address=client
-        | err => close it=conn; finish
-      tlsServer.currentIdentity
-        | missing => close it=conn; finish
-      -- Another thread signs, so that who listens already does not wait.
-      tlsServer.agreeApart seconds=10
-        | failed => access.noTls; finish
-      safeTableApp.client
-      finish
+      repeat
+        door.next most=1000
+          | over => door.rest
+          | failed => breakDown
+        safeGuest.spawn

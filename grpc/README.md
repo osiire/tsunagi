@@ -102,7 +102,7 @@ The time that a client gives (`grpc-timeout`) is kept: when it is over, the clie
 
 `grpc.serveNames names=names` with `["test.v1.Talk"]` names the services for `grpc.health.v1.Health`, which is answered by `takeCall` itself. A balancer (ELB) or Kubernetes asks for it. The name `""` is always there.
 
-`grpc.drain seconds=10` ends well, for example after SIGTERM: clients are told to go elsewhere, health says that we do not serve, and it waits until all calls have ended. New connections still come in meanwhile, if you do not close the door before: say `tell key=9`, with `serveOrTold most=1000 key=9` in place of `serve`. `../programs/Talk/Main.lean` does all of this.
+`grpc.drain seconds=10` ends well, for example after SIGTERM: clients are told to go elsewhere, health says that we do not serve, and it waits until all calls have ended. Take `door.next` in place of `serve`, and nobody new comes in meanwhile. `../programs/Talk/Main.lean` does all of this.
 
 `grpc.limitMessages most=bytes` is how long a message may be that comes, 4 MB if nothing is said, and `grpc.limitCalls most=100` how many calls a client may have at once over one connection.
 
