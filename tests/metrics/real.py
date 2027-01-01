@@ -3,7 +3,7 @@
 Not part of `tests/all.sh`. Takes half a minute. All can only be reached from this computer, and is gone afterwards."""
 import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [HERE + "/.."]; import build
-PORT = int(sys.argv[1]); STAY = int(sys.argv[2]) if len(sys.argv) > 2 else 0; failed = 0
+CPUS = ",".join(map(str, sorted(os.sched_getaffinity(0)))); PORT = int(sys.argv[1]); STAY = int(sys.argv[2]) if len(sys.argv) > 2 else 0; failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[-1500:], flush=True)
 def ask(url, body=None):
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as d:
     files = d + "/files"; shutil.copytree(HERE + "/../../programs/Measured", files); source = open(files + "/Main.lean").read().replace("18095", str(PORT)).replace("18096", str(PORT + 1))
     f = open(files + "/prometheus.yml").read().replace("18096", str(PORT + 1)).replace("scrape_interval: 5s", "scrape_interval: 1s"); open(files + "/prometheus.yml", "w").write(f)
     f = open(files + "/grafana/provisioning/datasources/prometheus.yml").read().replace("timeInterval: 5s", "timeInterval: 1s"); open(files + "/grafana/provisioning/datasources/prometheus.yml", "w").write(f)
-    open(files + "/cpus.yml", "w").write('services: {prometheus: {cpuset: "0-15"}, grafana: {cpuset: "0-15"}}\n')
+    open(files + "/cpus.yml", "w").write('services: {prometheus: {cpuset: "CPUS"}, grafana: {cpuset: "CPUS"}}\n'.replace("CPUS", CPUS))
     ok, out = build.build(d, "measured", source, ""); check("the program", ok, out)
     if not ok: sys.exit(1)
     compose = ["docker", "compose", "-p", f"tsunagi-metrics-{os.getpid()}", "-f", files + "/compose.yml", "-f", files + "/cpus.yml"]; env = {**os.environ, "PROMETHEUS_PORT": str(PORT + 2), "GRAFANA_PORT": str(PORT + 3)}
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as d:
                 with socket.create_connection(("127.0.0.1", PORT)) as s: s.sendall(b"nonsense\r\n\r\n"); s.recv(999)
             time.sleep(.01)
     try:
-        build.listens(PORT + 1, p); page = urllib.request.urlopen(f"http://127.0.0.1:{PORT + 1}/metrics").read(); r = subprocess.run(["docker", "run", "--rm", "-i", "--pull", "never", "--network", "none", "--entrypoint", "promtool", "prom/prometheus:v3.5.0", "check", "metrics"], input=page, capture_output=True); check("promtool has nothing to say", r.returncode == 0 and not r.stdout + r.stderr, r)
+        build.listens(PORT + 1, p); page = urllib.request.urlopen(f"http://127.0.0.1:{PORT + 1}/metrics").read(); r = subprocess.run(["docker", "run", "--rm", "-i", "--cpuset-cpus", CPUS, "--pull", "never", "--network", "none", "--entrypoint", "promtool", "prom/prometheus:v3.5.0", "check", "metrics"], input=page, capture_output=True); check("promtool has nothing to say", r.returncode == 0 and not r.stdout + r.stderr, r)
         threads = [threading.Thread(target=load) for _ in range(4)]; [t.start() for t in threads]
         r = subprocess.run([*compose, "up", "-d", "--pull", "never"], env=env, capture_output=True, text=True); check("compose", r.returncode == 0, r.stderr)
         prometheus, grafana = (f"http://127.0.0.1:{PORT + i}" for i in (2, 3)); up = lambda: [t for t in ask(prometheus + "/api/v1/targets").get("data", {}).get("activeTargets", []) if t["health"] == "up"]

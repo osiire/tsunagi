@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as d:
     if not ok: sys.exit(1)
     open(d + "/resolv.conf", "w").write("search shop.svc.cluster.local svc.cluster.local cluster.local\nnameserver 127.0.0.2\nnameserver 127.0.0.3\nnameserver 127.0.0.1\noptions ndots:5 timeout:1 attempts:1\n"); open(d + "/libc.py", "w").write(LIBC); open(d + "/server.py", "w").write(SERVER)
     name = f"tsunagi-docker-{os.getpid()}"
-    p = subprocess.Popen(["docker", "run", "--rm", "--name", name, "--network", "none", "--add-host", "pinned.test:10.9.9.9", "--add-host", "pinned.test:2001:db8::9", "--add-host", "Known:10.9.9.8", "--cpuset-cpus", "0-15", "-v", f"{d}:/made:ro", "-v", f"{d}/resolv.conf:/etc/resolv.conf:ro", "-v", "/usr:/usr:ro", "-w", "/made",
+    p = subprocess.Popen(["docker", "run", "--rm", "--name", name, "--network", "none", "--add-host", "pinned.test:10.9.9.9", "--add-host", "pinned.test:2001:db8::9", "--add-host", "Known:10.9.9.8", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "-v", f"{d}:/made:ro", "-v", f"{d}/resolv.conf:/etc/resolv.conf:ro", "-v", "/usr:/usr:ro", "-w", "/made",
       "ubuntu:26.04", "/usr/bin/python3", "-I", "/made/server.py"], stdout=subprocess.PIPE)
     def run(*a, env=()):
         r = subprocess.run(["docker", "exec", *[x for e in env for x in ("-e", e)], name, "/made/app", *a], capture_output=True, timeout=30, text=True); return r.returncode, r.stdout + r.stderr
