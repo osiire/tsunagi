@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/resource.h>
@@ -17,6 +18,28 @@ static uint64_t blocks, kept_bytes, turns_all;
 extern char __executable_start, _end;
 // It was there before all requests, and stays.
 INL int always(V x) { uint8_t *p = (uint8_t *)x; return (size_t)(p - forever0) < ((size_t)1 << 32) || (p >= (uint8_t *)&__executable_start && p < (uint8_t *)&_end); }
+// A lock. 0: free, 1: taken, 2: taken, and somebody sleeps.
+#if THREADS > 1
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#define futex(p, op, v) syscall(SYS_futex, p, op | FUTEX_PRIVATE_FLAG, v, 0, 0, 0)
+#ifdef SHAKE
+static void shake(void);
+#else
+#define shake()
+#endif
+FNU __attribute__((noinline)) void lockSlow(int *l) {
+  for (int i = 0; i < 100; i++) { __builtin_ia32_pause(); int z = 0; if (!__atomic_load_n(l, __ATOMIC_RELAXED) && __atomic_compare_exchange_n(l, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return; }
+  while (__atomic_exchange_n(l, 2, __ATOMIC_ACQUIRE)) futex(l, FUTEX_WAIT, 2);
+}
+INL void lockAt(int *l) { shake(); int z = 0; if (!__atomic_compare_exchange_n(l, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) lockSlow(l); }
+INL void unlockAt(int *l) { if (__atomic_exchange_n(l, 0, __ATOMIC_RELEASE) == 2) futex(l, FUTEX_WAKE, 1); }
+#define QUIT(n) do { fflush(stderr); _exit(n); } while (0)
+#else
+#define lockAt(l) ((void)0)
+#define unlockAt(l) ((void)0)
+#define QUIT(n) exit(n)
+#endif
 #define UP(n) (((n) + 7) & ~(size_t)7)
 FNU size_t measure(V x) {
   size_t all = 0;
@@ -236,18 +259,13 @@ typedef struct Seat Seat;
 enum { R = 1, W = 2, HUP = 4, NEW = 8 };   // and above them how often Epoll has told something
 #if THREADS > 1
 // A line of its own for each, as their neighbours may be of other threads.
-typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on; } Fd;
+typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on, maybe; } Fd;
 #else
-typedef struct { Task *who; uint32_t ev; uint8_t want, on; } Fd;
+typedef struct { Task *who; uint32_t ev; uint8_t want, on, maybe; } Fd;
 #endif
 static Fd *fds; static uint32_t nfds; static OWN int ep; static OWN uint64_t lastNow;
 // Nothing came: it is not ready any more, unless Epoll has told something since we looked.
 #if THREADS > 1
-#ifdef SHAKE
-static void shake(void);
-#else
-#define shake()
-#endif
 INL void dry(Fd *f, uint32_t seen, uint32_t bit) { shake(); shake(); shake(); __atomic_compare_exchange_n(&f->ev, &seen, seen & ~bit, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); }
 INL void told(Fd *f, uint32_t bits) { uint32_t o = LOOK(f->ev); while (!__atomic_compare_exchange_n(&f->ev, &o, (o | bits) + NEW, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)); }
 #else
@@ -258,7 +276,7 @@ INL uint32_t bitsOf(uint32_t e) { return (e & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)
 INL uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return lastNow = t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
 INL uint64_t clockMs(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
 INL int opened(int fd) {
-  if (fd >= 0) { if ((uint32_t)fd >= nfds) stop("too many open files"); TELL(fds[fd].on, 0); TELL(fds[fd].ev, 0);
+  if (fd >= 0) { if ((uint32_t)fd >= nfds) stop("too many open files"); TELL(fds[fd].on, 0); TELL(fds[fd].ev, 0); TELL(fds[fd].maybe, 0);
 #if THREADS == 1
     fds[fd].who = 0;
 #endif
@@ -267,7 +285,12 @@ INL int passing(int e) { return e == EAGAIN || e == EINTR; }
 INL int isReady(int fd, int want) { Fd *f = &fds[fd]; return LOOK(f->on) && LOOK(f->ev) & want; }
 // Nothing to get there, as we know without asking.
 INL int isDry(int fd) { return LOOK(fds[fd].on) && !(LOOK(fds[fd].ev) & R); }
-INL int acceptOne(int fd) { uint32_t seen = LOOK(fds[fd].ev); int c = accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC); if (c < 0 && errno == EAGAIN) dry(&fds[fd], seen, R); return c; }
+// `maybe`: we took as much as we asked for, and do not know whether there is more. Who waits is to be told only of what is there, so Linux is asked then.
+INL int readyNow(int fd, int want) {
+  Fd *f = &fds[fd]; if (!isReady(fd, want)) return 0; if (!(want & R) || !LOOK(f->maybe)) return 1;
+  uint32_t seen = LOOK(f->ev); struct pollfd p = { fd, POLLIN | POLLRDHUP, 0 }; if (poll(&p, 1, 0) == 0) dry(f, seen, R); TELL(f->maybe, 0); return isReady(fd, want);
+}
+INL int acceptOne(int fd) { uint32_t seen = LOOK(fds[fd].ev); int c = accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC); if (c >= 0) TELL(fds[fd].maybe, 1); else if (errno == EAGAIN) dry(&fds[fd], seen, R); return c; }
 // 0, or the error. EPERM is a file: always ready.
 #if THREADS > 1
 static int watch(int fd);
@@ -280,7 +303,7 @@ INL int pull(int fd, V most, V *data, int *e) {
   uint64_t n = U(most); n = n > 65536 ? 65536 : n ? n : 1; Buf *b = buffer(n); ssize_t k = recv(fd, b->d, n, 0);
   if (k < 0) { *e = errno; here.at = (uint8_t *)b; if (passing(*e)) { if (*e == EAGAIN) dry(f, seen, R); return 2; } return 3; }
   // Less than asked for: there was no more. Epoll tells if something comes.
-  if ((uint64_t)k < n && !(seen & HUP)) dry(f, seen, R);
+  if ((uint64_t)k < n && !(seen & HUP)) dry(f, seen, R); else TELL(f->maybe, 1);
   here.at = b->d + UP(k); b->cap = UP(k); b->used = k; if (!k) return 1; *data = view(b->d, k, b); return 0;
 }
 // 0 all, 1 a part, 2 an error. What is left is in the handle.
@@ -298,13 +321,14 @@ INL void shut(int fd) {
 #endif
   TELL(fds[fd].on, 0); close(fd); }
 
+#include "inbox.h"
 #if THREADS > 1
 #include "threads.h"
 #else
 /* Tasks. */
 static Task *all, *spare, *first, *last; static uint64_t bound = NEVER, tasks; static uint32_t watchers[64];
 INL void later(Task *t, int why) { t->why = why; t->queued = 1; t->next = 0; if (last) last->next = t; else first = t; last = t; }
-FNU Task *fresh(void) { Task *t = spare; if (t) spare = t->next; else { t = calloc(1, sizeof *t); if (!t) stop("no memory"); } t->own = 0; t->deadline = NEVER; t->fd = -1; t->mask = 0; t->queued = 0; t->before = 0; t->behind = all; if (all) all->before = t; all = t; tasks++; return t; }
+FNU Task *fresh(void) { Task *t = spare; if (t) spare = t->next; else { t = calloc(1, sizeof *t); if (!t) stop("no memory"); } t->own = 0; t->deadline = NEVER; t->fd = t->box = -1; t->mask = 0; t->queued = 0; t->before = 0; t->behind = all; if (all) all->before = t; all = t; tasks++; return t; }
 FNU void gone(Task *t) { if (!t->behind) exit(0); /* `main` is the oldest. */ letGo(t); if (t->before) t->before->behind = t->behind; else all = t->behind; if (t->behind) t->behind->before = t->before; t->next = spare; spare = t; tasks--; }
 // What the steps say: go on a little later, a task is there, a task is over, and the lock of the cells.
 #define yield later
@@ -316,6 +340,8 @@ FNU void gone(Task *t) { if (!t->behind) exit(0); /* `main` is the oldest. */ le
 #define SEEN(mask) 0
 INL void park(Task *t, int pc, uint64_t deadline) { t->pc = pc; t->deadline = deadline; if (deadline < bound) bound = deadline; }
 INL void parkFd(Task *t, int fd, int want) { t->fd = fd; fds[fd].who = t; fds[fd].want = want; }
+static void hasLetter(Task *t) { if (!t->queued) later(t, NEWS); }
+INL void parkBox(Task *t, int box) { t->box = box; boxes[box].waiter = t; }
 INL void parkCells(Task *t, uint64_t mask, uint64_t seen) { t->mask = mask; for (uint64_t m = mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++; }
 // Who waits for one of these cells looks again.
 FNU void news(uint64_t bits) { int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= watchers[__builtin_ctzll(m)]; if (!any) return; for (Task *t = all; t; t = t->behind) if (t->mask & bits && !t->queued) later(t, NEWS); }
@@ -325,6 +351,7 @@ static void run(Task *t, int why);
 INL void resume(Task *t, int why) {
   if (t->fd >= 0) { fds[t->fd].who = 0; t->fd = -1; }
   if (t->mask) { for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]--; t->mask = 0; }
+  if (t->box >= 0) { boxes[t->box].waiter = 0; t->box = -1; }
   t->deadline = NEVER; t->queued = 0; rounds = 0; turns_all++;
   run(t, why);
   if (dirty) tidy();
@@ -360,6 +387,9 @@ FNU void loop(void) {
   }
 }
 #endif
+// What the program was called with. 0 if it is not text.
+static char **given; static int ngiven;
+FNU int wordsGiven(V *l) { *l = N(0); for (int i = ngiven; i-- > 0;) { uint64_t n = strlen(given[i]); Buf *b = buffer(n); memcpy(b->d, given[i], n); b->used = n; V x = view(b->d, n, b); if (!p_ByteArray_validateUTF8(x)) return 0; *l = ctor(1, 2, 0, (V[]){x, *l}); } return 1; }
 FNU void begin(void) {
   struct rlimit r; getrlimit(RLIMIT_NOFILE, &r); nfds = r.rlim_cur > 1 << 20 ? 1 << 20 : r.rlim_cur;
   fds = mmap(0, nfds * sizeof *fds, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); ep = epoll_create1(EPOLL_CLOEXEC); if (fds == MAP_FAILED || ep < 0) stop("epoll");

@@ -69,3 +69,15 @@ name = "ThrProg"
 [[lean_exe]]
 name = "thrtoday"
 root = "ThrProg"
+[[lean_lib]]
+name = "ActProg"
+[[lean_lib]]
+name = "BoxCost"
+[[lean_lib]]
+name = "BoxCost4"
+[[lean_exe]]
+name = "boxtoday1"
+root = "BoxCost"
+[[lean_exe]]
+name = "boxtoday4"
+root = "BoxCost4"

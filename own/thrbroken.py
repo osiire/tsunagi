@@ -1,11 +1,11 @@
 """Breaks what has to do with threads, in one place at a time. Does thr.py see it, or the checks in the program? Three at a time, each on cores of its own."""
 import os, re, subprocess, sys, queue
 from concurrent.futures import ThreadPoolExecutor
-c=open('thr1.c').read(); h=open('tasks.h').read(); o=open('own.h').read(); t=open('threads.h').read()
+c=open('thr1.c').read(); h=open('tasks.h').read(); o=open('own.h').read(); t=open('threads.h').read(); x=open('inbox.h').read(); act=open('act.c').read(); BOX=x
 def one(s,a,b,n=-1):
     assert a in s,a; return s.replace(a,b,n)
 cases=[('as it is',c,h,o,t),
- ('no lock of the cells',c,h,o,one(one(t,'if (!__atomic_compare_exchange_n(&cellLock, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) lockSlow();',''),'if (__atomic_exchange_n(&cellLock, 0, __ATOMIC_RELEASE) == 2)','if (0)')),
+ ('no lock of the cells',c,h,o,one(one(t,'lockAt(&cellLock); locked','locked'),'locked = 0; unlockAt(&cellLock);','locked = 0;')),
  ('places are taken again at once',c,h,o,one(t,'if (!wait) {','if (1) {')),
  ('things brought back do not start the wait anew',c,one(h,' c->resting = 0; }',' }',1),o,t),
  ('things brought back get no mark',c,one(h,'if (c->marking) shade(c, x); *to = x','*to = x'),o,t),
@@ -24,19 +24,34 @@ cases=[('as it is',c,h,o,t),
  ('a connection counts as known only after Epoll knows it',c,h,o,one(one(t,'TELL(f->on, 1); struct','struct'),'return e1; } return 0;','return e1; } shake(); TELL(f->on, 1); return 0;')),
  ('what came in meanwhile is forgotten',c,h,o,one(t,'if (ready) later(s, t, READY);','')),
  ('nothing came, whatever Epoll says meanwhile',c,one(h,'__atomic_compare_exchange_n(&f->ev, &seen, seen & ~bit, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);','__atomic_fetch_and(&f->ev, ~bit, __ATOMIC_ACQ_REL);'),o,t),
+ ('no lock of an inbox',c,h,o,t,re.sub(r'(un)?lockAt\(&b->lock\);','',x)),
+ ('who waits for a letter does not look whether one has come',c,h,o,one(t,'if (b->first) { unlockAt','if (0) { unlockAt'),x),
+ ('nobody is told of a letter',c,h,o,t,one(x,'if (t) hasLetter(t);','')),
+ ('a task is taken though its letter is on the way',c,h,o,one(t,'if (!on) return 1;   // As below.',''),x),
+ ('whether it is closed is only looked at once',c,h,o,t,one(x,'if (b->used != used || b->count >= b->most) {','if (0) {')),
+ ('what is open in a closed inbox stays open',c,h,o,t,one(x,'shut(h->fd);','(void)h;')),
+ ('a letter is thrown away at once',c,h,o,t,one(x,'if (l->size) { l->live = 0; l->next = t->own; t->own = l; } else free(l);','free(l);')),
+ ('a letter is not copied',c,h,o,t,one(x,'else l->root = moved(v, &at);','else l->root = v;')),
+ ('ACTORS the last letter comes first',act,h,o,t,one(x,'if (b->last) b->last->next = l; else b->first = l; b->last = l;','l->next = b->first; b->first = l; if (!b->last) b->last = l;')),
+ ('ACTORS an address is good for the next inbox too',act,h,o,t,x.replace('b->used != used','0')),
+ ('ACTORS ready, though it may be nothing',act,one(h,'|| !LOOK(f->maybe)) return 1;','|| 1) return 1;'),o,t,x),
+ ('ACTORS as it is',act,h,o,t,x),
 ]
 want=sys.argv[1:]; free=queue.Queue(); [free.put(x) for x in ((18391,'24 25'.split()),(18392,'26 27'.split()),(18393,'28 29'.split()))]
 def try_(d,kind,flags,p,core):
     open(f'{d}/{kind}.c','w').write(open(f'{d}/c.c').read().replace('N(18391ull)',f'N({p}ull)'))
     g=subprocess.run(['taskset','-c',core,'gcc',*flags,'-fno-strict-aliasing','-w','-pthread','-o',f'{d}/{kind}',f'{d}/{kind}.c'],capture_output=True,text=True)
     if g.returncode: return 'NOT MADE '+g.stderr[:200]
-    x=subprocess.run(['sh','-c',f'taskset -c {core} {d}/{kind} 2>{d}/{kind}.err & o=$!; sleep .7; taskset -c 30,31 timeout 30 python3 thr.py {p} 5 7 2 2>&1 | tail -1; kill $o 2>/dev/null; true'],capture_output=True,text=True,timeout=120).stdout.strip()
+    if ACT[d]:
+        y=subprocess.run(['taskset','-c',core+',30,31','timeout','60','python3','actors.py',f'{d}/{kind}',str(p)],capture_output=True,text=True).stdout; return f"{kind}: "+('same' if sum(l.startswith('ok') for l in y.splitlines())==32 else 'FOUND ('+'; '.join(l[:40] for l in y.splitlines() if 'FAIL' in l and 'only the' not in l)[:90]+')')
+    x=subprocess.run(['sh','-c',f'taskset -c {core} {d}/{kind} 2>{d}/{kind}.err & o=$!; sleep .7; taskset -c 30,31 timeout 30 python3 thr.py {p} 5 7 2 2>&1 | tail -1; sleep .2; ls /proc/$o/fd 2>/dev/null | wc -l > {d}/{kind}.open; kill $o 2>/dev/null; true'],capture_output=True,text=True,timeout=120).stdout.strip()
     e=open(f'{d}/{kind}.err',errors='replace').read(); w=e.count('WARNING'); own=[l for l in e.splitlines() if l.startswith('own:')]
-    return f"{kind}: {'FOUND, race' if w else 'FOUND, '+own[0][:60] if own else 'NOTHING SAID '+e[:80] if 'answers' not in x else 'FOUND by the lines ('+x.split(' bad ')[-1][:70]+')' if not x.endswith(' 0 bad') else 'same'}"
+    return f"{kind}: {'FOUND, race' if w else 'FOUND, '+own[0][:60] if own else 'NOTHING SAID '+e[:80] if 'answers' not in x else 'FOUND by the lines ('+x.split(' bad ')[-1][:70]+')' if not x.endswith(' 0 bad') else 'same' if int(open(f'{d}/{kind}.open').read() or 0)<=13 else 'FOUND, left open '+open(f'{d}/{kind}.open').read().strip()}"
+ACT={}
 def run(i):
-    name,c1,h1,o1,t1=cases[i]; p,(a,b)=free.get(); d=f"mut{i}p{p}"; os.makedirs(d,exist_ok=True)
+    name,c1,h1,o1,t1,x1=(*cases[i],BOX)[:6]; p,(a,b)=free.get(); d=f"mut{i}p{p}"; os.makedirs(d,exist_ok=True); ACT[d]=name.startswith('ACTORS')
     try:
-        for f,x in (('tasks.h',h1),('own.h',o1),('threads.h',t1),('c.c',c1)): open(f'{d}/{f}','w').write(x)
+        for f,x in (('tasks.h',h1),('own.h',o1),('threads.h',t1),('inbox.h',x1),('c.c',c1)): open(f'{d}/{f}','w').write(x)
         with ThreadPoolExecutor(2) as e:
             said=[e.submit(try_,d,'plain',['-O2','-DCHECK','-DSHAKE=6','-DSLACK=2000','-DMARKS=30'],p,a),e.submit(try_,d,'tsan',['-O1','-g','-DCHECK','-DSHAKE=50','-DSLACK=4000','-DMARKS=60','-fsanitize=thread'],p+3,b)]
             return name,'; '.join(x.result() for x in said)

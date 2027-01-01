@@ -11,6 +11,7 @@ Makes C of a `tsu` program, with a runtime of its own in place of the one of Lea
 | `own.h` | Memory, texts, arrays, numbers |
 | `tasks.h` | Tasks, the event loop, time limits, what a task keeps while it waits. The memory of cells: what is still of use gets a mark, a little after each task |
 | `threads.h` | The same with several threads, for a program that spawns something and does not say `tsu threads 1` |
+| `inbox.h` | Inboxes: `tsu queue`, with one thread and with several |
 | `OwnStd.lean` | Small functions of Lean that the steps need |
 | `Owners.lean` | The first trial of `Give.lean`, for counting only |
 
@@ -28,4 +29,11 @@ What was read out of an array may be changed in its place if the array is not lo
 - What was read out of a cell is used after the lock is free, without a copy, but for arrays that are changed in their place. So a place in a cell is only used again when each thread has ended the turn in which it may have seen it. Nobody waits for that; the memory comes back later.
 - `ThrProg.lean` is changed by many at once, and `thr.py` looks whether all that they read is whole. `thrmany.sh SEEDS` runs it, also with the thread sanitizer, `thrbroken.py` breaks the runtime in one place at a time, `thrsame.sh CASES LINES` compares with the program of today, and `thrspeed.sh` measures. `-DSHAKE=20` puts short waits where another thread could come in between.
 
-Missing: TLS, inboxes, files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.
+## Inboxes
+
+- A letter is one block of memory with all that is in it, so sending copies once. Who receives it gets the block itself, and it is freed when the task waits without needing it any more.
+- What is open goes along. What still lies in an inbox when it is closed is closed with it.
+- Each inbox has a lock of its own. A task that waits for a letter is told by mail, and goes on at its own seat.
+- `actors.py write` takes the program of `tests/actors.py`, `thract.sh` runs that test with it, `throne.sh` with one thread. `thr.py` uses inboxes too. `boxcost.sh` compares what a letter costs; for it, `BoxCost4.lean` is `BoxCost.lean` with `tsu threads 4`.
+
+Missing: TLS, files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.

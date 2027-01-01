@@ -4,10 +4,8 @@
 // If a task calculates for long, a guard gives the seat to another thread, and who was sitting there only brings its task to the end of its turn. So the others of that seat are not held up.
 // What comes from elsewhere comes as mail: new tasks, tasks that were waiting for a cell, and those whose thread has lost its seat.
 // The cells have one lock for all. What is read out of them is used after it too. So a place is only taken again when each thread has come to the end of the turn in which it may have seen it.
-#include <linux/futex.h>
 #include <stdatomic.h>
 #include <sys/eventfd.h>
-#include <sys/syscall.h>
 enum { MOST = 2 * THREADS, TICK = 2000000 };   // threads, and nanoseconds: who has the same turn at two looks in a row loses the seat
 typedef struct Mind Mind;
 struct Seat { _Alignas(128) uint64_t state; /* odd: in a turn */ Task *running, *all, *first, *last; uint64_t bound; int ep, bell; _Alignas(128) Task *mail; int asleep; _Alignas(128) int tasks; };
@@ -15,21 +13,16 @@ struct Mind { _Alignas(128) uint64_t turn; /* odd: may look at what it has read 
 static Seat seats[THREADS]; static Mind minds[MOST]; static int nminds;
 static OWN Seat *sitting; static OWN Mind *me; static OWN Task *spare, *woken; static OWN uint32_t rounds;
 static Task *main_;
-#define futex(p, op, v) syscall(SYS_futex, p, op | FUTEX_PRIVATE_FLAG, v, 0, 0, 0)
 
 // For tests: a short wait now and then where another thread could come in between.
 #ifdef SHAKE
 FNU __attribute__((noinline)) void shake(void) { static OWN uint32_t x; if (!x) x = (uint32_t)(uintptr_t)&x | 1; x ^= x << 13; x ^= x >> 17; x ^= x << 5; if (x % SHAKE == 0) usleep(x / 64 % 300); }
 #endif
 
-/* The lock of the cells. 0: free, 1: taken, 2: taken, and somebody sleeps. */
+/* The lock of the cells. */
 static _Alignas(128) int cellLock; static _Alignas(128) Task *waiters; static uint32_t watchers[64];
-FNU __attribute__((noinline)) void lockSlow(void) {
-  for (int i = 0; i < 100; i++) { __builtin_ia32_pause(); int z = 0; if (!__atomic_load_n(&cellLock, __ATOMIC_RELAXED) && __atomic_compare_exchange_n(&cellLock, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return; }
-  while (__atomic_exchange_n(&cellLock, 2, __ATOMIC_ACQUIRE)) futex(&cellLock, FUTEX_WAIT, 2);
-}
-INL void lock(void) { shake(); int z = 0; if (!__atomic_compare_exchange_n(&cellLock, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) lockSlow(); locked = 1; }
-INL void unlock(void) { locked = 0; if (__atomic_exchange_n(&cellLock, 0, __ATOMIC_RELEASE) == 2) futex(&cellLock, FUTEX_WAKE, 1); }
+INL void lock(void) { lockAt(&cellLock); locked = 1; }
+INL void unlock(void) { locked = 0; unlockAt(&cellLock); }
 
 /* Mail. It may come from any thread, and who sleeps is woken. */
 enum { REST = 100 };
@@ -38,6 +31,7 @@ FNU void post(Task *t, int why) {
   Task *o = __atomic_load_n(&s->mail, __ATOMIC_RELAXED); do t->mail = o; while (!__atomic_compare_exchange_n(&s->mail, &o, t, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
   if (__atomic_load_n(&s->asleep, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&s->asleep, 0, __ATOMIC_SEQ_CST)) { uint64_t one = 1; ssize_t k = write(s->bell, &one, 8); (void)k; }
 }
+static void hasLetter(Task *t) { post(t, NEWS); }
 // Who waits for one of these cells looks again. They are told when the lock is free.
 FNU void news(uint64_t bits) {
   int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= watchers[__builtin_ctzll(m)]; if (!any) return;
@@ -54,8 +48,9 @@ INL void yield(Task *t, int why) { t->again = 1; t->why = why; }
 INL void park(Task *t, int pc, uint64_t deadline) { t->pc = pc; t->deadline = deadline; }
 INL void parkFd(Task *t, int fd, int want) { t->fd = fd; t->want = want; }
 INL void parkCells(Task *t, uint64_t mask, uint64_t seen) { t->mask = mask; t->seen = seen; t->waiting = 1; }
+INL void parkBox(Task *t, int box) { t->box = box; t->waiting = 1; }
 INL void over(Task *t) { letGo(t); t->done = 1; }
-FNU Task *fresh(void) { Task *t = spare; if (t) spare = t->next; else { t = calloc(1, sizeof *t); if (!t) stop("no memory"); } t->own = 0; t->deadline = NEVER; t->fd = -1; t->mask = 0; t->queued = t->waiting = t->listed = t->again = t->done = t->known = 0; return t; }
+FNU Task *fresh(void) { Task *t = spare; if (t) spare = t->next; else { t = calloc(1, sizeof *t); if (!t) stop("no memory"); } t->own = 0; t->deadline = NEVER; t->fd = t->box = -1; t->mask = 0; t->queued = t->waiting = t->listed = t->again = t->done = t->known = 0; return t; }
 // It goes to the seat with the fewest tasks, and to this one if there are not fewer elsewhere.
 FNU void started(Task *t) {
   Seat *s = sitting; int few = __atomic_load_n(&s->tasks, __ATOMIC_RELAXED); for (int i = 0; i < THREADS; i++) { int n = __atomic_load_n(&seats[i].tasks, __ATOMIC_RELAXED); if (n < few) { few = n; s = &seats[i]; } }
@@ -96,12 +91,15 @@ INL void forget(Seat *s, Task *t) { if (!t->known) return; t->known = 0; if (t->
 // The turn of a task is over. Now it waits where it has said.
 FNU void rest(Seat *s, Task *t) {
   shake();
-  if (t->done) { forget(s, t); if (t == main_) { fflush(stderr); _exit(0); } __atomic_fetch_sub(&s->tasks, 1, __ATOMIC_RELAXED); t->next = spare; spare = t; return; }
+  if (t->done) { forget(s, t); if (t == main_) QUIT(0); __atomic_fetch_sub(&s->tasks, 1, __ATOMIC_RELAXED); t->next = spare; spare = t; return; }
   know(s, t); if (t->again) { t->again = 0; later(s, t, t->why); return; }
   if (t->deadline < s->bound) s->bound = t->deadline;
   int ready = 0;
   if (t->fd >= 0) { Fd *f = &fds[t->fd]; TELL(f->want, t->want); TELL(f->who, t); ready = isReady(t->fd, t->want); }
-  if (t->waiting) {
+  if (t->box >= 0) {
+    Box *b = &boxes[t->box]; lockAt(&b->lock); if (b->first) { unlockAt(&b->lock); t->waiting = 0; later(s, t, NEWS); return; }
+    b->waiter = t; t->listed = 1; unlockAt(&b->lock);
+  } else if (t->waiting) {
     lock();
     if (SEEN(t->mask) != t->seen) { t->waiting = 0; unlock(); later(s, t, NEWS); return; }
     t->listed = 1; t->far = 0; t->near = waiters; if (waiters) waiters->far = t; waiters = t; for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++;
@@ -113,13 +111,17 @@ static void run(Task *t, int why);
 // Whether the seat is still ours.
 INL int resume(Seat *s, Task *t, int why) {
   t->queued = 0; if (t->fd >= 0) { TELL(fds[t->fd].who, 0); t->fd = -1; }
+  if (t->waiting && t->box >= 0) {
+    Box *b = &boxes[t->box]; lockAt(&b->lock); int on = t->listed; if (on) { b->waiter = 0; t->listed = 0; } unlockAt(&b->lock); if (!on) return 1;   // As below.
+    t->waiting = 0;
+  }
   if (t->waiting) {
     lock(); int on = t->listed;
     if (on) { if (t->far) t->far->near = t->near; else waiters = t->near; if (t->near) t->near->far = t->far; t->listed = 0; for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]--; }
     unlock(); if (!on) return 1;   // News of a cell is in the mail already, and with it the task goes on.
     t->waiting = 0;
   }
-  t->deadline = NEVER; rounds = 0; s->running = t;
+  t->deadline = NEVER; t->box = -1; rounds = 0; s->running = t;
   uint64_t k = LOOK(s->state) + 1; __atomic_store_n(&me->turn, me->turn + 1, __ATOMIC_RELAXED); TELL(s->state, k);
   run(t, why);
   again(); TELL(me->turn, me->turn + 1);
@@ -134,14 +136,14 @@ FNU void letters(Seat *s) {
 }
 
 /* The guard. It sleeps if all do. */
-static pthread_mutex_t doors = PTHREAD_MUTEX_INITIALIZER; static Mind *idle; static int guardSleeps; static uint64_t given;
+static pthread_mutex_t doors = PTHREAD_MUTEX_INITIALIZER; static Mind *idle; static int guardSleeps; static uint64_t handedOver;
 static void *mindOf(void *m);
 FNU int startThread(void *(*f)(void *), void *a) { pthread_attr_t t; pthread_t p; pthread_attr_init(&t); pthread_attr_setstacksize(&t, (size_t)1 << 30); pthread_attr_setdetachstate(&t, PTHREAD_CREATE_DETACHED); int e = pthread_create(&p, &t, f, a); pthread_attr_destroy(&t); return !e; }
 // Gives a seat whose turn is still `k` to a thread that has none.
 FNU void giveAway(Seat *s, uint64_t k) {
   pthread_mutex_lock(&doors);
   if ((idle || nminds < MOST) && __atomic_compare_exchange_n(&s->state, &k, k + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-    forget(s, s->running); s->running = 0; given++;
+    forget(s, s->running); s->running = 0; handedOver++;
     Mind *m = idle; if (m) { idle = m->next; m->seat = s; pthread_cond_signal(&m->cond); } else { m = &minds[nminds++]; m->seat = s; if (!startThread(mindOf, m)) stop("no thread"); }
   }
   pthread_mutex_unlock(&doors);
@@ -188,7 +190,7 @@ static void *mindOf(void *x) {
 }
 #ifdef COUNT
 #include <signal.h>
-static void tell(int x) { uint64_t n = 0; for (int i = 0; i < THREADS; i++) n += LOOK(seats[i].state) / 2; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times, seats given away %lu, threads %d\n", blocks, kept_bytes, n, chunks, copies, unasked, movedIn, cycles, given, nminds); for (int i = 0; i < THREADS; i++) fprintf(stderr, "seat %d: %lu turns, %d tasks\n", i, LOOK(seats[i].state) / 2, LOOK(seats[i].tasks));
+static void tell(int x) { uint64_t n = 0; for (int i = 0; i < THREADS; i++) n += LOOK(seats[i].state) / 2; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times, seats given away %lu, threads %d\n", blocks, kept_bytes, n, chunks, copies, unasked, movedIn, cycles, handedOver, nminds); for (int i = 0; i < THREADS; i++) fprintf(stderr, "seat %d: %lu turns, %d tasks\n", i, LOOK(seats[i].state) / 2, LOOK(seats[i].tasks));
 #ifdef SHOW
   fprintf(stderr, "lock %d, guard sleeps %d, minds without a seat %d\n", LOOK(cellLock), LOOK(guardSleeps), idle != 0);
   for (Task *t = waiters; t; t = t->near) fprintf(stderr, "waits for cells: %p mask %lx seen %lu now %lu\n", (void *)t, t->mask, t->seen, SEEN(t->mask));

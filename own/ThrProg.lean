@@ -51,6 +51,37 @@ tsu update grow (n : nat) -> ok of note := ok (if note.utf8ByteSize > 3000 then 
 tsu function noteOut -> ok (held : text) reads note := ok note
 tsu function noteMore (held : text, n : nat) -> ok (mine : text) := ok (held ++ "".pushn (letter n) 10)
 tsu function noteCheck (held : text, mine : text, n : nat, x : nat) -> ok (text : text) := ok (if (mine.toList.drop held.length).all (· == letter n) && held.toList.all (· == '-') then "ok" else s!"bad note {x}")
+/-! Inboxes. -/
+abbrev Parcel := Texts × Nums
+tsu queue letters of Parcel most 4
+tsu queue conns of connection most 1
+/-- With a connection goes where it is to come back. -/
+tsu state lent of connection with to : conns.to
+tsu queue loans of lent most 200
+tsu cell lender : loans.to := default
+tsu function lenderIs (to : loans.to) -> ok writes lender := ok to
+tsu function lenderOut -> ok (to : loans.to) reads lender := ok lender
+/-- Who gets it changes the numbers, and the cell must not see that. -/
+def Parcel.good (data : Parcel) : Bool := !data.1.isEmpty && data.1.all isWhole && data.2.foldl (· + ·) 0 == 64000 && ((data.2.set! 0 7).set! 1 8).getD 1 0 == 8
+/-- What lies in the cell goes into a letter, and something of its own. -/
+tsu function compose (old : Texts, nums : Nums, n : nat) -> ok (data : Parcel) := ok (whole n :: old.take 6, nums)
+tsu function isGood (data : Parcel) -> ok (text : text) := ok (if data.good then "ok" else "bad letter")
+tsu function judge (data : Parcel) -> good | bad (text : text) := if data.good then good else bad "bad letter"
+/-- Sends one, and again if there is no room. -/
+tsu part writer (to : letters.to, n : nat) -> never
+  textsOut; bankOut; compose; burn n=n
+  repeat
+    letters.send
+      | ok | gone => finish
+      | full => afterMilliseconds milliseconds=1; sleepUntil; continue
+/-- Gives back every connection that it gets. -/
+tsu part keeper (inbox : loans) -> never
+  repeat
+    loans.receive
+    lent.open it=it
+    conns.send
+      | ok => continue
+      | full | gone => close; continue
 /-! Waiting for cells. -/
 tsu updateWhen goIn -> ok (n : nat) of free, inside := if free > 0 then ok (inside + 1) (free - 1) (inside + 1) else wait
 tsu update goOut -> ok of free, inside := ok (free + 1) (inside - 1)
@@ -66,19 +97,27 @@ tsu function constText (n : nat) -> ok (text : text) := ok s!"{much.size} {much.
 tsu function okText -> ok (text : text) := ok "ok"
 tsu function lateText -> ok (text : text) := ok "late"
 
-tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | grow (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | other :=
+tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | mail (n : nat) | drop (n : nat) | race (n : nat) | lend | lose (milliseconds : nat) | grow (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | other :=
   let words := ((String.fromUTF8? data).getD "").trimAscii.toString.splitOn " "
   match words with
   | ["move", a, b, n] => move (num a) (num b) (num n)
   | ["sum"] => sum | ["bank"] => bank | ["put", k, n] => put (num k) (num n) | ["get", k] => get (num k) | ["add", n] => add (num n)
-  | ["texts", n] => texts (num n) | ["back", n] => back (num n) | ["table", n] => table (num n) | ["burn", n] => burn (num n) | ["grow", n] => grow (num n) | ["behind", n] => behind (num n) | ["enter", n] => enter (num n)
+  | ["texts", n] => texts (num n) | ["back", n] => back (num n) | ["table", n] => table (num n) | ["burn", n] => burn (num n) | ["mail", n] => mail (num n) | ["drop", n] => drop (num n) | ["race", n] => race (num n) | ["lend"] => lend | ["lose", n] => lose (num n) | ["grow", n] => grow (num n) | ["behind", n] => behind (num n) | ["enter", n] => enter (num n)
   | ["send", n] => send1 (num n) | ["take"] => take1 | ["takeby", n] => takeBy (num n) | ["tell"] => tell | ["hear", n] => hear (num n) | ["const", n] => const (num n) | ["pass"] => pass | ["news"] => news | ["many", n] => many (num n)
   | _ => other
 tsu function line (text : text) -> ok (data : bytes) := ok (text ++ "\n").toUTF8
 tsu function oneLess (n : nat) -> go (n : nat) | over := if n > 0 then go (n - 1) else over
+tsu function hold (n : nat) -> ok (left : nat) := ok n
 /-- A task for one thing to send. -/
 tsu part sender (n : nat) -> never
   send1; finish
+/-- `n` that write to the same inbox. -/
+tsu part fan (to : letters.to, n : nat) -> ok
+  hold
+  repeat
+    oneLess n=left
+      | over => return ok
+      | go => writer.spawn n=left
 /-- Has a connection that another task had before. -/
 tsu part relay (conn : connection) -> never
   repeat
@@ -105,6 +144,55 @@ tsu part client (conn : connection) -> never
       | table => tableOut; burn; checkTable
       | burn => burn; okText
       | grow => grow; okText
+      -- So many write, and all letters have to come.
+      | mail =>
+        letters.open
+        fan
+        repeat
+          oneLess
+            | over => okText; break
+            | go => letters.receive; judge
+              | good => continue
+              | bad => break
+        letters.close
+      -- It is closed while they still write.
+      | drop =>
+        letters.open
+        fan
+        afterMilliseconds milliseconds=1
+        letters.receiveBy
+          | late => letters.close; okText
+          | got => letters.close; isGood
+      -- The letter comes just when the time is over.
+      | race =>
+        letters.open
+        writer.spawn
+        afterMilliseconds milliseconds=1
+        letters.receiveBy
+          | late => letters.close; okText
+          | got => letters.close; isGood
+      -- The connection goes to another task and comes back.
+      | lend =>
+        lenderOut to=there
+        conns.open to=back
+        lent.make it=conn to=back
+        loans.send to=there it=conn
+          | full | gone => lent.open it=conn; close it=conn; conns.close; finish
+        conns.receive it=conn
+        conns.close
+        okText
+      -- Nobody may be there any more when it comes back. Then it is closed.
+      | lose =>
+        lenderOut to=there
+        conns.open to=back
+        lent.make it=conn to=back
+        loans.send to=there it=conn
+          | full | gone => lent.open it=conn; close it=conn; conns.close; finish
+        afterMilliseconds
+        conns.receiveBy it=conn
+          | late => conns.close; finish
+        conns.close
+        okText
       | behind => noteOut; noteMore; burn; noteCheck
       | enter =>
         goIn n=place
@@ -143,6 +231,9 @@ tsu part client (conn : connection) -> never
     net.sendAll seconds=10
       | failed => close it=conn; finish
 tsu main
+  loans.open
+  lenderIs
+  keeper.spawn
   net.listenOn port=18391
     | failed => exit status=1
   repeat

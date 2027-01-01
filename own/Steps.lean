@@ -72,6 +72,7 @@ structure World where
   into : Name → Nat → String
   /-- Whether arrays change in their place in this cell. -/
   inPlace : Nat → Bool
+  queues : List RawQueue := []
   slots : List (Nat × String × Bool) := []
   out : String := ""
   /-- Who calls a part: the part and the node. The number is what the task remembers. -/
@@ -147,7 +148,7 @@ def op (n : Node) : M Unit := do
   let kind (x : String) := n.sig.needs.lookup x
   let calls (c : String) := do w s!"if ({c}) \{ int e = errno; (void)e; "; go n "err" err; w "} "
   let waitFd (want : Nat) := do
-    w s!"if (!isReady(a_conn.fd, {want})) \{ int e = watch(a_conn.fd); if (e && e != EPERM) \{ "; go n "err" err; w "}\n if (!e) { "
+    w s!"if (!readyNow(a_conn.fd, {want})) \{ int e = watch(a_conn.fd); if (e && e != EPERM) \{ "; go n "err" err; w "}\n if (!e) { "
     keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
     let k ← pc s!"r{n.part}_{n.i}"
     w s!"park(t, {k}, U(f_Own_msOf(a_deadline))); parkFd(t, a_conn.fd, {want}); return;\n r{n.part}_{n.i}: "; load n; w "if (why == LATE) { why = READY; "; go n "timeout"; w "} } }\n"; go n "ready"
@@ -176,7 +177,7 @@ def op (n : Node) : M Unit := do
     | .waits by_ =>
       let fneeds := fneeds.filter (· != "deadline")
       w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); UNLOCK; "; results n (outs.filter (· != "late")) "x"; w s!"}\nuint64_t seen = SEEN({bits (f.reads ++ f.writes)}ull); (void)seen; UNLOCK; "
-      if reads then w "if (isReady(a_conn.fd, 1)) { "; go n "ready"; w "} "
+      if reads then w "if (readyNow(a_conn.fd, 1)) { "; go n "ready"; w "} "
       if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
       if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
       keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
@@ -184,6 +185,22 @@ def op (n : Node) : M Unit := do
       w s!"park(t, {k}, {if by_ then "U(f_Own_msOf(a_deadline))" else "NEVER"}); parkCells(t, {bits (f.reads ++ f.writes)}ull, seen); "; if reads then w "parkFd(t, a_conn.fd, 1); "
       w "return; "
     w "}\n"; return
+  -- Inboxes. What is sent is a value, `data`, or something open, `it`.
+  for (q, i) in st.queues.zipIdx do
+    let (x, thing) := match q.of with | .val _ => ("data", false) | _ => ("it", true)
+    let receive (by_ : Bool) := do
+      w s!"\{ V v = E; H h; (void)h; if (takeLetter(t, a_inbox.fd, &v, {if thing then "&h" else "0"})) \{ "; go n "got" [(x, if thing then "h" else "v")]; w "} }\n"
+      if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
+      let k ← pc (label (.node n.i) n.part)
+      w s!"park(t, {k}, {if by_ then "U(f_Own_msOf(a_deadline))" else "NEVER"}); parkBox(t, a_inbox.fd); return;\n"
+    if name == q.name ++ ".open" then
+      w s!"\{ H b = \{ openBox({i}, {q.most}), 0, E, E }; V to = ctor(0, 2, 0, (V[])\{N({i}), N(TO(b.fd))}); "; go n "ok" [("inbox", "b"), ("to", "to")]; w "}\n"; return
+    if name == q.name ++ ".close" then w "closeBox(a_inbox.fd); "; go n "ok"; return
+    if name == q.name ++ ".send" then
+      w s!"switch (sendLetter(a_to, {i}, {if thing then "E, &a_it" else "a_data, 0"})) \{ case 0: "; go n "ok"; w "case 1: "; go n "full"; w "default: "; go n "gone"; w "}\n"; return
+    if name == q.name ++ ".receive" then receive false; return
+    if name == q.name ++ ".receiveBy" then receive true; return
   -- States and duties: only the types change.
   if name.endsWith ".make" then
     let v := n.sig.needs.find? (·.1 != "it")
@@ -234,7 +251,8 @@ def op (n : Node) : M Unit := do
   | "reasonText" => go n "ok" [("text", "f_Own_reasonText(a_why)")]
   | "print" => w "{ ssize_t k = write(2, B(a_text)->d, B(a_text)->size); (void)k; } "; go n "ok"
   | "finish" => w "goto over;\n"
-  | "exit" => w "exit(U(a_status) > 255 ? 255 : (int)U(a_status));\n"
+  | "exit" => w "QUIT(U(a_status) > 255 ? 255 : (int)U(a_status));\n"
+  | "arguments" => w "{ V l; if (wordsGiven(&l)) { "; go n "ok" [(((n.sig.outs.lookup "ok").getD []).head!.1, "l")]; w "} "; go n "err" [("why", "f_Own_reason(84)")]; w "}\n"
   | _ => throw s!"there is no '{name}' yet{if has "x" then "" else ""}"
 
 def bodyOf (b : Body) (p : Nat) : M Unit := do
@@ -277,16 +295,16 @@ def write' (bodies : Array Body) (fns : List (String × FnOf)) (cells : List (St
   let some m := bodies.findIdx? (·.b.name == "main") | throw "no main"
   let .node e := bodies[m]!.entry | throw "an empty main"
   return s!"\n/* The steps. */\ntypedef struct \{ int fd; uint32_t _; V rest, val; uint64_t from; } H0;\ntypedef struct Block Block; typedef struct Task Task;\ntypedef struct \{ int fd; uint64_t from; V rest, val; } H;
-struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, mask; int pc, why, fd; uint8_t queued;
+struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, mask; int pc, why, fd, box; uint8_t queued, listed;
 #if THREADS > 1
-  struct Seat *seat; Task *mail, *near, *far; uint64_t seen; int want, letter; uint8_t waiting, listed, again, done, known;
+  struct Seat *seat; Task *mail, *near, *far; uint64_t seen; int want, letter; uint8_t waiting, again, done, known;
 #endif
 {String.join (bodies.zipIdx.toList.map fun (_, p) => s!"  int ret{p};\n")}{fields}};\n#define NCELLS {cells.length}\n#include \"tasks.h\"
 {String.join (cells.zipIdx.map fun (_, i) => "")}{keeps}
 static void run(Task *t, int why) \{\n  switch (t->pc) \{\n  case 0: goto {label (.node e) m};\n{s.resumes}  default: __builtin_unreachable(); }
 {code}
 over: over(t);\n}
-int main(void) \{ begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := Write.fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later0(fresh()); loop(); }\n"
+int main(int argc, char **argv) \{ given = argv + 1; ngiven = argc - 1; begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := Write.fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later0(fresh()); loop(); }\n"
 
 def isFn : Name → Bool | .str _ "tsuFn" => true | _ => false
 /-- Writes the file again, with the number of its line around each part of a function. Nothing else changes, so what the decision says of it holds for the program. -/
@@ -374,7 +392,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       if source != "" then marked source "Marked.lean"
       throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
   Write.writeAll roots file worded (cells := owners) (judge := judge) (threads := if p.bodies.any (·.nodes.any (·.op.endsWith ".spawn")) then p.threads else 1) fun strings into inPlace => do
-    match (write' bodies fns cells).run { bodies, fns, cells, strings, into, inPlace } with
+    match (write' bodies fns cells).run { bodies, fns, cells, queues := p.names.queues, strings, into, inPlace } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"
 end Own

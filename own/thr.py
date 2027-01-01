@@ -8,10 +8,17 @@ def work(k, q):
     def say(c, l): c.write(l.encode() + b'\n')
     def hear(c): return c.readline().decode().strip()
     plain = lambda: r.choice((lambda: f'move {r.randrange(64)} {r.randrange(64)} {r.randrange(300)}',) * 4 + (lambda: 'sum',) * 3 + (lambda: 'bank',) * 2 + (lambda: f'put {r.randrange(5000)} {r.randrange(10**6)}',) * 4
-        + (lambda: f'get {r.randrange(50)}', lambda: f'add {r.randrange(10**6)}', lambda: f'add {r.randrange(10**6)}', lambda: f'texts {r.choice((1, 20, 300, 2000))}', lambda: f'back {r.choice((1, 20, 300, 2000))}', lambda: f'table {r.choice((1, 20, 300, 2000))}', lambda: f'enter {r.randrange(3)}', lambda: f'grow {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'const {r.randrange(3000)}'))()
+        + (lambda: f'get {r.randrange(50)}', lambda: f'add {r.randrange(10**6)}', lambda: f'add {r.randrange(10**6)}', lambda: f'texts {r.choice((1, 20, 300, 2000))}', lambda: f'back {r.choice((1, 20, 300, 2000))}', lambda: f'table {r.choice((1, 20, 300, 2000))}', lambda: f'enter {r.randrange(3)}', lambda: f'mail {r.randrange(9)}', lambda: f'mail {r.randrange(9)}', lambda: f'drop {r.randrange(1, 9)}', 'lend'.__str__, 'lend'.__str__, lambda: f'grow {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'const {r.randrange(3000)}'))()
     try:
         while time.time() < end:
             r.shuffle(cs); left = list(cs); wait = []
+            if r.random() < .5:
+                # A letter comes just when the time is over, again and again.
+                for _ in range(4):
+                    for c in cs[:6]: say(c, f'race {r.randrange(100, 400)}')
+                    for c in cs[:6]:
+                        x = hear(c); asked += 1
+                        if x != 'ok': bad.append(('race', x[:80]))
             if r.random() < .3:
                 # The time is over just when what one waits for is there.
                 l = cs[:5]; [say(c, 'takeby 1') for c in l]; time.sleep(r.random() * .0015); [say(c, 'send 77') for c in cs[5:10]]
@@ -34,6 +41,11 @@ def work(k, q):
                 # The end comes just when somebody without a seat has read the last line.
                 c = dial(); say(c, 'sum'); hear(c); time.sleep(.001); say(c, 'burn 1200'); time.sleep(.002); say(c, 'x'); x = hear(c); c._sock.shutdown(socket.SHUT_WR) if hasattr(c, '_sock') else c.raw._sock.shutdown(socket.SHUT_WR); y = b''.join(iter(lambda: c.read(99), b'')); asked += 1
                 if (x, y) not in (('ok', b'ok\n'), ('ok', b'')): bad.append(('the end after burn', x[:80], y[:80]))
+            if r.random() < .3:
+                # The connection comes back, or is closed if it comes too late.
+                c = dial(); say(c, 'sum'); hear(c); say(c, f'lose {r.randrange(2)}'); x = hear(c); asked += 1
+                if x not in ('ok', ''): bad.append(('lose', x[:80]))
+                c.close()
             if r.random() < .3:
                 # Another task goes on with the connection.
                 c = dial()
