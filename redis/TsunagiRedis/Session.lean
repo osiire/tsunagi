@@ -6,14 +6,6 @@ public import Std.Data.HashMap
 @[expose] public section
 namespace Tsunagi.redis
 
-/-! Whoever does the sending and taking waits with the first one, and whoever waits for the connection to change with the second. A copy that `tsu use` has made has the same ones: then somebody is woken for nothing, looks, and waits again. -/
-def linkBell : Nat := 2305843009213693021
-def stateBell : Nat := 2305843009213693022
-/-- Whoever wants a message with this. -/
-def inboxBell : Nat := 2305843009213693023
-/-- And whoever waits for the fate of what was published with this. -/
-def ticketBell (ticket : Nat) : Nat := 6917529027641081856 + ticket
-
 structure All where
   link : Option Link := none
   /-- What has come for each channel or pattern. It stays when the connection breaks. -/
@@ -30,19 +22,18 @@ structure All where
   /-- How often it became open or broke, and why, if it broke last. -/
   turns : Nat := 0
   broken : Option String := none
-  bells : List Nat := []
 tsu cell all : All := {}
 
 def All.isOpen (a : All) : Bool := a.link.any fun l => l.stage = .open && l.over.isNone
 def All.settle (a : All) (ticket : Nat) (fate : Fate) : All :=
-  let { fates, bells, .. } := a
-  let a := { a with fates := ∅, bells := [] }
+  let { fates, .. } := a
+  let a := { a with fates := ∅ }
   -- Whoever has not waited so long is not there any more.
-  if fates.contains ticket then { a with fates := fates.insert ticket (some fate), bells := ticketBell ticket :: bells } else { a with fates, bells }
+  if fates.contains ticket then { a with fates := fates.insert ticket (some fate) } else { a with fates }
 def All.box (a : All) (name : String) (f : Box → Box) : All :=
   let { boxes, .. } := a
   let a := { a with boxes := ∅ }
-  { a with boxes := boxes.alter name fun b => some (f (b.getD {})), bells := if a.bells.head? == some inboxBell then a.bells else inboxBell :: a.bells }
+  { a with boxes := boxes.alter name fun b => some (f (b.getD {})) }
 def All.take (a : All) (most : Nat) : News → All
   | .begins name => a.box name (·.begin_)
   | .message name m => a.box name (·.add most m)
@@ -57,17 +48,6 @@ def All.on (a : All) (f : Link → Link) : All := match a.link with
     let a := l.news.reverse.foldl (·.take l.server.waitMost ·) a
     { a with link := some { l with news := [] } }
   | none => a
-
-tsu function nextBell -> bell (key : nat) | quiet writes all :=
-  match all.bells with
-  | [] => quiet all
-  | b :: bells => bell b { all with bells := bells.dropWhile (· == b) }
-/-- wakes all who wait for what has changed -/
-tsu part ring -> done
-  repeat
-    nextBell
-      | quiet => tell key=2305843009213693022; return done
-      | bell => tell; continue
 
 tsu function check (server : Server) -> ok | no (why : text) := match server.wrong with | some why => no why | none => ok
 tsu function enter (server : Server, now : time) -> ok | left writes all :=
@@ -88,11 +68,11 @@ tsu function lost (why : text) -> ok writes all := ok (all.on (·.fail why))
 tsu function late -> ok writes all := ok (all.on (·.late))
 tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
 tsu function textOf (why : reason) -> ok (why : text) := ok why.text
-tsu function bells -> ok (mine : nat, state : nat) := ok linkBell stateBell
+/-- waits until there is something to do for the connection, because another task has changed something. That time goes by is not seen here -/
+tsu updateWhenBy wanted (now : time) -> ok reads all := if all.link.any (·.rests now.ms) then wait else ok
 
 /-- all the sending and taking of the connection, to its end -/
 tsu part carry (conn : connection) -> over
-  bells
   repeat
     after seconds=0 deadline=now
     toDo
@@ -112,18 +92,18 @@ tsu part carry (conn : connection) -> over
                 | got =>
                   after seconds=0 deadline=now
                   took
-                  ring
                   continue
             continue
-      | nothing => ring
-    net.receiveOrTold most=65536 key=mine
-      | told | late => continue
+      | nothing =>
+    -- First what is there already: over TLS nobody else says so.
+    net.receiveNow most=65536
+      | got => took; continue
       | eof => close it=conn; wentAway; lost; return over
       | failed => close it=conn; textOf; lost; return over
-      | got =>
-        after seconds=0 deadline=now
-        took
-        ring
+      | again =>
+    wanted.orRead
+      | ok | ready | late => continue
+      | err => close it=conn; textOf; lost; return over
 
 tsu function outcome -> closed | refused (problem : Problem) | failed (why : text) writes all :=
   let l := all.link
@@ -143,33 +123,25 @@ tsu part session (server : Server) -> closed | refused (problem : Problem) | fai
     | left => net.closeGently seconds=0; return closed
   carry
   outcome
-    | closed => ring; return closed
-    | refused => ring; return refused
-    | failed => ring; return failed
+    | closed => return closed
+    | refused => return refused
+    | failed => return failed
 
-tsu function isOpen -> yes | no reads all := if all.isOpen then yes else no
+tsu updateWhenBy opened -> ok reads all := if all.isOpen then ok else wait
 /-- waits until the connection is open, and all channels are heard. `late`: it is not after `seconds` -/
 tsu part waitOpen (seconds : nat) -> ok | late
-  bells
   after
-  repeat
-    isOpen
-      | yes => return ok
-      | no =>
-        waitTold key=state
-          | told => continue
-          | timeout => return late
+  opened
+    | late => return late
+  return ok
 
 /-- what Redis says of itself, such as `8.12.2`. Empty if there is no connection -/
 tsu function version -> ok (version : text) reads all := ok (match all.link with | some l => l.version | none => "")
 
-tsu function goodbye -> ok writes all := ok { all.on (·.stop .closed) with left := true, bells := [inboxBell] }
+tsu function goodbye -> ok writes all := ok { all.on (·.stop .closed) with left := true }
 /-- ends the connection for good. What was published and has no answer yet is `unknown`. `stay` gives `closed`. If it is just about to reach a server, it tries that to its end first -/
 tsu part leave -> ok
   goodbye
-  bells
-  tell key=mine
-  ring
   return ok
 
 end Tsunagi.redis

@@ -31,6 +31,8 @@ tsu function whichOne (server : Server, turn : nat) -> ok (one : Server) :=
   let (host, port) := l[turn % l.length]?.getD (server.host, server.port)
   ok { server with host, port }
 tsu function isLeft -> yes | no reads all := if all.left then yes else no
+/-- waits until somebody says `leave` -/
+tsu updateWhenBy leaves -> ok reads all := if all.left then ok else wait
 tsu function isWorthwhile (problem : Problem) -> yes (why : text) | no reads all := if worthwhile all.opened problem then yes problem.text else no
 tsu function broke (why : text) -> ok writes all := ok { all with turns := all.turns + 1, broken := some why }
 tsu function done_ -> ok writes all := ok { all with staying := false }
@@ -38,10 +40,10 @@ tsu function done_ -> ok writes all := ok { all with staying := false }
 tsu part once (one : Server) -> closed | refused (problem : Problem) | broken (why : text)
   session server=one
     | closed => return closed
-    | failed => broke; ring; return broken
+    | failed => broke; return broken
     | refused =>
       isWorthwhile
-        | yes => broke; ring; return broken
+        | yes => broke; return broken
         | no => return refused
 tsu function chanceIn (data : bytes) -> ok (chance : nat) := ok (if data.size < 4 then 0 else big.number4At data 0)
 tsu function noChance -> ok (chance : nat) := ok 0
@@ -58,7 +60,6 @@ tsu part stay (server : Server) -> closed | refused (problem : Problem)
     | no => problemOf; return refused
   begin_
     | busy => return refused
-  bells
   repeat
     isLeft
       | yes => done_; return closed
@@ -66,35 +67,19 @@ tsu part stay (server : Server) -> closed | refused (problem : Problem)
     now
     once
       | closed => done_; return closed
-      | refused => done_; ring; return refused
+      | refused => done_; return refused
       | broken => elapsed
     random size=4
       | ok => chanceIn
       | err => noChance
     howLong
     afterMilliseconds
-    repeat
-      isLeft
-        | yes => break
-        | no =>
-          waitTold key=mine
-            | told => continue
-            | timeout => break
+    leaves
+      | ok | late => continue
 
-tsu function newsAfter (seen : nat) -> connected (seen : nat) | broken (seen : nat, why : text) | ended | none reads all :=
-  if all.turns > seen then match all.broken with | .none => connected all.turns | .some why => broken all.turns why
-  else if all.left && all.link.isNone then ended else none
 /-- waits until the connection is there or has broken, for whoever wants to write that into the log. `seen` is what it gave the last time, and 0 at first. If there was more than one change since then, it gives the last one. It is also `broken` each time that a try comes to nothing. `ended`: somebody has said `leave` -/
-tsu part watch (seen : nat) -> connected (seen : nat) | broken (seen : nat, why : text) | ended
-  bells
-  repeat
-    newsAfter
-      | connected => return connected
-      | broken => return broken
-      | ended => return ended
-      | none =>
-        after seconds=3600
-        waitTold key=state
-          | told | timeout => continue
+tsu updateWhen watch (seen : nat) -> connected (seen : nat) | broken (seen : nat, why : text) | ended reads all :=
+  if all.turns > seen then match all.broken with | .none => connected all.turns | .some why => broken all.turns why
+  else if all.left && all.link.isNone then ended else wait
 
 end Tsunagi.redis

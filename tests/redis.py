@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory() as d:
         later("broken before the answer: it is not sent again", lambda out, c, s, r: "unknown m0 " + GONE[7:] in out and "sent m1" in out and c == 0 and [x.published for x in r.servers] == [["m0"], ["m1"]], Row(dict(answer=lambda s, n: leave(s)), {}), count=2)
         later("no answer", lambda out, c, s, r: "unknown m0 Redis has not answered in time" in out and "sent m1" in out and c == 0 and .9 < s < 4, Row(dict(answer=lambda s, n: b"" if n == 1 else b":0\r\n:0\r\n")), count=2, seconds=1)
         later("never a connection", lambda out, c, s, r: "refused m0 there is no connection to Redis" in out and "connected" not in out and c == 0 and .9 < s < 4, Row(closed=30), count=1, seconds=1)
+        # The fourth try is after 3.5 to 7 seconds, and the fifth 4 to 8 later. So this is between the two.
+        later("leave while it waits to try again", lambda out, c, s, r: out.strip().endswith("closed") and c == 0 and 7.2 <= s < 7.9, Row(closed=30), tenths=72)
         later("it comes later", lambda out, c, s, r: 1 <= out.count("broken ") <= 3 and "sent m0" in out and c == 0 and s < 8, Row({}, closed=1.2), count=1, seconds=9)
         # A primary that has become a replica says nothing by itself.
         later("no longer the primary", plain(UP, "missed a", "broken this server is a replica, and not the primary", UP, "missed a", t=(1.4, 5)), Row(dict(role=b"replica", turns=1), {}), beat=1, tenths=24, **A)

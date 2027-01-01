@@ -5,34 +5,19 @@ public import TsunagiRedis.Session
 @[expose] public section
 namespace Tsunagi.redis
 
-tsu function takeOne (channel : text) -> got (received : Received) | missed | ended | none writes all :=
-  if all.left then ended all else
-  let { boxes, .. } := all
-  let a := { all with boxes := ∅ }
-  match boxes[channel]? with
-  | .none => none { a with boxes }
-  | .some b => match b.take with
-    | .none => none { a with boxes }
-    | .some (i, b) =>
-      let a := { a with boxes := boxes.insert channel b }
-      match i with
-      | .message m => got m a
-      | .missed => missed a
-tsu function inbox -> ok (key : nat) := ok inboxBell
-
 /-- the next message of a channel or a pattern, which must be in `Server.channels` or `Server.patterns`. It waits until there is one, also while there is no connection.
 `missed`: something may be gone. So read anew what the messages are about: all that is published from now on comes. This is the first thing that everybody hears, then again after each time that the connection was broken, and if more came than `Server.waitMost`. `ended`: somebody has said `leave`.
-Each message goes to one task only. If several want it, let one receive it, put it into a cell, and `tell` the others -/
-tsu part receive (channel : text) -> got (received : Received) | missed | ended
-  inbox
-  repeat
-    takeOne
-      | got => return got
-      | missed => return missed
-      | ended => return ended
-      | none =>
-        after seconds=3600
-        waitTold
-          | told | timeout => continue
+Each message goes to one task only. If several want it, let one receive it, put it into a cell for which the others wait -/
+tsu updateWhen receive (channel : text) -> got (received : Received) | missed | ended of all :=
+  if all.left then ended all else
+  match all.boxes[channel]?.bind (·.take) with
+  | .none => wait
+  | .some (i, b) =>
+    let { boxes, .. } := all
+    let a := { all with boxes := ∅ }
+    let a := { a with boxes := boxes.insert channel b }
+    match i with
+    | .message m => got m a
+    | .missed => missed a
 
 end Tsunagi.redis

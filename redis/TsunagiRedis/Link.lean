@@ -189,6 +189,9 @@ def Link.next (l : Link) (now : Nat) : Do × Link :=
   if l.out.size != 0 then (.send l.out, { l with out := .empty }) else
   (.wait (if l.stage = .open then min l.turn l.last else l.last), l)
 
+/-- Whether there is nothing to do now but to wait. -/
+def Link.rests (l : Link) (now : Nat) : Bool := (l.next now).1 matches .wait _
+
 /-- **Nobody waits past the moment when the connection counts as broken, nor past the one when we ask whether the server is still the primary.** -/
 theorem Link.next_waits (l : Link) (now until_ : Nat) (h : (l.next now).1 = .wait until_) : now < until_ ∧ until_ ≤ l.last ∧ (l.stage = .open → until_ ≤ l.turn) := by
   unfold Link.next at h

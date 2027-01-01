@@ -72,7 +72,7 @@ tsu main
   It is proved that nothing which has come is thrown away without a `missed` in its place (`Box.add_keeps`).
 - What one has read may be newer than the message that comes next. So let a message say what has changed, such as the number of an order, and not what is new in it.
 - `received` has the `channel`, which is of use with a pattern, and the `body`. `received.text` is the body as a text, if it is one.
-- **Each message goes to one task.** If many want it, such as one for each browser, let one task receive, put it into a cell, and `tell` the others.
+- **Each message goes to one task.** If many want it, such as one for each browser, let one task receive, put it into a cell, and the others wait for that with `tsu updateWhen`.
 - Everybody who can reach Redis with the right to do so can publish anything. So look at what comes as at anything from outside, and tell no secrets.
 
 ## To publish
