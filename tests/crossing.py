@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""crossing.py PORT: what is open goes from one task and thread to another and comes back, in the middle of what it was doing."""
+"""crossing.py PORT [functions]: what is open goes from one task and thread to another and comes back, in the middle of what it was doing. With `functions` the programs are made by `tsu functions`."""
 import build, hashlib, os, signal, socket, subprocess, sys, tempfile, time
 from several import many
 PORT = int(sys.argv[1]); failed = 0; SIZE = 6000000
+if sys.argv[2:] == ["functions"]: build.FUNCTIONS = True
 PROGRAM = '''def big : Nat → ByteArray := fun n => ⟨Array.ofFn (n := n) fun i => UInt8.ofNat (i.val / 1000)⟩
 namespace lib
 /-- A connection that has a number. -/

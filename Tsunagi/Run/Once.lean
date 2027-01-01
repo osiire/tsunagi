@@ -41,6 +41,18 @@ theorem does_open (call : Calls P) (i) {S : State} (h : P.world.states[i] = S) (
 theorem whole_make {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : (opMake i h).wholeTask = false := by subst h; rfl
 theorem whole_open {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) : (opOpen i h).wholeTask = false := by subst h; rfl
 
+/-- One can wait for a state if one can for what it is made of. -/
+theorem waits_own {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) (can : S.base.waits [] = true) (field : Option Val) : (Res.own i field).waits W.bases = true := by
+  have : W.bases[(i : Nat)]? = some S.base := by simp [World.bases, ← h]
+  simp only [Res.waits, this]
+  cases b : S.base <;> simp_all [Res.waits]
+
+/-- And it can lie in an inbox if that can. -/
+theorem lies_own {W : World T} (i : Fin W.states.length) {S : State} (h : W.states[i] = S) (can : (Ty.res S.base).lies [] = true) (field : Option Val) : (Ty.res (.own i field)).lies W.bases = true := by
+  have : W.bases[(i : Nat)]? = some S.base := by simp [World.bases, ← h]
+  simp only [Ty.lies, Res.core, this]
+  cases b : S.base <;> simp_all [Ty.lies, Res.core]
+
 /-- The same for what one has to do. -/
 def opOwe {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : Op W S.home (S.making i) := h ▸ .owe i rfl
 def opSettle {W : World T} (i : Fin W.duties.length) {S : Owed} (h : W.duties[i] = S) : Op W S.home (S.opening i) := h ▸ .settle i rfl

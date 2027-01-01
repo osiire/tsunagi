@@ -25,8 +25,8 @@ with tempfile.TemporaryDirectory() as d:
     # How parts are divided that call each other: `both` needs those of two groups, so it is in none.
     put("Calls.lean", "module\npublic import Tsunagi\nimport Tsunagi.Functions\npublic section\nopen Tsunagi\n" + "".join(f"tsu part {n} -> ok\n" + "".join(f"  {c}\n" for c in calls) + "  return ok\n" for n, calls in
         (("a", []), ("b", ["a"]), ("c", ["a", "b"]), ("p", []), ("q", ["p"]), ("both", ["c", "q"]))) + "open Lean in\nrun_cmd IO.println (repr ((Tsunagi.Fun.groupsOf 2 ((← Tsunagi.Core.known).filter fun i => !i.name.startsWith \"Tsunagi.\") fun _ => false).map (·.mergeSort)))\n")
-    # More outcomes than there are functions for, a library with a name of Tsunagi itself, and a loop that would need 150 MB of the stack if C did not go round.
-    many = 27; put("Small.lean", "module\npublic import Tsunagi\npublic section\nopen Tsunagi\nnamespace file\ntsu function start -> ok (left : nat) := ok 5000000\ntsu part load -> ok (left : nat)\n  start\n  return ok\nend file\n"
+    # More outcomes than there are functions for, a library with a name of Tsunagi itself, a loop that would need 150 MB of the stack if C did not go round, and a queue of a library that only a part has which nobody uses.
+    many = 27; put("Small.lean", "module\npublic import Tsunagi\npublic section\nopen Tsunagi\nnamespace file\ntsu function start -> ok (left : nat) := ok 5000000\ntsu part load -> ok (left : nat)\n  start\n  return ok\ntsu queue box of nat most 1\ntsu part unused -> done\n  box.open\n  box.close\n  return done\nend file\n"
         "tsu function less (left : nat) -> more (left : nat) | done := match left with | 0 => done | n + 1 => more n\n"
         f"tsu function way (n : nat) -> {' | '.join(f'o{i}' for i in range(many))} := match n with {' '.join(f'| {i} => o{i}' for i in range(many - 1))} | _ => o{many - 1}\n"
         "tsu without main\ntsu main\n  file.load\n  repeat\n    less\n      | done => break\n  way n=25\n" + "".join(f"    | o{i} => exit status={i}\n" for i in range(many)))

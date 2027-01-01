@@ -167,7 +167,7 @@ With PostgreSQL on three other cores, and the server on one:
 
 The first two lines are the middle of two runs, the others were measured once.
 
-[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes a faster program of the same text, with a proof that it does the same. For now it cannot make servers.
+[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes plain functions of the same text, with a proof that they do the same. It gives a server nothing for now: what is spawned, and so each client, still goes through the graph.
 
 ## What is checked, and what is proved
 

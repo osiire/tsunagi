@@ -105,6 +105,13 @@ def _root_.Tsunagi.Core.Queue.came (q : Queue) (i : Nat) (box : Handle) : Option
   | some it => (⟨(0 : Fin 2), box, it⟩ : Did T (q.receivingBy i)) | none => (⟨(1 : Fin 2), box, ()⟩ : Did T (q.receivingBy i))
 /-- A function that may wait for its cells. -/
 def waits (f : When T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) : Run P f.sig := .stop (.when_ ⟨f, slots, e⟩) w fun d w => .done (.ok (w, d))
+/-- The same, or until something open can be read. -/
+def waitsRead (f : When T) (slots : Slots P.world.cells f.cells) (r : Res) : Env T (f.sig.orRead r).needs → Around P → Run P (f.sig.orRead r)
+  | (a, e), w => match w.epoll with
+   | none => .done (.error w)
+   | some epoll => (ask ((r.thing a).watch epoll w.id .readable)).bind fun
+    | .ok _ => .stop (.whenRead ⟨f, slots, e⟩) w fun x w => .done (.ok (w, match x with | some d => f.did r (r.known a) d | none => f.ready r (r.known a)))
+    | .error why => .done (.ok (w, f.failed r a (.of why)))
 /-- `call` is what the other parts do. -/
 def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs → Around P → Run P P.world.sigs[p]) {home : String} :
     {s : Sig} → Op P.world home s → Env T s.needs → Around P → Run P s
@@ -121,11 +128,7 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .receive i, (box, _), w => .stop (.receive box i) w fun it w => .done (.ok (w, (⟨(0 : Fin 1), box, it⟩ : Did T (P.world.queues[i].receiving i))))
   | _, .receiveBy i, (box, deadline, _), w => .stop (.receiveBy box i deadline.ms) w fun data w => .done (.ok (w, P.world.queues[i].came i box data))
   | _, .when_ f slots, e, w => waits f slots e w
-  | _, .whenRead f slots r _, (a, e), w => match w.epoll with
-   | none => .done (.error w)
-   | some epoll => (ask ((r.thing a).watch epoll w.id .readable)).bind fun
-    | .ok _ => .stop (.whenRead ⟨f, slots, e⟩) w fun x w => .done (.ok (w, match x with | some d => f.did r (r.known a) d | none => f.ready r (r.known a)))
-    | .error why => .done (.ok (w, f.failed r a (.of why)))
+  | _, .whenRead f slots r _, e, w => waitsRead f slots r e w
   | _, .spawn p plain, e, w =>
     let entry := (P.body p).entry
     .stop (.spawn ⟨p, entry.target, entry.fits.run e, .alone p plain⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[p].spawning))))
@@ -261,7 +264,7 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
     cases epoll with
     | none => rfl
     | some epoll =>
-    simp only [At.turn.node, does, ask_bind, bind_assoc, andThen]
+    simp only [At.turn.node, does, waitsRead, ask_bind, bind_assoc, andThen]
     refine congrArg _ (funext fun r => ?_)
     cases r with
     | error => rfl

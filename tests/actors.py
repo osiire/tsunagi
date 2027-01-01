@@ -378,7 +378,6 @@ tsu part guest (conn : connection) -> done
 tsu part server (port : nat) -> never
   net.listenOn
     | failed => exit status=3
-  -- Not with `door`, which `tsu functions` cannot make yet.
   repeat
     after seconds=60
     waitRead conn=socket

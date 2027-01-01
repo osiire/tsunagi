@@ -282,8 +282,18 @@ tsu function nowSeen -> ok (n : nat) reads news := ok news
 tsu function says (n : nat) -> ok (data : bytes) := ok s!"{n}\\n".toUTF8
 tsu function slept -> ok (data : bytes) := ok "slept\\n".toUTF8
 tsu function tooLate -> ok (data : bytes) := ok "late\\n".toUTF8
-tsu function what (data : bytes) -> more | away | pause | late | other := match data[0]?.map (Char.ofNat ·.toNat) with
-  | some 'm' => more | some 'a' => away | some 'p' => pause | some 'l' => late | _ => other
+tsu function what (data : bytes) -> more | away | pause | late | kept | other := match data[0]?.map (Char.ofNat ·.toNat) with
+  | some 'm' => more | some 'a' => away | some 'p' => pause | some 'l' => late | some 'k' => kept | _ => other
+namespace lib
+/-- It stays closed while one waits for it. -/
+tsu state held of connection with n : nat
+tsu part hold (conn : connection, n : nat) -> ok (conn : held)
+  held.make it=conn
+  return ok
+tsu part free (conn : held) -> ok (conn : connection)
+  held.open it=conn
+  return ok
+end lib
 tsu part answer (conn : connection, data : bytes) -> done (conn : connection) | gone
   net.sendAll seconds=5
     | failed => close it=conn; return gone
@@ -305,6 +315,14 @@ tsu part talk (conn : connection, seen : nat) -> away (conn : connection, seen :
       | other =>
       | away => return away
       | more => more
+      | kept =>
+        lib.hold n=seen
+        heard.orRead n=seen
+          | err => lib.free; close it=conn; return over
+          | ready => lib.free; tooLate
+          | ok => lib.free; says n=seen
+        answer
+          | gone => return over
       | late =>
         afterMilliseconds milliseconds=200
         heardBy.orRead n=seen
@@ -355,7 +373,7 @@ tsu main
 with tempfile.TemporaryDirectory() as d:
     made = {}
     def make(name, text): made[name] = build.build(d, name, text)
-    l = [threading.Thread(target=make, args=a) for a in (("four", FOUR), ("alone", ALONE), *([] if build.FUNCTIONS else [("reads", READS.replace("PORT", str(PORT)))]))]; [t.start() for t in l]; [t.join() for t in l]
+    l = [threading.Thread(target=make, args=a) for a in (("four", FOUR), ("alone", ALONE), ("reads", READS.replace("PORT", str(PORT))))]; [t.start() for t in l]; [t.join() for t in l]
     for name, (ok, out) in sorted(made.items()): check(f"builds: {name}", ok and "warning" not in out, out[-3000:])
     if failed: sys.exit(1)
     def run(name, mode, n=0):
@@ -378,8 +396,6 @@ with tempfile.TemporaryDirectory() as d:
     short = run("four", "other", 0)[2]; c, out, t = run("four", "other", 300); check("another cell wakes nobody", c == 0 and t < short + 2, (c, out, short, t))
     c, out, _ = run("alone", "turns", 5000); check("one after the other, in one thread", (c, out) == (0, "3 0 0 3\n"), (c, out))
     c, out, _ = run("alone", "permits", 50); check("three at a time, in one thread", (c, out) == (0, "3 0 0 40\n"), (c, out))
-    # `tsu functions` does not know `orRead` yet.
-    if build.FUNCTIONS: print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)
     p = subprocess.Popen([f"{d}/reads"]); build.listens(PORT, p)
     def client(away=False):
         c = socket.create_connection(("127.0.0.1", PORT), 5); f = c.makefile("rb"); f.say = lambda b: c.sendall(b); f.end = lambda: (f.close(), c.close())
@@ -412,7 +428,9 @@ with tempfile.TemporaryDirectory() as d:
                 while (x := f.readline()) not in (b"late\n", b""): got = int(x)
                 return got
             last = rest(a); got = {rest(f) for f in l}; check(f"a hundred that wait for both miss nothing, {where}", got == {last}, (got, last))
-            [f.end() for f in l + [a, b]]
+            # A state of a library stays closed while one waits for it.
+            c = client(away); rest(c); c.say(b"k"); time.sleep(.05); a.say(b"m"); x = c.readline(); c.say(b"k"); time.sleep(.05); c.say(b"o"); y = c.readline(); check(f"the same with a state of a library, {where}", x.strip().isdigit() and y == b"late\n", (x, y))
+            [f.end() for f in l + [a, b, c]]
         l = [client(i % 2) for i in range(20)]; time.sleep(.2); before = spent(); time.sleep(1); used_by = spent() - before; check("who waits for both needs no processor", used_by < 10, used_by)
         [f.end() for f in l]; time.sleep(.3); check("nothing is left open", open_() == first, (open_(), first)); check("it still runs", p.poll() is None, p.poll())
     except Exception as e: check("the clients", False, e)

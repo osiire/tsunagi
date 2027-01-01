@@ -762,8 +762,8 @@ initialize addLinter { run := fun stx => do
 
 /-! ## The program -/
 
-/-- Without the queues that nothing here speaks of. One of them can only speak of those before it. -/
-def usedQueues (l : List Item) : List Item :=
+/-- Without the queues that nothing here speaks of, but with those in `also`. One of them can only speak of those before it. -/
+def usedQueues (l : List Item) (also_ : List String := []) : List Item :=
   let types (s : String) := (s.splitOn ", ").map fun v => (v.splitOn ": ").getLast!
   let said : Item → List String
     | .part _ needs exits _ nodes => (needs :: exits.map (·.2)).flatMap types ++ nodes.map (·.op)
@@ -774,11 +774,11 @@ def usedQueues (l : List Item) : List Item :=
     | .cell _ _ type => [type]
     | .type _ | .threads _ => []
   let all := (l.filter fun i => !(i matches .queue ..)).flatMap said
-  (l.foldr (init := (all, [])) fun i (all, out) => match i with
+  (l.foldr (init := (also_ ++ all, [])) fun i (all, out) => match i with
     | .queue n .. => if all.any fun s => s == n || s.startsWith (n ++ ".") then (said i ++ all, i :: out) else (all, out)
     | _ => (all, i :: out)).2
 /-- What `main` uses. The rest of the libraries stays outside. -/
-def reached (l : List Item) : List Item := Id.run do
+def reached (l : List Item) (also_ : List String := []) : List Item := Id.run do
   let mut have_ : List String := []; let mut todo := ["main"]
   while !todo.isEmpty do
     let n :: rest := todo | break
@@ -789,7 +789,7 @@ def reached (l : List Item) : List Item := Id.run do
     | some (.part _ _ _ _ nodes) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
-  return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
+  return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true) also_
 
 
 def ctxText (Γ : Ctx) : String := "[" ++ ", ".intercalate (Γ.map fun (x, t) => s!"({quote x}, {reprStr t})") ++ "]"

@@ -459,9 +459,7 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 
 ## A faster program, for what is released
 
-**For now this does not work for programs that use `door`, `http`, `grpc`, `rabbitmq` or `redis`**, as in the example below: it does not know `orRead` yet, see `LIMITS.md`.
-
-`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. With programs over `http` that gave 15 to 19% more answers a second, for about 4 MB more memory, when it could still make them. The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)). It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
+`tsu main` makes a program that goes through its graph node by node. `tsu functions` makes plain functions of the same program, which C compiles, and proves each time that both do the same. **For now only `main` runs as functions, and only with one thread. What is spawned goes through the graph as before**, and so does all with several threads. So a server gains nothing: it gave 1 to 6% fewer answers a second, for 2 to 3 MB more memory. Take it for programs that do their work in `main`, with `tsu threads 1` if they spawn anything. The price is the time to build it, so use `tsu main` while you write, and this for what you release. What you have tried with the one holds for the other, but for the memory that some loops need ([limits](../LIMITS.md)). It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
 
 The program stands in a file without a `main` of its own, and two short files say which way it is made:
 
@@ -493,7 +491,7 @@ public import Tsunagi
 public import TsunagiHttp
 public import Tsunagi.Run.Once
 import Tsunagi.Functions
-tsu once Tsunagi.net Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
+tsu once Tsunagi.net Tsunagi.door Tsunagi.httpLog Tsunagi.httpDoor Tsunagi.http
 ```
 
 In `lakefile.toml`, below the `[[require]]`:
@@ -539,7 +537,7 @@ In place of an `Once.lean` of your own, copy those that you need from [`tests/on
 
 | For | Copy | And with it |
 |---|---|---|
-| what is in `tsunagi` itself: `net`, `dns`, `tls`, `log`, `metrics`, `config`, `schedule`, `command` | `Core` | |
+| what is in `tsunagi` itself: `net`, `dns`, `tls`, `log`, `metrics`, `config`, `schedule`, `door`, `command` | `Core` | |
 | `http` | `Http` | `HttpLog`, `Core` |
 | `https` | `Https` | `HttpLog`, `Core` |
 | `httpMetrics` | `HttpMetrics` | `Http` and its files |
