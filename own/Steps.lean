@@ -253,6 +253,19 @@ def op (n : Node) : M Unit := do
   | "finish" => w "goto over;\n"
   | "exit" => w "QUIT(U(a_status) > 255 ? 255 : (int)U(a_status));\n"
   | "arguments" => w "{ V l; if (wordsGiven(&l)) { "; go n "ok" [(((n.sig.outs.lookup "ok").getD []).head!.1, "l")]; w "} "; go n "err" [("why", "f_Own_reason(84)")]; w "}\n"
+  | "loadFile" => w "{ V d = E; int e = load(a_name, &d); if (!e) { "; go n "ok" [("data", "d")]; w "} if (e == ENOENT) { "; go n "missing"; w "} "; go n "err" err; w "}\n"
+  | "saveToDisk" => w "{ int e = saveToDisk(a_name, a_data); if (e) { "; go n "err" err; w "} "; go n "ok"; w "}\n"
+  | "openData" => w "{ H h = { openData(a_name), 0, E, E }; "; calls "h.fd < 0"; go n "ok" [("data", "h")]; w "}\n"
+  | "lock" => w "if (flock(a_data.fd, LOCK_EX | LOCK_NB)) { int e = errno; if (e == EAGAIN) { "; go n "taken"; w "} "; go n "err" err; w "} "; go n "ok"
+  | "dataSize" => w "{ struct stat s; "; calls "fstat(a_data.fd, &s)"; go n "ok" [("size", "N(s.st_size)")]; w "}\n"
+  | "writeAt" => w "{ int e = writeAt(a_data.fd, U(a_place), a_bytes); if (e) { "; go n "err" err; w "} "; go n "ok"; w "}\n"
+  | "resize" => calls "ftruncate(a_data.fd, U(a_size))"; go n "ok"
+  | "dataToDisk" => calls "fsync(a_data.fd)"; go n "ok"
+  | "openSignals" => w "{ H h = { openSignals(), 0, E, E }; "; calls "h.fd < 0"; go n "ok" [("signals", "h")]; w "}\n"
+  | "nextSignal" => w "{ int e = 0; switch (nextSignal(a_signals.fd, &e)) { case 0: "; go n "stop"; w "case 1: "; go n "reload"; w "case 2: "; go n "again"; w "case 3: "; go n "err" err; w "default: "; go n "err" [("why", "f_Own_impossible(N(0))")]; w "} }\n"
+  | "bindTo" | "bindShared" => w s!"\{ H h = \{ bindTo(f_Own_ipSix(a_address), f_Own_ipHigh(a_address), f_Own_ipLow(a_address), f_Own_ipZone(a_address), f_Own_portOf(a_address), {if name == "bindShared" then 1 else 0}), 0, E, E }; "; calls "h.fd < 0"; go n "ok" [("socket", "h")]; w "}\n"
+  | "usage" => w "{ struct rusage u; "; calls "getrusage(RUSAGE_SELF, &u)"; go n "ok" [("milliseconds", "N((u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1000)"), ("memory", "N((uint64_t)u.ru_maxrss * 1024)")]; w "}\n"
+  | "usageNow" => w "{ uint64_t used, asked, open_; int e = usageNow(&used, &asked, &open_); if (e) { "; go n "err" err; w "} "; go n "ok" [("memory", "N(used)"), ("asked", "N(asked)"), ("opened", "N(open_)")]; w "}\n"
   | _ => throw s!"there is no '{name}' yet{if has "x" then "" else ""}"
 
 def bodyOf (b : Body) (p : Nat) : M Unit := do
@@ -355,7 +368,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       let some (_, s) := all.find? fun (x, s) => x == n.op && (s.apply (showTy names) n.args Γ).isOk | throwError "{b.name}: {n.op}?"
       return ({ part := k, i, n, sig := s, Γ } : Node)
     return ({ b, nodes, entry := goalOf b b.entry } : Body).flow
-  let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six]
+  let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six, ``ipSix, ``ipHigh, ``ipLow, ``ipZone, ``portOf]
   let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
   let owners : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length + f.reads.length; (f.lean, f.writes.zipIdx.map fun (c, j) => (k + j, c))
   -- Those that a function only reads count too: it cannot put them into another cell without a copy.

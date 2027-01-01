@@ -11,6 +11,7 @@ Makes C of a `tsu` program, with a runtime of its own in place of the one of Lea
 | `own.h` | Memory, texts, arrays, numbers |
 | `tasks.h` | Tasks, the event loop, time limits, what a task keeps while it waits. The memory of cells: what is still of use gets a mark, a little after each task |
 | `threads.h` | The same with several threads, for a program that spawns something and does not say `tsu threads 1` |
+| `files.h` | Files, signals, `bindTo`, and what the program uses |
 | `inbox.h` | Inboxes: `tsu queue`, with one thread and with several |
 | `OwnStd.lean` | Small functions of Lean that the steps need |
 | `Owners.lean` | The first trial of `Give.lean`, for counting only |
@@ -36,4 +37,15 @@ What was read out of an array may be changed in its place if the array is not lo
 - Each inbox has a lock of its own. A task that waits for a letter is told by mail, and goes on at its own seat.
 - `actors.py write` takes the program of `tests/actors.py`, `thract.sh` runs that test with it, `throne.sh` with one thread. `thr.py` uses inboxes too. `boxcost.sh` compares what a letter costs; for it, `BoxCost4.lean` is `BoxCost.lean` with `tsu threads 4`.
 
-Missing: TLS, files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.
+## Whole programs
+
+`programs/Store` and `programs/Measured` are made as they are. `StoreProg.lean` and `MeasuredProg.lean` are copies of the two in the branch `main`, with the ports 18235, and 18298 and 18299: `step.sh store StoreProg`, `step.sh measured MeasuredProg`. `store4` and `measured4` are these with `-DTHREADS=4`, `store1` and `measured1` with `-DTHREADS=1`.
+
+- `realtest.py` runs the tests of today with them, and `realsan.sh` does so with the sanitizers.
+- `storesame.py` compares answers, files and what is asked of the disk with the program of today. With `PAUSE=1` what arrives together is the same each time, and so must be every byte.
+- `realbroken.py` breaks files and signals on purpose. It does not find a race between two that ask for `usageNow`.
+- `realspeed.sh` and `lineload.c` measure the speed, `memstore.sh` whether memory grows.
+- A cell reserves 64 GB of addresses, so a program with cells does not start under a limit of address space (`ulimit -v`). `realtest.py` takes that limit away from the test of `Store`.
+- After a turn that needed more than 8 MB a thread gives back what is above its first megabyte.
+
+Missing: TLS, other operations with files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.

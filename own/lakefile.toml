@@ -81,3 +81,13 @@ root = "BoxCost"
 [[lean_exe]]
 name = "boxtoday4"
 root = "BoxCost4"
+[[lean_lib]]
+name = "StoreProg"
+[[lean_lib]]
+name = "MeasuredProg"
+[[lean_exe]]
+name = "storetoday"
+root = "StoreProg"
+[[lean_exe]]
+name = "measuredtoday"
+root = "MeasuredProg"

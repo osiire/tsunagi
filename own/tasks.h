@@ -321,6 +321,7 @@ INL void shut(int fd) {
 #endif
   TELL(fds[fd].on, 0); close(fd); }
 
+#include "files.h"
 #include "inbox.h"
 #if THREADS > 1
 #include "threads.h"

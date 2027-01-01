@@ -45,16 +45,19 @@ FNU __attribute__((noreturn, cold)) void stop(const char *why) { fprintf(stderr,
 
 /* The region. */
 typedef struct Chunk { struct Chunk *next; size_t size; uint8_t d[]; } Chunk;
-typedef struct { uint8_t *at, *end; Chunk *first, *now; } Region;
+typedef struct { uint8_t *at, *end; Chunk *first, *now; size_t all; } Region;
 static OWN Region here; static Region forever; static uint64_t chunks;
 FNU Chunk *chunk(size_t n) { size_t s = n > 1 << 20 ? n : 1 << 20; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; COUNTED(chunks, 1); return c; }
 FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
   Chunk *c = r->now ? r->now->next : r->first;
-  if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; if (r->now) r->now->next = k; else r->first = k; c = k; }
+  if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; r->all += k->size; if (r->now) r->now->next = k; else r->first = k; c = k; }
   r->now = c; r->at = c->d + n; r->end = c->d + c->size; return c->d;
 }
 INL void *get(size_t n) { n = (n + 7) & ~(size_t)7; uint8_t *p = here.at; if (__builtin_expect((size_t)(here.end - p) < n, 0)) return more(&here, n); here.at = p + n; return p; }
-INL void again(void) { Chunk *c = here.first; if (c) { here.now = c; here.at = c->d; here.end = c->d + c->size; } }
+// Who needed much gives it back afterwards, or each thread would keep the most that it ever needed.
+#define KEEP ((size_t)8 << 20)
+FNU __attribute__((noinline, cold)) void shrink(void) { Chunk *c = here.first; for (Chunk *k = c->next; k;) { Chunk *n = k->next; free(k); k = n; } c->next = 0; here.all = c->size; }
+INL void again(void) { Chunk *c = here.first; if (c) { if (__builtin_expect(here.all > KEEP, 0)) shrink(); here.now = c; here.at = c->d; here.end = c->d + c->size; } }
 // What is worked out once stays. These may be inside of each other. Who needs one that another thread is at waits for it.
 static OWN int staying; static OWN Region kept; static uint8_t *forever0;
 #if THREADS > 1
@@ -248,6 +251,12 @@ FNU V p_Array_toList(V t, V a) { V l = N(0); for (uint64_t i = A(a)->size; i--;)
 #define p_Thunk_mk(t, f) ctor(0, 1, 0, (V[]){f})
 
 /* More, for `http`. */
+INL uint64_t p_UInt32_toUInt64(uint32_t a) { return a; }
+INL uint8_t p_UInt8_shiftLeft(uint8_t a, uint8_t b) { return (uint8_t)(a << (b & 7)); }
+INL uint64_t p_mixHash(uint64_t h, uint64_t k) { uint64_t m = 0xc6a4a7935bd1e995; uint64_t r = 47; k *= m; k ^= k >> r; k ^= m; h ^= k; h *= m; return h; }
+// UTF-8 has the order of the characters.
+INL uint8_t p_String_decidableLT(V a, V b) { uint64_t n = B(a)->size, m = B(b)->size; int c = memcmp(B(a)->d, B(b)->d, n < m ? n : m); return c < 0 || (!c && n < m); }
+FNU V p_ByteArray_data(V a) { uint64_t n = B(a)->size; VBuf *b = vbuffer(n); for (uint64_t i = 0; i < n; i++) b->d[i] = N(B(a)->d[i]); b->used = n; return arr(b->d, n, b); }
 #define OP(t, T, n, e) INL T p_##t##_##n(T a, T b) { return (T)(e); }
 OP(UInt32, uint32_t, land, a & b) OP(UInt32, uint32_t, lor, a | b) OP(UInt32, uint32_t, xor, a ^ b) OP(UInt32, uint32_t, mul, a * b) OP(UInt32, uint32_t, shiftLeft, a << (b & 31)) OP(UInt32, uint32_t, shiftRight, a >> (b & 31))
 OP(UInt64, uint64_t, add, a + b) OP(UInt64, uint64_t, sub, a - b) OP(UInt64, uint64_t, lor, a | b) OP(UInt64, uint64_t, land, a & b) OP(UInt64, uint64_t, xor, a ^ b) OP(UInt64, uint64_t, mul, a * b) OP(UInt64, uint64_t, shiftLeft, a << (b & 63))
