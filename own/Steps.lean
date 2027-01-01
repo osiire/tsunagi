@@ -302,6 +302,7 @@ def marked (file into : System.FilePath) : CoreM Unit := do
         if k == ``Lean.Parser.Term.do || k == ``Lean.Parser.Term.byTactic then continue
         todo := s.getArgs.toList ++ todo
         let mine := if isFn k || k == ``Lean.Parser.Term.matchAlt || k == ``Lean.Parser.Term.letIdDecl then [s.getArgs.back!]
+          else if k == ``Lean.Parser.Term.let then [s.getArgs.back!]
           else if k == ``Lean.Parser.Command.declValSimple then [s[1]] else if k == ``termIfThenElse then [s[3], s[5]] else if k == ``termDepIfThenElse then [s[5], s[7]] else []
         for t in mine do if let (some a, some b) := (t.getPos?, t.getTailPos?) then
           let line := (map.toPosition a).line; at_ := (at_.push (a, true, line)).push (b, false, line)
@@ -343,12 +344,17 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
     | .still => s!"`{x}` is changed here, and what it was before is still used afterwards."
     | .handed f => if f.isInternal then s!"After this the same array of `{x}` is in two places, and each may be changed later." else s!"`{name f}` changes `{x}`, and what it was before is still used afterwards."
     | .twice => s!"After this the same array of `{x}` is in two places, and each may be changed later."
-    | .given => s!"This function only reads `{x}`, and here the array goes into another cell."
-    | .inside => s!"This changes an array that lies in an array of `{x}`. That is not done in its place yet.") ++ s!" So all of it has to be copied, each time. If that is meant, say so with `copy`."
+    | .given => s!"This function only reads `{x}`, and here the array goes into another cell.") ++ s!" So all of it has to be copied, each time. If that is meant, say so with `copy`."
+  -- Only where the cell can have an array, by its type: a function that serves many types may have copied a number or a text.
+  let found (g : Give.G) : CoreM (List Give.Copied) := (Give.copied g all_ owners).filterM fun c => do
+    let (_, l) := cells[c.cell]!
+    try Meta.MetaM.run' do
+      Write.holdsArray (← Meta.inferType (← Meta.mkConstWithFreshMVarLevels (l.toName ++ `init))) c.place.1 c.place.2
+    catch _ => return true
   if tell then
-    let (decls, _) ← Write.gather roots; let (g, _) := Give.solve decls owners
+    let (decls, _) ← Write.gather roots; let (g, _) := Give.solve decls owners (← Write.plainsOf decls #[])
     let mut said : List (Nat × String) := []
-    for c in Give.copied g all_ owners do
+    for c in (← found g) do
       -- The innermost function of this file that has lines.
       let mut line := none
       for (f, s) in c.way.reverse do if line.isNone then if let some d := decls.find? (·.name == f) then if let .code k := d.value then
@@ -358,7 +364,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
     for (_, l) in said.mergeSort (fun a b => a.1 < b.1 || a.1 == b.1 && decide (a.2 ≤ b.2)) do IO.println s!"error: {l}"
     return
   let judge (g : Give.G) : CoreM Unit := do
-    let l := Give.copied g all_ owners
+    let l := (← found g)
     unless l.isEmpty do
       if source != "" then marked source "Marked.lean"
       throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"

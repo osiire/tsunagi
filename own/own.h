@@ -245,9 +245,32 @@ static uint64_t copies;
 // For a function that wants it as its own, if somebody else may still have it.
 static uint64_t unasked; static int asked;
 FNU V copied(V x) { if (x & 1 || ((Obj *)x)->tag != LIST) return x; if (!asked && inCells(A(x)->d)) unasked++; uint64_t n = A(x)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(x)->d, 8 * n); b->used = n; copies += n; return arr(b->d, n, b); }
+FNU int hasArray(V x) {
+  for (;;) {
+    if (x & 1) return 0; Obj *o = (Obj *)x; if (o->tag == LIST) return 1; if (o->tag > 0xF0 || !o->n) return o->tag == 0xF5;
+    for (uint32_t i = 0; i + 1 < o->n; i++) if (hasArray(o->f[i])) return 1;
+    x = o->f[o->n - 1];
+  }
+}
+FNU V newDeep(V x) {
+  if (x & 1) return x;
+  Obj *o = (Obj *)x; if (o->tag == LIST) { x = copied(x); V *d = A(x)->d; for (uint64_t i = 0, n = A(x)->size; i < n; i++) if (!(d[i] & 1)) d[i] = newDeep(d[i]); return x; }
+  if (o->tag > 0xF0) { if (o->tag == 0xF5) stop("an array was used after it was handed over"); return x; }
+  V first = x, *to = &first;
+  // By its last field, so that a long list needs no deep stack.
+  for (;;) {
+    Obj *n = 0; size_t s = 8 + 8 * o->n + o->extra;
+    for (uint32_t i = 0; i + 1 < o->n; i++) { V y = newDeep(o->f[i]); if (y != o->f[i]) { if (!n) { n = get(s); memcpy(n, o, s); } n->f[i] = y; } }
+    if (!n) { n = get(s); memcpy(n, o, s); } *to = (V)n; if (!o->n) return first;
+    to = &n->f[o->n - 1]; x = *to; if (x & 1) return first; o = (Obj *)x;
+    if (o->tag > 0xF0) { *to = newDeep(x); return first; }
+  }
+}
+// All arrays in there get a place of their own. What has none in it stays as it is.
+FNU V copiedDeep(V x) { return hasArray(x) ? newDeep(x) : x; }
 FNU Obj *again1(V x) { Obj *o = (Obj *)x; size_t s = 8 + 8 * o->n + o->extra; Obj *p = get(s); memcpy(p, o, s); return p; }
 FNU V p_Array_set(V t, V a, V i, V x, V h) { uint64_t n = A(a)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(a)->d, 8 * n); b->d[U(i)] = x; b->used = n; copies += n; return arr(b->d, n, b); }
-INL V p_Array_set_b(V t, V a, V i, V x) { if (U(i) < A(a)->size) return p_Array_set(t, a, i, x, E); fprintf(stderr, "a place outside of an array\n"); return a; }
+INL V p_Array_set_b(V t, V a, V i, V x) { if (U(i) < A(a)->size) return p_Array_set(t, a, i, x, E); fprintf(stderr, "a place outside of an array\n"); return copied(a); }   // Who changes what comes out relies on its being a new one.
 INL V p_Array_uset(V t, V a, size_t i, V x, V h) { return p_Array_set(t, a, N(i), x, h); }
 INL V p_Array_uget(V t, V a, size_t i, V h) { return A(a)->d[i]; }
 INL size_t p_Array_usize(V t, V a) { return A(a)->size; }
@@ -259,7 +282,7 @@ FNU V p_Thunk_get(V t, V x) { Obj *o = (Obj *)x; if (o->tag == 1) return o->f[0]
 #ifdef CHECK
 static uint64_t deaths;
 // The same places under a new head. Whoever still has the old head is stopped.
-FNU V handed(V old) { Arr *a = A(old); V x = arr(a->d, a->size, a->b); a->tag = DEAD; deaths++; return x; }
+FNU V handed(V old) { Arr *a = A(old); if (!staying && forever0 && (size_t)((uint8_t *)a->d - forever0) < ((size_t)1 << 32) && a->size) { fprintf(stderr, "own: a value that stays was changed in its place\n"); abort(); } V x = arr(a->d, a->size, a->b); a->tag = DEAD; deaths++; return x; }
 #else
 #define handed(a) (a)
 #endif

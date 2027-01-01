@@ -4,14 +4,29 @@ open Lean Compiler LCNF
 namespace Own.Write
 /-! Writes C for functions of Lean, and nothing in it counts who uses what. -/
 def skipped : List Name := [`resetReuse, `inferBorrow, `explicitRc, `expandResetReuse, `coalesceRc, `saveImpure, `saveMono, `inferVisibility, `detectSimpleGround, `toposortPass, `toposort]
+/-- The same for functions that were made on the way, by the types they had last. -/
+initialize typed : IO.Ref (Std.HashMap Name (Array Expr × Expr)) ← IO.mkRef {}
+
 instance : Inhabited ((pu : Purity) × Array (Decl pu)) := ⟨⟨.pure, #[]⟩⟩
 instance : Inhabited (CompilerM ((pu : Purity) × Array (Decl pu))) := ⟨throwError "no such phase"⟩
 def runPasses (passes : Array Pass) (inP : Purity) (ds : Array (Decl inP)) : CompilerM ((pu : Purity) × Array (Decl pu)) := do
   let mut state : (pu : Purity) × Array (Decl pu) := ⟨inP, ds⟩
   for pass in passes do
     if skipped.contains pass.name then continue
+    if pass.name == `toImpure then if let ⟨.pure, ds⟩ := state then
+      for d in ds do
+        let mut t := d.type
+        for p in d.params do t := match t with | .forallE _ _ b _ => b.instantiate1 (.fvar p.fvarId) | t => t
+        typed.modify (·.insert d.name (d.params.map (·.type), t))
     state ← withPhase pass.phase do
-      state.fst.withAssertPurity pass.phase.toPurity fun h => do return ⟨_, ← pass.run (h ▸ state.snd)⟩
+      state.fst.withAssertPurity pass.phase.toPurity fun h => do
+        let ds := h ▸ state.snd
+        -- What is worked out once gets names of its own. Lean has made some with the same names before, which may be something else, and would take their types.
+        if pass.name == `extractClosed then
+          let names := ds.map (·.name)
+          let out ← pass.run (ds.map fun d => { d with name := `own ++ d.name })
+          return ⟨_, out.map fun d => match names.find? (`own ++ · == d.name) with | some n => { d with name := n } | none => d⟩
+        return ⟨_, ← pass.run ds⟩
   return state
 def impureOf (n : Name) : CoreM (Array (Decl .impure)) := do
   let m ← getPassManager
@@ -21,6 +36,57 @@ def impureOf (n : Name) : CoreM (Array (Decl .impure)) := do
       | none => runPasses (m.basePasses ++ m.monoPasses ++ m.monoPassesNoLambda) .pure (markRecDecls #[← toDecl n])
     let ⟨p, ds⟩ ← withPhase .impure <| runPasses m.impurePasses p ds
     match p, ds with | .impure, ds => return ds | _, _ => throwError "still pure"
+
+/-- Whether there can be no array in a value of this type. What is not clear is not plain. Functions may keep some, and so may what a type leaves open. -/
+partial def arrayless (t : Expr) (seen : Array Expr := #[]) : MetaM Bool := do
+  if seen.contains t then return true
+  let t ← Meta.whnf t
+  if seen.contains t then return true
+  if t.isSort then return true
+  let .const n _ := t.getAppFn | return false
+  if [``String, ``ByteArray, ``Nat, ``Int, ``UInt8, ``UInt16, ``UInt32, ``UInt64, ``USize, ``Char, ``Float, ``Float32, `lcErased].contains n then return true
+  if [``Array, ``Thunk, ``Task, `lcAny, ``FloatArray].contains n || seen.size > 200 then return false
+  let .inductInfo i ← getConstInfo n | return false
+  let args := t.getAppArgs
+  if args.size < i.numParams || i.isUnsafe then return false
+  for c in i.ctors do
+    let some type ← observing? (Meta.instantiateForall (← Meta.inferType (.const c t.getAppFn.constLevels!)) (args.extract 0 i.numParams)) | return false
+    let none_ ← Meta.forallTelescopeReducing type fun xs _ => xs.allM fun x => do
+      let f := (← instantiateMVars (← Meta.inferType x)).headBeta
+      if ← (try Meta.isProp f catch _ => pure false) then return true
+      if f.hasFVar then return false
+      arrayless f (seen.push t)
+    unless none_ do return false
+  return true
+/-- Whether there may be an array at this place of a value, or if `inside`, in what is in the array there. What is not clear may have one. -/
+partial def holdsArray (t : Expr) (p : Give.Path) (inside : Bool) : MetaM Bool := do
+  let t ← Meta.whnf t
+  let .const n _ := t.getAppFn | return true
+  let args := t.getAppArgs
+  let fields (c : Name) (i : ConstructorVal) : MetaM (Array Expr) := do
+    let type ← Meta.instantiateForall (← Meta.inferType (.const c t.getAppFn.constLevels!)) (args.extract 0 i.numParams)
+    Meta.forallTelescopeReducing type fun xs _ => xs.mapM fun x => return (← Meta.inferType x).headBeta
+  if n == ``Array then
+    if p.head?.all (· == Give.deep) then if inside then return !(← arrayless args[0]!) else return true
+    return true
+  let .inductInfo i ← getConstInfo n | return true
+  if let some s ← hasTrivialStructure? n then
+    let some f := (← fields s.ctorName (← getConstInfoCtor s.ctorName))[s.fieldIdx]? | return true
+    return ← holdsArray f p inside
+  let k :: q := p | return !(← arrayless t)
+  if k == Give.deep then return !(← arrayless t)
+  for c in i.ctors do
+    let layout ← getCtorLayout c
+    for (info, f) in layout.fieldInfo.zip (← fields c (← getConstInfoCtor c)) do if let .object j _ := info then if j == k then if f.hasFVar || (← holdsArray f q inside) then return true
+  return false
+/-- Of each function, by the types that Lean has for it before they go: the inputs without arrays, and the result. -/
+def one (t : Expr) : CoreM Bool := do if t.hasLooseBVars || t.hasFVar then return false else try Meta.MetaM.run' (arrayless t) catch _ => return false
+def plainOf (n : Name) : CoreM (Array Bool × Bool) := do
+  if let some (l, r) := (← typed.get)[n]? then return (← l.mapM one, ← one r)
+  let mut t ← try getOtherDeclMonoType n catch _ => return (#[], false)
+  let mut l := #[]
+  while t.isForall do l := l.push (← one t.bindingDomain!); t := t.bindingBody!
+  return (l, ← one t)
 
 /-- What `own.h` has itself. -/
 def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.reprFast, ``Nat.repr].contains n || Give.isCopy n
@@ -46,6 +112,7 @@ structure St where
   /-- The function that is written, for calls of itself at the end. -/
   self : Name := .anonymous
   choices : Std.HashMap FVarId Give.Choice := {}
+  also : Std.HashMap FVarId (List (Nat × Give.Path)) := {}
   ends : Std.HashMap (Name × Nat) (List (Nat × Give.Path)) := {}
   at_ : Nat := 0
   /-- The ways in which something is copied. -/
@@ -67,14 +134,14 @@ def str (s : String) : W String := do
 /-- `x`, but of what lies on these ways a copy that is new. -/
 def fresh (ps : List Give.Path) (x : String) : W String := do
   if ps.isEmpty then return x
-  let ps := ps.eraseDups.mergeSort (toString · ≤ toString ·)
+  let ps := (ps.foldl Give.wish []).mergeSort (toString · ≤ toString ·)
   let k ← match (← get).copiers.idxOf? ps with
     | some k => pure k
     | none => let k := (← get).copiers.size; modify fun t => { t with copiers := t.copiers.push ps }; pure k
   return s!"fresh{k}({x})"
 /-- The inputs of a call, with what must be copied before. -/
 def given (d : LetDecl .impure) (l : Array (Arg .impure)) : W (List String) := do
-  let c := match (← get).choices[d.fvarId]? with | some (.copies c) => c | _ => []
+  let c := (match (← get).choices[d.fvarId]? with | some (.copies c) => c | _ => []) ++ ((← get).also[d.fvarId]?).getD []
   l.toList.zipIdx.mapM fun (a, i) => do fresh (c.filterMap fun (j, p) => if i == j then some p else none) (← arg a)
 def value (d : LetDecl .impure) : W String := do match d.value with
   | .lit l => match l with
@@ -85,7 +152,8 @@ def value (d : LetDecl .impure) : W String := do match d.value with
   | .fvar f #[] => nm f
   | .fvar f l => return s!"app({← nm f}, {l.size}, (V[])\{{← args l}})"
   | .ctor i l _ =>
-    if i.isRef then return s!"ctor({i.cidx}, {i.size}, {8 * i.usize + i.ssize}, (V[])\{{← some0 l}})"
+    if i.isRef then let l ← if l.isEmpty then pure "0" else (", ".intercalate ·) <$> given d l
+                    return s!"ctor({i.cidx}, {i.size}, {8 * i.usize + i.ssize}, (V[])\{{l}})"
     else if cType d.type == "V" then return s!"N({i.cidx})" else return toString i.cidx
   | .oproj i x _ => return s!"FIELD({← nm x}, {i})"
   | .uproj i x _ => return s!"FIELD({← nm x}, {i})"
@@ -93,7 +161,7 @@ def value (d : LetDecl .impure) : W String := do match d.value with
   | .fap n l _ =>
     modify fun t => { t with used := t.used.push n }
     if l.isEmpty && !(← bottom n) then return s!"{fnName n}()"
-    if let some .inPlace := (← get).choices[d.fvarId]? then return s!"{simple n}_own({← args l})"
+    if let some .inPlace := (← get).choices[d.fvarId]? then return s!"{simple n}_own({", ".intercalate (← given d l)})"
     return s!"{if ← bottom n then simple n else fnName n}({", ".intercalate (← given d l)})"
   | .pap n l _ =>
     let n := unboxed n
@@ -183,17 +251,22 @@ def gather (roots : List Name) : CoreM (Array (Decl .impure) × Array Name) := d
       let .code c := d.value | prims := prims.push d.name; continue
       todo := (calls c).toList ++ todo
   return (decls, prims)
+def plainsOf (decls : Array (Decl .impure)) (prims : Array Name) : CoreM (Std.HashMap Name (Array Bool × Bool)) := do
+  let mut m := {}
+  for n in decls.map (·.name) ++ prims do m := m.insert n (← plainOf n)
+  return m
 /-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
 def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) : CoreM Unit := do
   let (decls, prims) ← gather roots
   let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   let t0 ← IO.monoMsNow
-  let (g, n) := if own then Give.solve decls cells else ({}, 0)
+  let plain ← plainsOf decls prims
+  let (g, n) := if own then Give.solve decls cells plain else ({}, 0)
   if own then
     IO.println s!"who owns what: {n} rounds, {(← IO.monoMsNow) - t0} ms. {g.inPlace} changes of arrays in place, {g.copying.length} copy, {(g.choices.toList.filter fun (_, c) => c matches .copies _).length} calls and {g.ends.size} ends of ways copy before"
     for (f, n) in g.copying do IO.println s!"  copies: {n} in {f}"
   judge g
-  st := { st with choices := g.choices, ends := g.ends }
+  st := { st with choices := g.choices, ends := g.ends, also := g.also }
   for d in decls do
     let .code c := d.value | continue
     let (_, s) ← (writeOne d c).run st
@@ -231,7 +304,8 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
   let mut copiers := ""; let mut k := 0
   while k < st.copiers.size do
     let ps := st.copiers[k]!
-    if ps.contains [] then copiers := s!"FNU V fresh{k}(V x) \{ return copied(x); }\n" ++ copiers
+    if ps.contains [Give.deep] then copiers := s!"FNU V fresh{k}(V x) \{ return copiedDeep(x); }\n" ++ copiers
+    else if ps.contains [] then copiers := s!"FNU V fresh{k}(V x) \{ return copied(x); }\n" ++ copiers
     else
       let mut body := ""
       for i in (ps.filterMap (·.head?)).eraseDups do

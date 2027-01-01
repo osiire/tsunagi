@@ -182,7 +182,11 @@ FNU V apart(V x) {
   Obj *o = (Obj *)x; uint32_t k; size_t s; V *f;
   switch (o->tag) {
     case TEXT: case WORD: return x;
-    case LIST: if (inCells(A(x)->d)) { asked++; x = copied(x); asked--; } return x;
+    case LIST: {
+      if (inCells(A(x)->d)) { asked++; x = copied(x); asked--; }
+      // It is new, or one of the region that may be in more than one place: what is in it gets the same.
+      V *d = A(x)->d; for (uint64_t i = 0, n = A(x)->size; i < n; i++) { V y = apart(d[i]); if (y != d[i]) d[i] = y; } return x;
+    }
     case FUN: k = ((Clo *)x)->have; f = ((Clo *)x)->a; s = sizeof(Clo) + 8 * k; break;
     default: k = o->n; f = o->f; s = 8 + 8 * k + UP(o->extra);
   }

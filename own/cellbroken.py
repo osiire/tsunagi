@@ -6,6 +6,8 @@ def one(s,a,b,n=1):
     assert s.count(a)>=1,a; return s.replace(a,b,n)
 cases=[('as it is',c,h,o),
  ('readers get no copy',re.sub(r'\bapart\(FIELD','(FIELD',c),h,o),
+ ('readers get a copy of the outer array only',c,one(h,'V y = apart(d[i]); if (y != d[i]) d[i] = y;',''),o),
+ ('an array of the region is given out as it is',c,one(h,'case LIST: {\n','case LIST: { if (!inCells(A(x)->d)) return x;\n'),o),
  ('what is written into arrays does not move in',c,one(h,'if (nslots) {','if (0) {'),o),
  ('no note of a set',c,h,one(o,'*s = x; wrote(s);','*s = x;',9)),
  ('no note of a push',c,h,one(o,'wrote(&b->d[b->used++])','b->used++')),

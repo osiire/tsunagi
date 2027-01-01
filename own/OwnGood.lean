@@ -42,12 +42,25 @@ tsu function take (n : nat) -> ok reads other writes row :=
   | 0 => ok row
   | _ => ok (copy other) -- COPIES other
 tsu function inner (n : nat) -> ok writes rows :=
-  ok (rows.modify 0 fun (r : Row) => (copy r).set! 0 n) -- COPIES rows
+  ok (rows.modify 0 fun (r : Row) => r.set! 0 n)
+tsu function twinRow (n : nat) -> ok writes rows :=
+  let first := copy (rows.getD 0 #[]) -- COPIES rows
+  ok (rows.set! 1 first)
+tsu function outRow (n : nat) -> ok writes row, rows :=
+  ok (copy (rows.getD n #[])) rows -- COPIES rows
+tsu function lateRow (n : nat) -> ok (sum : nat) writes rows :=
+  let old := rows.getD 0 #[]
+  let next := (copy rows).modify 0 fun (r : Row) => r.set! 0 n -- COPIES rows
+  ok (sum old) next
+tsu function readRow (n : nat) -> ok (sum : nat) writes rows :=
+  let old := sum (rows.getD 0 #[])
+  let next := rows.modify 0 fun (r : Row) => r.set! 0 n
+  ok (old + next.size) next
 tsu function size (n : nat) -> ok (sum : nat) writes table :=
   let t := (copy table).insert n 1 -- COPIES table
   ok (t.size - table.size + (table.getD n 7)) t
 tsu function seed -> ok (n : nat) := ok 1
 tsu main
   seed
-  good; late n=sum; call n=sum; deep n=sum; put; take; inner; size
+  good; late n=sum; call n=sum; deep n=sum; put; take; inner; twinRow; outRow; lateRow; readRow; size
   exit status=0
