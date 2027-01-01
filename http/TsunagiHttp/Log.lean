@@ -59,7 +59,7 @@ tsu function noted (now : http.Exchange, request : http.Request, began : time, m
 tsu part begins (now : http.Exchange, request : http.Request) -> ok (now : http.Exchange)
   moment
   noted
-    | first => log.changes; tell
+    | first => log.stir
   return ok
 tsu function unclearNote (now : http.Exchange, peer : log.Fields, began : time) -> ok (now : http.Exchange) reads log.state := ok { now with note := { peer, began := some began, made := .of (clean peer.all.get) state.settings.format } }
 /-- the same for what is no whole request, but gets an answer from the program -/
@@ -85,7 +85,7 @@ tsu part answered (now : http.Exchange, sent : http.Sent) -> ok
     | no => return ok
   moment
   ended
-    | first => log.changes; tell
+    | first => log.stir
   return ok
 tsu function exchangeOf (out : http.Out) -> ok (now : http.Exchange) := ok out.now
 tsu part answeredOut (out : http.Out, sent : http.Sent) -> ok

@@ -173,7 +173,7 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
 - `counter.spawn` begins a part as a task of its own. The part must be `apart`, and what it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never apart` is the usual kind.
 - Which thread does it is not yours to choose, and changes: an actor that slept in `receive` goes on in whichever thread has time. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others.
 - It stays in its thread while it waits for a connection or a time, in `receiveBy`, while it holds a future, and in a `receive` within a part that a program of `tsu functions` calls from its first thread. All tasks that begin in the first thread stay there. This changes nothing in what the program does, only how well the threads are used.
-- An actor can use cells and `metrics`. As in all that is `apart`, there are no pools, no `tell` and no log.
+- An actor can use cells, `metrics` and the log. As in all that is `apart`, there are no pools and no `tell`, and it cannot end the program.
 - An inbox is for work and for news, and a cell for what is so now. If all want to know the same number, put it into a cell, and do not ask an actor for it. Who has to wait until it is as they need it takes `tsu updateWhen`.
 - **Actors do not keep the program alive.** It ends when the tasks of the first thread are over, or with `exit`, whatever still lies in an inbox. To wait for an actor, let it send you an answer.
 - Two actors that wait for each other wait for ever, and nothing tells you. Where that could be, use `receiveBy`. If one does not get on, its inbox runs `full`: decide there what is to happen.
@@ -208,7 +208,7 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
   `f.and "name" value` adds one, `f.also fun _ => [("name", log.shown value)]` several. With `also`, nothing is calculated before the first line is written, and then only once. So what takes long costs nothing if the level is off. If a name is there twice, the later one counts, and that of the line itself before all others. For a type of your own with several values, make an instance of `log.Spread`. `http.Request` has one, see `http/README.md`.
 - To log how long something took, say `now` before it, and `elapsed` after it, which gives `milliseconds`.
 - **A library never writes by itself, neither to stderr nor to stdout.** It gives back what happened, or logs it like a program, as `tlsFiles.renewed` does; `level tlsFiles = off` silences that. If the program has no log, which means neither `load` nor `keep`, such lines are thrown away.
-- What is `apart` cannot log, since the log wakes its writer with `tell`, and only the first thread can do that. Let it give back what there is to say, and log that where you take it.
+- What is `apart` can log too, and so can actors. Lines of one task are in its order. Those of several threads stand as they came, so the time can go back a little from one line to the next. `log.load`, `log.keep` and `log.exit` belong to the first thread. Then all threads share what waits to be written, with one lock: while a line is made, no other thread can use a shared cell.
 - Whatever stands in a value, a line stays one line, and has nothing in it that a terminal obeys. This is proved (`log.Event.line_one`).
 
 The settings are in `.log.conf`, in the directory where the program runs. Without this file it is as if there were `format = text`, `most = 8000000` and `level = info`:
@@ -253,7 +253,7 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 - The buckets go from 1 millisecond to 10 seconds. `below 10, 100, 1000` at the end of the declaration has others, in milliseconds. `elapsed` gives whole milliseconds, so what takes less than one counts as 0 in the sum.
 - The numbers are whole. For something else take a smaller unit, and say so in the name: `priceInCents`.
 - Whatever stands in a label, it is read as the same again and cannot begin a line of its own (`readLabel_labelChars`).
-- As with the log, nothing can be counted in what is `apart`. A copy that `tsu use` has made counts under the same name.
+- What is `apart` can count too, and so can actors. A copy that `tsu use` has made counts under the same name.
 
 ## Settings
 

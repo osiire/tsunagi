@@ -27,6 +27,8 @@ tsu updateWhen takeOne -> ok of free := match free, 7 with
   | free + 1, _ => ok free
   | _, free => wait
 tsu updateWhenBy takeOneBy -> ok of free := if free > 0 then ok (free - 1) else wait
+/-- Not used, but it has a need beside the deadline. -/
+tsu updateWhenBy takeSomeBy (n : nat) -> ok of free := if free ≥ n then ok (free - n) else wait
 /-- What the README says of the Lean function. -/
 private theorem waits : takeOneBy.run 0 = (none, (0, ()), ()) := rfl
 private theorem goes (n : Nat) : takeOneBy.run (n + 1) = (some (), (n, ()), ()) := rfl

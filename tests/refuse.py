@@ -73,7 +73,7 @@ BAD = [
  ("something open at the end of the program", 'tsu log accepted info "accepted"\ntsu part f (conn : connection) -> never\n  log.exit status=0', 7, "would leave open: conn"),
  ("a mistake in `tsu logged main`", 'tsu log accepted info "accepted" (id : nat)\ntsu part f -> done\n  return done\ntsu logged main\n  accepted\n  log.exit status=0', 9, "needs id: nat"),
  ("something after `tsu logged main`", 'tsu log accepted info "accepted"\ntsu part f -> done\n  return done\ntsu logged main\n  log.exit status=0\ndef a := 1', 10, "write this before `tsu main`"),
- ("to log in another thread", 'tsu log accepted info "accepted"\ntsu part f -> done apart\n  accepted\n  return done', 7, "'tell', which only the first thread can do"),
+ ("to end the program in another thread", 'tsu log accepted info "accepted"\ntsu part f -> never apart\n  accepted\n  log.exit status=0', 8, "'exit', which only the first thread can do"),
  ("a call that nobody answers", C + "  grpc.receiveOne\n    | over => return done\n  return done", 8, "leaves 'call' (grpc.call) open"),
  ("a call that is answered twice", C + "  empty\n  grpc.reply\n  grpc.reply\n  return done", 10, "there is no 'call'"),
  ("a call that is over already", C + "  good\n  grpc.receiveOne\n    | over => grpc.finish; return done\n  grpc.finish\n  return done", 10, "there is no 'call'"),

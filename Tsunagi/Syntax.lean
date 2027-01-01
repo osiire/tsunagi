@@ -830,7 +830,7 @@ def Manner.kind (m : Manner) : String := if m.waits? then "When" else "Fn"
 def Manner.more (m : Manner) (sig : Sig) (reads writes : List String) : String :=
   let bits (l : List String) := s!"({cellBits l} : _root_.UInt64)"
   if m.waits? then
-    let late := if m matches .waits true then s!"fun {tuple' ((List.range sig.needs.length).map (s!"d{·}"))} => _root_.Option.some (_root_.Tsunagi.Time.ms d{sig.needs.length - 1}, ⟨{sig.outs.length - 1}, ()⟩)" else "fun _ => _root_.Option.none"
+    let late := if m matches .waits true then s!"fun {tuple' ((List.range (sig.needs.length - 1)).map (s!"_d{·}") ++ [s!"d{sig.needs.length - 1}"])} => _root_.Option.some (_root_.Tsunagi.Time.ms d{sig.needs.length - 1}, ⟨{sig.outs.length - 1}, ()⟩)" else "fun _ => _root_.Option.none"
     s!"{bits writes}, {bits (reads ++ writes)}, {late}"
   else bits writes
 /-- A function of the program, as the graph wants it. -/

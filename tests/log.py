@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """log.py [NAME...]: what `Tsunagi.Log` writes: the order of the lines, slow readers and none, levels, `.log.conf`, and what a line looks like. Needs no port. With NAMEs, only these of its functions."""
-import build, concurrent.futures, datetime, fcntl, json, os, re, signal, subprocess, sys, tempfile, time
-HEAD = "module\npublic import Tsunagi public import Tsunagi.Log public import Tsunagi.Data.Decimal\npublic section\nopen Tsunagi\n"
+import build, concurrent.futures, datetime, fcntl, json, os, re, select, signal, subprocess, sys, tempfile, time
+HEAD = "module\npublic import Tsunagi public import Tsunagi.Log public import Tsunagi.Metrics public import Tsunagi.Data.Decimal\npublic section\nopen Tsunagi\n"
 PROGRAM = r'''
+tsu threads 4
+tsu queue ends of nat most 100
+tsu log spoke info "spoke" (who : nat, id : nat)
+tsu counter spoken "lines of actors"
 structure Order where
   number : Nat
 instance : log.Shown Order := ⟨fun o => .object [("number", o.number), ("tags", .list ["a", "b\"c", .null, true])]⟩
@@ -28,13 +32,33 @@ tsu use shelf as cellar
 tsu function first -> ok (id : nat) := ok 0
 tsu function count (id : nat, total : nat) -> more (id : nat) | over := if id == total then over else more (id + 1)
 tsu function pause (id : nat) -> yes | no := if id % 100 == 0 then yes else no
-tsu function mode (arguments : texts) -> many (total : nat, seconds : nat) | burst (total : nat) | alone (total : nat) | odd (what : text) | levels (levels : text) | names | wait | two (total : nat) :=
+tsu function mode (arguments : texts) -> many (total : nat, seconds : nat) | burst (total : nat) | alone (total : nat) | odd (what : text) | levels (levels : text) | names | wait | two (total : nat) | actors (total : nat) | late :=
   let n (i : Nat) := ((arguments[i]?).bind String.toNat?).getD 0
   match arguments[0]?.getD "" with
-  | "many" => many (n 1) (n 2) | "burst" => burst (n 1) | "alone" => alone (n 1) | "odd" => odd (arguments[1]?.getD "") | "levels" => levels (arguments[1]?.getD "") | "two" => two (n 1) | "names" => names | _ => wait
+  | "many" => many (n 1) (n 2) | "burst" => burst (n 1) | "alone" => alone (n 1) | "odd" => odd (arguments[1]?.getD "") | "levels" => levels (arguments[1]?.getD "") | "two" => two (n 1) | "names" => names | "actors" => actors (n 1) | "late" => late | _ => wait
 tsu function strange -> ok (order : Order, price : Decimal, why : reason, words : texts, below : Int, address : address) := ok ⟨7⟩ 12.50 .refused ["x", "y z"] (-5) ⟨.four 0x7f000001, 80⟩
 tsu function endOf (why : text) -> ok (text : text) := ok (why ++ "\n")
 tsu function third (id : nat, total : nat) -> ok (id : nat) apart := ok ((List.range (id % 50 * 1000)).foldl (fun a _ => a) id)
+tsu part actor (to : ends.to, who : nat, total : nat) -> never apart
+  first
+  repeat
+    count
+      | over => ends.send data=1
+          | ok | full | gone => finish
+    spoke
+    spoken
+    -- So that often nothing waits, and who writes goes to sleep just when the next line comes.
+    pause
+      | yes => afterMilliseconds milliseconds=1; sleepUntil
+-- Logs one line while the first thread sleeps.
+tsu part lateOne (to : ends.to) -> never apart
+  afterMilliseconds milliseconds=300
+  sleepUntil
+  spoke who=1 id=1
+  after seconds=20
+  sleepUntil
+  ends.send data=1
+    | ok | full | gone => finish
 tsu part every -> ok
   shop.order.looked id=1
   shop.order.accepted id=2
@@ -105,6 +129,30 @@ tsu main
           | over => log.exit status=0
         third id=id
         shop.order.accepted
+    | actors =>
+      split
+        | new => log.keep
+      ends.open
+      actor.spawn who=1
+      actor.spawn who=2
+      actor.spawn who=3
+      actor.spawn who=4
+      ends.receive
+      ends.receive
+      ends.receive
+      ends.receive
+      ends.close
+      metrics.page
+      print
+      log.exit status=0
+    | late =>
+      split
+        | new => log.keep
+      ends.open
+      lateOne.spawn
+      ends.receive
+      ends.close
+      exit status=0
     | wait =>
       split
         | new => log.keep
@@ -174,6 +222,13 @@ def order(d):
     c, _, out = piped(d, "many", n, 20, slow=.001); say(c == 0 and ids(out) == list(range(1, n + 1)), "the same with a slow reader", f"{c} {len(ids(out))}")
     c, _, out = piped(d, "two", 2000, 0); say(c == 0 and ids(out) == list(range(1, 2001)), "with jobs of other threads in between", f"{c} {len(ids(out))}")
     c, out = run(d, "alone", 5000); say(c == 0 and ids(out) == list(range(1, 5001)), "without `keep`, `exit` writes", f"{c} {len(ids(out))}")
+def actors(d):
+    n = 20000; r = subprocess.run([d + "/log", "actors", str(n)], capture_output=True, timeout=60); l = re.findall(rb" spoke spoke who=(\d) id=(\d+)\n", r.stdout)
+    say(r.returncode == 0 and r.stdout.count(b"\n") == len(l) == 4 * n and all([int(i) for w, i in l if int(w) == a] == list(range(1, n + 1)) for a in (1, 2, 3, 4)), "four actors log at once: all lines, and those of each in their order", f"{r.returncode} {len(l)}")
+    say(f"spoken_total {4 * n}\n".encode() in r.stderr, "and what they count is right", r.stderr[-300:])
+    for _ in range(3):
+        t = time.time(); p = subprocess.Popen([d + "/log", "late"], stdout=subprocess.PIPE); here, _, _ = select.select([p.stdout], [], [], 5); t = time.time() - t; p.kill(); p.wait(); p.stdout.close()
+        say(bool(here) and t < 2, "a line of an actor is written while the first thread sleeps", t)
 def lost(d):
     n = 50000; c, _, out = piped(d, "burst", n, 0, "most = 100000"); l = out.decode().splitlines(); there = ids(out); gap = [re.fullmatch(STAMP + r" warn  log\.lost .* lines=(\d+)", x) for x in l]; at = [i for i, m in enumerate(gap) if m]
     say(c == 0 and there == list(range(1, len(there) + 1)) and len(at) == 1 and len(there) + int(gap[at[0]][1]) == n and at[0] == len(there), "what is lost is counted, and said where it is missing", f"{c} {len(there)} {at} {l[-2:]}")
@@ -252,5 +307,5 @@ if __name__ == "__main__":
             if not ok or "warning" in out: print("FAIL builds", out); sys.exit(1)
         # They mostly wait, so they run together.
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            for j in [pool.submit(f, d) for f in (order, lost, stuck, nasty, levels, conf, renew, gone, short) if not sys.argv[1:] or f.__name__ in sys.argv[1:]]: j.result()
+            for j in [pool.submit(f, d) for f in (order, actors, lost, stuck, nasty, levels, conf, renew, gone, short) if not sys.argv[1:] or f.__name__ in sys.argv[1:]]: j.result()
     print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

@@ -453,11 +453,16 @@ def State.piece (s : State) (milliseconds : Nat) : ByteArray :=
 tsu cell state : State := {}
 /-- What stood in `.log.conf` when we last looked. -/
 tsu cell seen : bytes := .empty
+/-- How often there was something new for who waits: a line after there was none, or a piece that is written. They look at this and not at `state`, as all threads share what somebody waits for, and each use of that costs more. So `state` is only shared if something `apart` logs. -/
+tsu cell changes : nat := 0
 
 /-! ## What the parts of `tsu log` do -/
 
-/-- the key with which tasks tell `keep` and `exit` that something has changed. It is large, so that it is not one of the program -/
-tsu function changes -> ok (key : nat) := ok 0x6c6f67006c6f67
+tsu update stir -> ok of changes := ok (changes + 1)
+/-- **Say this first, then look at `state`, then wait with `stirred`.** What comes in between has changed the number, so it is not missed. -/
+tsu function soFar -> ok (since : nat) reads changes := ok changes
+tsu updateWhen stirred (since : nat) -> ok reads changes := if changes == since then wait else ok
+tsu updateWhenBy stirredBy (since : nat) -> ok reads changes := if changes == since then wait else ok
 tsu function on (name : text, level : nat) -> yes | no reads state := if (state.settings.least name).rank ≤ level then yes else no
 /-- the same for what libraries log -/
 tsu function onInLibrary (name : text, level : nat) -> yes | no reads state := if state.used && (state.settings.least name).rank ≤ level then yes else no
@@ -501,7 +506,7 @@ macro_rules
         $made:ident
         Tsunagi.clockMilliseconds
         Tsunagi.log.add
-          | first => Tsunagi.log.changes; Tsunagi.tell
+          | first => Tsunagi.log.stir
         return ok)
 
 /-! ## Who writes -/
@@ -537,10 +542,9 @@ tsu part step -> ok | failed | none | busy
     | none => return none
     | busy => return busy
   out
-    | failed => log.failed; changes; tell; return failed
+    | failed => log.failed; stir; return failed
   wrote
-  changes
-  tell
+  stir
   return ok
 
 /-! ## Settings: the file `.log.conf` in the directory where the program runs -/
@@ -589,14 +593,12 @@ tsu part keep -> never
   here
   split
     | new => watch
+  -- Not an actor: in the first thread this has its turn when the others wait, so what they logged meanwhile is one piece. Another thread would be there at once, and each line would cost a `write` and the way there.
   repeat
+    soFar
     step
       | ok => continue
-      | none | busy =>
-        changes
-        after seconds=60
-        waitTold
-          | told | timeout => continue
+      | none | busy => stirred
       -- What cannot be written now may be later, but not at once.
       | failed => afterMilliseconds milliseconds=100; sleepUntil
 
@@ -604,19 +606,19 @@ tsu part keep -> never
 tsu part exitWithin (status : nat, seconds : nat) -> never
   after deadline=last
   repeat
+    soFar
     isKept
       | no =>
         step
           | ok => continue
           | none | failed => Tsunagi.exit
-          | busy => changes; waitTold deadline=last
-              | told => continue
-              | timeout => Tsunagi.exit
+          | busy => stirredBy deadline=last
+              | ok => continue
+              | late => Tsunagi.exit
     idle
       | yes => Tsunagi.exit
-    changes
-    waitTold deadline=last
-      | timeout => Tsunagi.exit
+    stirredBy deadline=last
+      | late => Tsunagi.exit
 /-- ends the program when all lines are written, or after five seconds if nobody reads them -/
 tsu part exit (status : nat) -> never
   exitWithin seconds=5
