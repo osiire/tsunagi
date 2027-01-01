@@ -23,17 +23,13 @@ end Tsunagi.grpcServedDoor
 /-! `tls` for `grpc`. That a connection was cut off without a word is for it the same as any other failure: HTTP/2 itself says where a call ends. -/
 namespace Tsunagi.grpcSecureNet
 
-tsu part receiveOrTold (conn : secure, most : nat, key : nat, deadline : time) -> got (conn : secure, data : bytes) | told (conn : secure) | eof (conn : secure) | late (conn : secure) | failed (conn : handle, why : reason)
-  repeat
-    receive
-      | got => return got
-      | eof => return eof
-      | cut => tlsServer.brokenOff; return failed
-      | err => return failed
-    waitReadOrTold
-      | told => return told
-      | timeout => return late
-      | err => return failed
+tsu part receiveNow (conn : secure, most : nat) -> got (conn : secure, data : bytes) | again (conn : secure) | eof (conn : secure) | failed (conn : handle, why : reason)
+  receive
+    | again => return again
+    | eof => return eof
+    | cut => tlsServer.brokenOff; return failed
+    | err => return failed
+  return got
 tsu part receiveWhileSending (conn : unsentSecure, most : nat, deadline : time) -> sent (conn : secure) | got (conn : unsentSecure, data : bytes) | eof (conn : unsentSecure) | late (conn : unsentSecure) | failed (conn : handle, why : reason)
   tls.receiveWhileSending
     | sent => return sent

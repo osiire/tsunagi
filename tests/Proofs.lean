@@ -1,6 +1,7 @@
 import Tsunagi
 import Tsunagi.Run.Safe
 import TsunagiHttp
+import TsunagiGrpc
 import TsunagiOidc
 import TsunagiPostgres
 import TsunagiPostgres.TlsSettings
@@ -77,6 +78,7 @@ open Tsunagi Tsunagi.Core
 #print axioms redis.Link.value_first
 #print axioms redis.worthwhile_opened
 #print axioms redis.pauseFor_le
+#print axioms http2.Link.pull_idle
 #print axioms metrics.readLabel_labelChars
 #print axioms metrics.Family.change_fits
 

@@ -1,9 +1,7 @@
 module
 public import TsunagiGrpc.Hpack
 public import Std.Data.HashMap
-/-! HTTP/2 (RFC 9113) as gRPC needs it, without any connection: what came goes into `Link.feed`, and `Link.pull` says what to send. It is the same for both sides. There is one `Link` for each connection, and in it one `Stream` for each call.
-
-Whoever waits for something in a stream has its `ticket`. What changes puts such numbers into `bells`, and somebody has to tell them. -/
+/-! HTTP/2 (RFC 9113) as gRPC needs it, without any connection: what came goes into `Link.feed`, and `Link.pull` says what to send. It is the same for both sides. There is one `Link` for each connection, and in it one `Stream` for each call. -/
 
 @[expose] public section
 namespace Tsunagi.http2
@@ -57,7 +55,6 @@ def linkWindow : Nat := 1048576
 def headersMost : Nat := 16384
 
 structure Stream where
-  ticket : Nat
   /-- What the other side has begun with, and whether it has. -/
   headers : Headers := []
   heard : Bool := false
@@ -101,8 +98,6 @@ structure Link where
   server : Bool
   /-- What we call the other side, if we have called it. -/
   name : String := ""
-  /-- For `ticket`: no other link has the same. -/
-  key : Nat
   /-- What came and is no whole frame yet. -/
   came : ByteArray := .empty
   /-- The other side has said the first words, and then its settings. -/
@@ -141,15 +136,6 @@ structure Link where
   closed : Bool := false
   /-- New calls, the newest first. -/
   fresh : List Nat := []
-  bells : List Nat := []
-
-def ticketBase : Nat := 2305843009213693952
-/-- Whoever sends and takes for the link waits with this. -/
-def linkBell (key : Nat) : Nat := ticketBase + key * 4294967296
-/-- Whoever waits until the other side takes one more call waits with this. -/
-def slotBell (key : Nat) : Nat := linkBell key + 4294967295
-def Link.ticket (l : Link) (id : Nat) : Nat := linkBell l.key + id
-def Link.ring (l : Link) (id : Nat) : Link := { l with bells := l.ticket id :: l.bells }
 
 /-- Changes a stream, if it is there. It is taken out meanwhile, so that nothing large is copied. -/
 def Link.change (l : Link) (id : Nat) (f : Stream → Stream) : Link :=
@@ -164,7 +150,7 @@ def Link.forget (l : Link) (id : Nat) : Link := { l with dropped := (id :: l.dro
 /-- Breaks one call off. -/
 def Link.reset (l : Link) (id code : Nat) : Link :=
   let l := (l.change id fun s => { s with broken := s.broken.or (some code), out := .empty, sent := 0 }).forget id
-  { l with control := putFrame 3 0 id (put32 code .empty) l.control }.ring id
+  { l with control := putFrame 3 0 id (put32 code .empty) l.control }
 /-- Whether anybody still needs it. -/
 def Link.tidy (l : Link) (id : Nat) : Link := match l.streams[id]? with
   | some s =>
@@ -188,7 +174,7 @@ def settings (l : List (Nat × Nat)) : ByteArray := l.foldl (fun out (k, v) => p
 def Link.hello (l : Link) : Link :=
   let mine := settings ((if l.server then [(3, l.most)] else [(2, 0)]) ++ [(4, streamWindow), (6, headersMost)])
   { l with control := putFrame 8 0 0 (put32 (linkWindow - 65535) .empty) (putFrame 4 0 0 mine (if l.server then .empty else preface)) }
-def Link.start (server : Bool) (name : String) (key most : Nat) : Link := { server, name, key, most, begun := !server : Link }.hello
+def Link.start (server : Bool) (name : String) (most : Nat) : Link := { server, name, most, begun := !server : Link }.hello
 
 /-! ## Headers that make sense -/
 
@@ -229,7 +215,7 @@ def Link.allow (l : Link) (id messageMost : Nat) : Link := match l.streams[id]? 
 /-- No more comes for this call. -/
 def Link.ended (l : Link) (id : Nat) (trailers : Headers) : Link := match l.streams[id]? with
   | none => l
-  | some s => if s.length.any (· != s.got) then l.reset id fault.protocol else (l.change id ({ · with ended := true, trailers })).ring id
+  | some s => if s.length.any (· != s.got) then l.reset id fault.protocol else l.change id ({ · with ended := true, trailers })
 
 /-- What is in a frame without what is there only to hide its length. -/
 def unpadded (flags : Nat) (b : ByteArray) : Option ByteArray :=
@@ -256,9 +242,7 @@ def Link.data (l : Link) (id flags : Nat) (b : ByteArray) (messageMost now : Nat
       if b.size > s.window then l.reset id fault.flow else
       let keep := !s.left
       let l := l.change id fun s => { s with came := if keep then s.came ++ d else s.came, window := s.window - b.size, got := s.got + d.size }
-      let l := if flags % 2 == 1 then l.ended id [] else l.allow id messageMost
-      -- One that is too long never gets whole, and must be refused.
-      if (l.streams[id]?).any (fun s => s.whole || s.first.any (· > messageMost + 5)) then l.ring id else l
+      if flags % 2 == 1 then l.ended id [] else l.allow id messageMost
 
 /-- All headers of a block are there. -/
 def Link.headers (l : Link) (id : Nat) (last : Bool) (block : ByteArray) (now : Nat) : Link :=
@@ -280,7 +264,7 @@ def Link.headers (l : Link) (id : Nat) (last : Bool) (block : ByteArray) (now : 
         | none => l.reset id fault.protocol
         | some length =>
           let l := l.change id ({ · with heard := true, headers := h, length })
-          if last then l.ended id [] else l.ring id
+          if last then l.ended id [] else l
     | none =>
       if l.dropped.contains id then l else
       if !l.server then (if l.idle id then l.fail fault.protocol "an answer to nothing" else l) else
@@ -293,7 +277,7 @@ def Link.headers (l : Link) (id : Nat) (last : Bool) (block : ByteArray) (now : 
       | true, some length =>
         if last && length.any (· != 0) then refuse fault.protocol else
         if l.streams.size ≥ l.most then refuse fault.refused else
-        { l with streams := l.streams.insert id { ticket := l.ticket id, headers := h, heard := true, ended := last, length, room := l.peerWindow }, fresh := id :: l.fresh }
+        { l with streams := l.streams.insert id { headers := h, heard := true, ended := last, length, room := l.peerWindow }, fresh := id :: l.fresh }
       | _, _ => refuse fault.protocol
 
 /-- More headers of the same block. -/
@@ -303,7 +287,7 @@ def Link.more (l : Link) (id : Nat) (last : Bool) (block : ByteArray) (frames : 
 
 def Link.setting (l : Link) (k v : Nat) : Link := match k with
   | 2 => if v > 1 || (!l.server && v == 1) then l.fail fault.protocol "a wrong setting" else l
-  | 3 => if l.server then l else { l with most := v, bells := slotBell l.key :: l.bells }
+  | 3 => if l.server then l else { l with most := v }
   | 4 => if v > 2147483647 then l.fail fault.flow "a wrong setting" else
       let more : Int := v - l.peerWindow
       let ids := l.streams.toList.map (·.1)
@@ -334,7 +318,7 @@ def Link.frame (l : Link) (kind flags id : Nat) (b : ByteArray) (messageMost now
     if id == 0 || l.idle id then l.fail fault.protocol "breaks off no call" else
     if b.size != 4 then l.fail fault.size "a short frame" else
     let l := (l.change id fun s => { s with theirs := s.broken.isNone, broken := s.broken.or (some (at32 b 0)), out := .empty, sent := 0 }).annoyed now
-    if l.streams.contains id then (l.ring id).tidy id else l
+    l.tidy id
   | 4 =>
     if id != 0 then l.fail fault.protocol "settings for a call" else
     if flags % 2 == 1 then (if b.size == 0 then l else l.fail fault.size "a wrong frame") else
@@ -353,7 +337,7 @@ def Link.frame (l : Link) (kind flags id : Nat) (b : ByteArray) (messageMost now
     let last := at31 b 0
     let l := { l with gone := some last }
     if l.server then l else
-    l.streams.toList.foldl (fun l (id, _) => if id > last then (l.change id fun s => { s with broken := s.broken.or (some fault.refused) }).ring id else l) { l with bells := slotBell l.key :: l.bells }
+    l.streams.toList.foldl (fun l (id, _) => if id > last then l.change id fun s => { s with broken := s.broken.or (some fault.refused) } else l) l
   | 8 =>
     if b.size != 4 then l.fail fault.size "a wrong frame" else
     let n := at31 b 0
@@ -436,8 +420,6 @@ def Link.fill (most : Nat) : (fuel : Nat) → ByteArray → Link → ByteArray �
             if sent == s.out.size then { s with out := .empty, sent := 0, room := s.room - n }
             else if sent > 65536 && 2 * sent > s.out.size then { s with out := s.out.extract sent s.out.size, sent := 0, room := s.room - n }
             else { s with sent, room := s.room - n }
-          -- Whoever waits until there is less may go on.
-          let l := if before ≥ 65536 && before - n < 65536 then l.ring id else l
           if last then let (out, l) := end_ out none l; Link.fill most fuel out l
           else Link.fill most fuel out (l.queue id)
 
@@ -448,13 +430,41 @@ def Link.pull (l : Link) (most : Nat := 65536) : Option ByteArray × Link :=
   let (out, l) := if l.over.isSome then (control, l) else Link.fill most (l.busy.size + most / 8 + 2) control l
   if out.size == 0 then (if l.control.size == 0 then (none, l) else (some l.control, { l with control := .empty })) else (some out, l)
 
+/-- Whether `pull` has something to do. What stays in `busy` because the other side lets us send no more is nothing to do: that changes only when something comes. -/
+def Link.hasWork (l : Link) : Bool := l.control.size != 0 || match l.busy[0]? with
+  | none => false
+  | some id => l.room > 0 || match l.streams[id]? with | none => true | some s => s.waiting == 0 || s.broken.isSome || s.done
+/-- **Whoever waits while there is no work misses nothing.** -/
+theorem Link.pull_idle (l : Link) (most : Nat) (h : l.hasWork = false) : (l.pull most).1 = none := by
+  simp only [Link.hasWork, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at h
+  obtain ⟨empty, h⟩ := h
+  have still : (Link.fill most (l.busy.size + most / 8 + 2) l.control { l with control := .empty }).1 = l.control ∧
+      (Link.fill most (l.busy.size + most / 8 + 2) l.control { l with control := .empty }).2.control = .empty := by
+    rw [Link.fill]
+    split
+    · exact ⟨rfl, rfl⟩
+    · cases b : l.busy[0]? with
+      | none => simp
+      | some id =>
+        simp only [b] at h ⊢
+        cases t : l.streams[id]? with
+        | none => simp [t] at h
+        | some s =>
+          simp only [t, Bool.or_eq_false_iff, decide_eq_false_iff_not, Int.not_lt] at h
+          obtain ⟨room, ⟨some_, whole⟩, done⟩ := h
+          simp [Link.change, whole, done, some_, room]
+  simp only [Link.pull]
+  split
+  · simp [empty]
+  · simp [still.1, still.2, empty]
+
 /-! ## What the tasks of the program do -/
 
 /-- A new call to the other side. -/
 def Link.open (l : Link) (h : Headers) : Option (Nat × Link) :=
   if l.server || l.gone.isSome || l.leaving || l.over.isSome || l.streams.size ≥ l.most || l.next > 2000000000 then none else
   let id := l.next
-  some (id, { l with next := id + 2, control := putHeaders id false h l.control, streams := l.streams.insert id { ticket := l.ticket id, room := l.peerWindow } })
+  some (id, { l with next := id + 2, control := putHeaders id false h l.control, streams := l.streams.insert id { room := l.peerWindow } })
 /-- Something to send for a call. -/
 def Link.say (l : Link) (id : Nat) (b : ByteArray) : Link := (l.change id fun s => if s.broken.isSome || s.closing.isSome then s else { s with out := s.out ++ b }).queue id
 /-- And that was all. -/
@@ -470,28 +480,29 @@ def Link.close (l : Link) : Link :=
   let { streams, .. } := l
   -- Nobody knows of these yet, or any more.
   let streams := (l.fresh.foldl (·.erase ·) streams).filter fun _ s => !s.left
-  let bells := streams.toList.map (fun x => x.2.ticket) ++ l.bells
   let streams := streams.map fun _ s => s.lose l.server
-  { l with closed := true, over := l.over.or (some "it has ended"), control := .empty, busy := #[], fresh := [], bells, streams }
+  { l with closed := true, over := l.over.or (some "it has ended"), control := .empty, busy := #[], fresh := [], streams }
 
 inductive Message
   | ok (flag : UInt8) (data : ByteArray)
   /-- It is longer than allowed. -/
   | long (size : Nat)
-  /-- It is not there yet. -/
-  | wait
   /-- There is no other. -/
   | last
   /-- It ends in the middle. -/
   | cut
-/-- Takes the next message of a call. -/
+/-- Whether the next message is not there yet. One that is too long never gets whole, and must be refused. -/
+def Stream.waits (s : Stream) (messageMost : Nat) : Bool := !s.ended && match s.first with
+  | none => true
+  | some n => n ≤ messageMost + 5 && !s.whole
+/-- Takes the next message of a call. Ask `Stream.waits` before: of a part of a message this says `cut`. -/
 def Link.message (l : Link) (id messageMost : Nat) : Message × Link := match l.streams[id]? with
   | none => (.last, l)
   | some s => match s.first with
-    | none => (if !s.ended then .wait else if s.start == s.came.size then .last else .cut, l)
+    | none => (if s.start == s.came.size then .last else .cut, l)
     | some n =>
       if n > messageMost + 5 then (.long (n - 5), l) else
-      if !s.whole then (if s.ended then .cut else .wait, l) else
+      if !s.whole then (.cut, l) else
       let flag := s.came[s.start]!
       let data := s.came.extract (s.start + 5) (s.start + n)
       let l := l.change id fun s =>

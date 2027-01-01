@@ -84,8 +84,15 @@ def nuisance(d, port):
         c.s.close()
     c = Raw(port); c.call(1, message(b"")); got = c.frames(last(1)); check("400 clients that say nonsense", got[-1][:3] == (1, 5, 1) and p.poll() is None, got)
     # The end: what is there may finish, and nothing new begins.
+    # These two want an answer after 30 seconds, and go before: one breaks the call off, one the connection. Nobody works for them any more, or the server would not end in time.
+    for bye in (lambda c: c.send(frame(3, 0, 1, struct.pack(">I", 8))), lambda c: c.s.close()): w = Raw(port); w.call(1, message(b"\x0a\x04slow\x10\xb0\xea\x01")); w.frames(lambda k, *_: k == 4, 1); time.sleep(.2); bye(w)
+    h = Raw(port); h.call(1, message(b""), path="/grpc.health.v1.Health/Watch"); got = h.frames(lambda k, *_: k == 0); check("health: it works", got[-1][0] == 0 and got[-1][3].endswith(b"\x08\1"), got)
     c = Raw(port); c.send(frame(1, 4, 1, headers("/test.v1.Talk/Both")) + frame(0, 0, 1, message(b"\x0a\x01a"))); c.frames(lambda k, f, i, b: k == 0); p.send_signal(signal.SIGTERM); got = c.frames(lambda k, *_: k == 7); check("the client is told that the server ends", got[-1][0] == 7 and got[-1][3][:4] == b"\0\0\0\1", got)
-    c.send(frame(0, 1, 1, message(b"\x0a\x01b"))); got = c.frames(last(1)); check("and its call can still end", got[-1][:3] == (1, 5, 1) and any(x[0] == 0 and x[3].endswith(b"b") for x in got), got); check("then the server ends", p.wait(5) == 0)
+    got = h.frames(lambda k, *_: k == 0); check("health: it is about to end", got[-1][0] == 0 and got[-1][3].endswith(b"\x08\2"), got); h.s.close()
+    c.send(frame(0, 1, 1, message(b"\x0a\x01b"))); got = c.frames(last(1)); check("and its call can still end", got[-1][:3] == (1, 5, 1) and any(x[0] == 0 and x[3].endswith(b"b") for x in got), got)
+    try: code = p.wait(5)
+    except subprocess.TimeoutExpired: code = "late"
+    check("then the server ends", code == 0, code)
 
 def alpn(d, port):
     p = server(d, port, d + "/c.pem", d + "/k.pem")
