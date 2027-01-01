@@ -39,7 +39,7 @@ tsu function mode (arguments : texts) -> many (total : nat, seconds : nat) | bur
 tsu function strange -> ok (order : Order, price : Decimal, why : reason, words : texts, below : Int, address : address) := ok ⟨7⟩ 12.50 .refused ["x", "y z"] (-5) ⟨.four 0x7f000001, 80⟩
 tsu function endOf (why : text) -> ok (text : text) := ok (why ++ "\n")
 tsu function third (id : nat, total : nat) -> ok (id : nat) apart := ok ((List.range (id % 50 * 1000)).foldl (fun a _ => a) id)
-tsu part actor (to : ends.to, who : nat, total : nat) -> never apart
+tsu part actor (to : ends.to, who : nat, total : nat) -> never
   first
   repeat
     count
@@ -51,7 +51,7 @@ tsu part actor (to : ends.to, who : nat, total : nat) -> never apart
     pause
       | yes => afterMilliseconds milliseconds=1; sleepUntil
 -- Logs one line while the first thread sleeps.
-tsu part lateOne (to : ends.to) -> never apart
+tsu part lateOne (to : ends.to) -> never
   afterMilliseconds milliseconds=300
   sleepUntil
   spoke who=1 id=1
@@ -88,14 +88,12 @@ tsu main
           | over => log.exitWithin status=0 seconds=3
         shop.order.accepted
     | many =>
-      split
-        | new => log.keep
+      log.keep.spawn
       lines
       log.exitWithin status=0
-    -- Nothing waits meanwhile, so nobody can write.
+    -- It logs faster than anybody can write.
     | burst =>
-      split
-        | new => log.keep
+      log.keep.spawn
       first
       repeat
         count
@@ -121,8 +119,7 @@ tsu main
       log.exit status=3
     -- What another thread gives back is logged where it is taken.
     | two =>
-      split
-        | new => log.keep
+      log.keep.spawn
       first
       repeat
         count
@@ -130,8 +127,7 @@ tsu main
         third id=id
         shop.order.accepted
     | actors =>
-      split
-        | new => log.keep
+      log.keep.spawn
       ends.open
       actor.spawn who=1
       actor.spawn who=2
@@ -146,16 +142,14 @@ tsu main
       print
       log.exit status=0
     | late =>
-      split
-        | new => log.keep
+      log.keep.spawn
       ends.open
       lateOne.spawn
       ends.receive
       ends.close
       exit status=0
     | wait =>
-      split
-        | new => log.keep
+      log.keep.spawn
       repeat
         every
         after seconds=1
@@ -230,9 +224,16 @@ def actors(d):
         t = time.time(); p = subprocess.Popen([d + "/log", "late"], stdout=subprocess.PIPE); here, _, _ = select.select([p.stdout], [], [], 5); t = time.time() - t; p.kill(); p.wait(); p.stdout.close()
         say(bool(here) and t < 2, "a line of an actor is written while the first thread sleeps", t)
 def lost(d):
-    n = 50000; c, _, out = piped(d, "burst", n, 0, "most = 100000"); l = out.decode().splitlines(); there = ids(out); gap = [re.fullmatch(STAMP + r" warn  log\.lost .* lines=(\d+)", x) for x in l]; at = [i for i, m in enumerate(gap) if m]
-    say(c == 0 and there == list(range(1, len(there) + 1)) and len(at) == 1 and len(there) + int(gap[at[0]][1]) == n and at[0] == len(there), "what is lost is counted, and said where it is missing", f"{c} {len(there)} {at} {l[-2:]}")
-    say(90000 < sum(len(x) + 1 for x in l[:at[0]]) <= 100000 if at else False, "`most` is kept"); say(l[-1].endswith("shopping.broken broken"), "after that it goes on", l[-1])
+    # Without `keep` nobody writes meanwhile, so all that is missing is missing at one place.
+    n = 50000; c, _, out = piped(d, "alone", n, 0, "most = 100000"); l = out.decode().splitlines(); there = ids(out); gap = lambda x: re.fullmatch(STAMP + r" warn  log\.lost .* lines=(\d+)", x); at = [i for i, x in enumerate(l) if gap(x)]
+    say(c == 0 and there == list(range(1, len(there) + 1)) and len(at) == 1 and len(there) + int(gap(l[at[0]])[1]) == n and at[0] == len(there), "what is lost is counted, and said where it is missing", f"{c} {len(there)} {at} {l[-2:]}")
+    say(90000 < sum(len(x) + 1 for x in l[:at[0]]) <= 100000 if at else False, "`most` is kept")
+    # With it, another thread writes at the same time, and lines are missing wherever it was too slow.
+    c, _, out = piped(d, "burst", n, 0, "most = 100000"); l = out.decode().splitlines(); next_ = 1; right = True; gaps = 0
+    for x in l[:-1]:
+        if g := gap(x): next_ += int(g[1]); gaps += 1
+        else: right = right and f"id={next_}" in x; next_ += 1
+    say(c == 0 and right and gaps > 0 and next_ == n + 1, "the same while it is written: each gap is just where it is said", f"{c} {right} {gaps} {next_}"); say(l[-1].endswith("shopping.broken broken"), "after that it goes on", l[-1])
 def stuck(d):
     c, t, _ = piped(d, "many", 20000, 2, nobody=True); say(c == 0 and 2 <= t < 5, "nobody reads: `exit` ends when its time is over", f"{c} {t}")
     c, t, out = piped(d, "many", 600000, 10, nonblock=True, late=.3)

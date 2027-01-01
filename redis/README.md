@@ -46,10 +46,8 @@ tsu main
   environment name="REDIS_PASSWORD" text=password
     | missing => print text="REDIS_PASSWORD is not set\n"; exit status=2
   here
-  split
-    | new => listener
-  split
-    | new => teller
+  listener.spawn
+  teller.spawn
   redis.stay
     | closed => exit status=0
     | refused => because; print; exit status=1

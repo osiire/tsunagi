@@ -58,7 +58,7 @@ tsu part one (conn : connection) -> done
   http.answerWith seconds=5
     | done | failed => return done
 
-/-- answers at this address to `GET /metrics`, as long as the program runs. It is for a task of its own (`split`), and it is there until the very end, also while `http.drain` waits. It answers one after the other, and without TLS. `failed`: the address cannot be had, for example since another program has it -/
+/-- answers at this address to `GET /metrics`, as long as the program runs. It is for a task of its own, and it is there until the very end, also while `http.drain` waits. It answers one after the other, and without TLS. `failed`: the address cannot be had, for example since another program has it -/
 tsu part keep (address : address) -> failed (why : reason)
   metrics.begin
   net.listenAt

@@ -31,8 +31,6 @@ inductive Step (T : Types) (s : Sig)
   | serve (listener : Handle) (most : Nat) (key : Option Nat) (connection : Handle → Did T s) (after_ : Ending → Did T s)
   /-- Wants to know how many tasks began with a connection. -/
   | count (d : Nat → Did T s)
-  /-- A second task begins. -/
-  | split (here new : Did T s)
   | finish
   | exit (status : UInt8)
 
@@ -283,7 +281,6 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
   | _, .tell, (key, _) => return .tell key ⟨0, ()⟩
   | _, .waitTold, (key, t, _) => return .listen t.ms key ⟨1, ()⟩ ⟨0, ()⟩ ⟨1, ()⟩
   | _, .sleepUntil, (t, _) => return .wait t.ms ⟨0, ()⟩ ⟨0, ()⟩
-  | _, .split, _ => return .split ⟨0, ()⟩ ⟨1, ()⟩
   | _, .after, (seconds, _) => do
     match ← Call.now.ask with
     | .ok now => return .did ⟨0, ⟨now + 1000 * seconds⟩, ()⟩
@@ -703,8 +700,6 @@ def Step.good {s : Sig} (a : Act s) (bases : List Res) (busy : Bool) (k : Kernel
   | .serve listener _ _ connection err => (a.forks = true ∧ a.wholeTask = true) ∧ busy = false ∧ listener.known = true ∧ (∀ why, (err why).good bases k old k' ∧ (err why).env.fds = [listener.fd]) ∧
       Holds bases k' .listener listener ∧
       ∀ c, (connection c).env.fds = [c.fd] ∧ ∀ φ : Res → Handle → Prop, φ .connection c → (connection c).env.all φ
-  | .split here new => (a.forks = true ∧ a.wholeTask = true) ∧ old = [] ∧ k' = k ∧ (here.env.fds = [] ∧ here.env.all (Holds bases k)) ∧
-      new.env.fds = [] ∧ new.env.all (Holds bases k)
   | .finish => (s.outs.isEmpty = true ∧ a.wholeTask = true) ∧ old = [] ∧ k' = k
   | .exit _ => True
 
@@ -1305,7 +1300,6 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     · split <;> exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
   case waitTold => exact ⟨good_same once rfl trivial, good_same once rfl trivial, good_same once rfl trivial⟩
   case sleepUntil => exact ⟨good_same once rfl trivial, good_same once rfl trivial⟩
-  case split => exact ⟨⟨rfl, rfl⟩, rfl, rfl, ⟨rfl, trivial⟩, rfl, trivial⟩
   case nameSettings =>
     simp only [perform.eq_def, Talk.safe_bind']
     refine Talk.safe_mono (readAll_safe _ _) fun _ k' h => ?_

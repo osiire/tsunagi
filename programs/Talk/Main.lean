@@ -25,6 +25,30 @@ tsu part untilStopped -> over
       | again | reload => continue
       | err | stop => close it=signals; return over
 
+tsu part calls.stopper -> never
+  untilStopped
+  tell key=9
+  -- Calls that are there have ten seconds to end.
+  grpc.drain seconds=10
+    | done | late => exit status=0
+tsu part calls.one -> ok
+  grpc.takeCall
+    | none => return ok
+  talk.answer
+  return ok
+/-- Each call has a task of its own. -/
+tsu part calls.taker -> never
+  repeat
+    grpc.waitCall
+    calls.one.spawn
+tsu use calls as callsTls with grpc as grpcTls, talk as talkTls
+
+/-- `calls.stopper` ends the program, and `main` waits for that: if it were over, the program would be too. -/
+tsu part rest -> never
+  repeat
+    after seconds=3600
+    sleepUntil
+
 tsu main (outside : outside)
   arguments
     | err => exit status=1
@@ -43,55 +67,23 @@ tsu main (outside : outside)
         | bad => print text="certificate and key do not fit\n"; exit status=2
       talkTls.names
       grpcTls.serveNames
-      split
-        | new =>
-          -- Calls that are there have ten seconds to end.
-          untilStopped
-          tell key=9
-          grpcTls.drain seconds=10
-            | done | late => exit status=0
-      split
-        | new =>
-          repeat
-            grpcTls.waitCall
-            -- Each call has a task of its own.
-            split
-              | new =>
-                grpcTls.takeCall
-                  | none => finish
-                talkTls.answer
-                finish
+      callsTls.stopper.spawn
+      callsTls.taker.spawn
       net.listenOn
         | failed => print text="the port is in use\n"; exit status=1
       serveOrTold most=1000 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; exit status=1
       grpcTls.serveSecure
       finish
   talk.names
   grpc.serveNames
-  split
-    | new =>
-      -- Calls that are there have ten seconds to end.
-      untilStopped
-      tell key=9
-      grpc.drain seconds=10
-        | done | late => exit status=0
-  split
-    | new =>
-      repeat
-        grpc.waitCall
-        -- Each call has a task of its own.
-        split
-          | new =>
-            grpc.takeCall
-              | none => finish
-            talk.answer
-            finish
+  calls.stopper.spawn
+  calls.taker.spawn
   net.listenOn
     | failed => print text="the port is in use\n"; exit status=1
   serveOrTold most=1000 key=9
-    | told => close it=socket; finish
+    | told => close it=socket; rest
     | err => close it=socket; exit status=1
   grpc.serveOn
   finish

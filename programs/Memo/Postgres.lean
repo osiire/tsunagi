@@ -122,9 +122,7 @@ tsu use app as tableApp with memoFile as memoTable
 tsu use app as safeTableApp with memoFile as memoTable, http as https, connection as served
 
 tsu logged main (outside : outside)
-  split
-    | new =>
-      untilStopped
+  untilStopped.spawn
   memoTable.open_
     | failed => giveUp
   tlsFiles.load
@@ -134,20 +132,18 @@ tsu logged main (outside : outside)
       startOn
         | failed => giveUp
       serveOrTold most=200 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; reasonText text=why; giveUp
       tableApp.client
       finish
     | tls =>
-      split
-        | new =>
-          tlsFiles.renew
+      tlsFiles.renew.spawn
       overTls
       startOn
         | failed => giveUp
       memo.secured library=version
       serveOrTold most=200 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; reasonText text=why; giveUp
       tlsServer.currentIdentity
         | missing => close it=conn; finish

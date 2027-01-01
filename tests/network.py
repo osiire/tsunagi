@@ -6,29 +6,29 @@ PROGRAM = '''tsu cell ticks : nat := 0
 tsu function tick -> ok writes ticks := ok (ticks + 1)
 tsu function report (address : address) -> ok (data : bytes) reads ticks := ok s!"{address.text} {ticks}\\n".toUTF8
 tsu function reply (address : address, data : bytes) -> ok (data : bytes) := ok (s!"{address.text} {data.size} ".toUTF8 ++ data.extract 0 9)
+tsu part ticker -> never
+  repeat
+    afterMilliseconds milliseconds=100
+    sleepUntil
+    tick
+tsu part answerer -> never
+  openUdp
+    | err => exit status=1
+  bindUdp port=PORT
+    | err => close it=udp; exit status=1
+  repeat
+    after seconds=1000000
+    waitRead conn=udp
+      | timeout | err => close it=udp; exit status=1
+    receiveFrom
+      | again => continue
+      | err => close it=udp; exit status=1
+    reply
+    sendTo
+      | ok | again | err => continue
 tsu main
-  split
-    | new =>
-      repeat
-        afterMilliseconds milliseconds=100
-        sleepUntil
-        tick
-  split
-    | new =>
-      openUdp
-        | err => exit status=1
-      bindUdp port=PORT
-        | err => close it=udp; exit status=1
-      repeat
-        after seconds=1000000
-        waitRead conn=udp
-          | timeout | err => close it=udp; exit status=1
-        receiveFrom
-          | again => continue
-          | err => close it=udp; exit status=1
-        reply
-        sendTo
-          | ok | again | err => continue
+  ticker.spawn
+  answerer.spawn
   socket
     | err => exit status=1
   reuse
@@ -84,8 +84,7 @@ tsu main
     | one =>
       address
         | bad => exit status=2
-      split
-        | new => hear
+      hear.spawn
       net.listenAt
         | failed => sayWhy; exit status=1
     | all =>

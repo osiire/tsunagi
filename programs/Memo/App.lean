@@ -37,6 +37,12 @@ tsu part untilStopped -> never
     | late => memo.leaves
   log.exit status=0
 
+/-- `untilStopped` ends the program, and `main` waits for that: if it were over, the program would be too. -/
+tsu part rest -> never
+  repeat
+    after seconds=3600
+    sleepUntil
+
 /-- `foreign`: another site made the browser send this -/
 tsu function route (request : http.Request, scheme : text) -> look (view : View) | post (action : text) | style | nowhere | foreign | bad :=
   let r := request

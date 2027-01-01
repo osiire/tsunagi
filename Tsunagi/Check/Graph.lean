@@ -152,9 +152,6 @@ inductive Act : Sig → Type
   | waitTold : Act ⟨[v "key" .nat, v "deadline" .time], [("told", []), ("timeout", [])]⟩
   /-- Only waits. The other tasks go on. -/
   | sleepUntil : Act ⟨[v "deadline" .time], [("ok", [])]⟩
-  /-- A second task begins at `new`, and this one goes on at `here`. Values that are there go to both. Nothing may
-  be open. -/
-  | split : Act ⟨[], [("here", []), ("new", [])]⟩
   /-- The moment in so many seconds. -/
   | after : Act ⟨[v "seconds" .nat], [("ok", [v "deadline" .time])]⟩
   | afterMilliseconds : Act ⟨[v "milliseconds" .nat], [("ok", [v "deadline" .time])]⟩
@@ -342,7 +339,7 @@ inductive Act : Sig → Type
   | exit : Act ⟨[v "status" .nat], []⟩
 
 /-- Whether another task begins at the first outcome. It gets no resources but those of the outcome. -/
-def Act.forks {s : Sig} : Act s → Bool | .serve | .serveOrTold | .split => true | _ => false
+def Act.forks {s : Sig} : Act s → Bool | .serve | .serveOrTold => true | _ => false
 
 /-- These concern the whole task and not only the part that they are in: they never come back to it. With
 `exit` the kernel closes all. -/
@@ -363,7 +360,7 @@ def acts : List (String × Sigma Act) :=
    ("loadFile", ⟨_, .loadFile⟩), ("loadFile", ⟨_, .loadAt⟩), ("saveFile", ⟨_, .saveFile⟩), ("saveFile", ⟨_, .saveAt false⟩),
    ("saveToDisk", ⟨_, .saveToDisk⟩), ("saveToDisk", ⟨_, .saveAt true⟩), ("clock", ⟨_, .clock⟩), ("clockMilliseconds", ⟨_, .clockMilliseconds⟩), ("moment", ⟨_, .moment⟩), ("print", ⟨_, .print⟩), ("finish", ⟨_, .finish⟩),
    ("exit", ⟨_, .exit⟩), ("tell", ⟨_, .tell⟩),
-   ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("split", ⟨_, .split⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
+   ("waitTold", ⟨_, .waitTold⟩), ("sleepUntil", ⟨_, .sleepUntil⟩), ("afterMilliseconds", ⟨_, .afterMilliseconds⟩),
    ("now", ⟨_, .now⟩), ("elapsed", ⟨_, .elapsed⟩), ("isOver", ⟨_, .isOver⟩), ("write", ⟨_, .write⟩), ("write", ⟨_, .writeData⟩), ("openInput", ⟨_, .openInput⟩), ("receive", ⟨_, .receiveInput⟩), ("send", ⟨_, .sendOutput⟩),
    ("sendRest", ⟨_, .sendRestOutput⟩), ("arguments", ⟨_, .arguments⟩), ("environment", ⟨_, .environment⟩), ("nameSettings", ⟨_, .nameSettings⟩), ("random", ⟨_, .random⟩),
    ("openSignals", ⟨_, .openSignals⟩), ("nextSignal", ⟨_, .nextSignal⟩), ("listDirectory", ⟨_, .listDirectory .below⟩), ("listDirectory", ⟨_, .listDirectory .anywhere⟩),
@@ -763,10 +760,12 @@ structure Prog (T : Types) where
   far : Bool
   /-- Else the main graph needs nothing, and it has no exits. -/
   plain : world.sigs[main] = mainSig far
-  /-- How many threads there are for what is done `apart`. With 0, it is done by the first one. -/
+  /-- How many threads there are besides the first one. With 0, it does all. -/
   threads : Nat := 0
   /-- Which cells other threads use too, by their place in `world.cells`. -/
   common : List Bool := []
+  /-- Which parts go on in the first thread when somebody spawns them, by their place in `world.sigs`. -/
+  stays : Array Bool := #[]
 
 /-- **From node to node, nothing open is lost or doubled**: what an operation took and what was left are
 all that was there, and the next node has exactly the results and what was left. -/

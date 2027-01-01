@@ -91,12 +91,9 @@ tsu logged main
     | bad => log.cannotStart; log.exit status=2
   mode
     | times =>
-      split
-        | new => often.keep
-      split
-        | new => shop.rare.keep
-      split
-        | new => store.rare.keep
+      often.keep.spawn
+      shop.rare.keep.spawn
+      store.rare.keep.spawn
       afterMilliseconds milliseconds=300
       sleepUntil
       store.rare.runNow
@@ -104,8 +101,7 @@ tsu logged main
       sleepUntil
       log.exit status=0
     | drain =>
-      split
-        | new => slow.keep
+      slow.keep.spawn
       afterMilliseconds milliseconds=5000
       sleepUntil
       schedule.drain seconds=5
@@ -115,8 +111,7 @@ tsu logged main
       over jobs=0
       log.exit status=0
     | late =>
-      split
-        | new => slow.keep
+      slow.keep.spawn
       slow.runNow
       afterMilliseconds milliseconds=200
       sleepUntil

@@ -56,19 +56,20 @@ tsu part one (call : grpc.call) -> done
   grpc.reply
   return done
 
+tsu part answer -> ok
+  grpc.takeCall
+    | none => return ok
+  Talk.which
+    | One => one; return ok
+    | Many | Collect | Both | other => grpc.noMethod; grpc.finish; return ok
+/-- Each call has a task of its own. -/
+tsu part calls -> never
+  repeat
+    grpc.waitCall
+    answer.spawn
+
 tsu main
-  split
-    | new =>
-      repeat
-        grpc.waitCall
-        split
-          | new =>
-            -- Each call has a task of its own.
-            grpc.takeCall
-              | none => finish
-            Talk.which
-              | One => one; finish
-              | Many | Collect | Both | other => grpc.noMethod; grpc.finish; finish
+  calls.spawn
   net.listenOn port=18209
     | failed => print text="the port is in use\n"; exit status=1
   serve most=1000
@@ -114,10 +115,8 @@ The time that a client gives (`grpc-timeout`) is kept: when it is over, the clie
 
     tsu main
       there
-      split
-        | new => grpc.keep; finish
-      split
-        | new => grpc.keep; finish
+      grpc.keep.spawn
+      grpc.keep.spawn
       ann
       Talk.One seconds=5
         | failed => why; print; exit status=1

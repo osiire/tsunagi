@@ -90,8 +90,8 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   let mine := (sigs.filter (·.1 == n.op)).map (·.2)
   if mine.isEmpty then throw s!"there is no operation '{n.op}'"
   let part := (n.op.dropEnd ".spawn".length).toString
-  if n.op.endsWith ".spawn" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
-    throw s!"'{part}' can give something open, and with '{n.op}' nobody would get it. Take '{part}.begin' and '{part}.await'"
+  if n.op.endsWith ".spawn" && comesOpen sigs part then
+    throw s!"'{part}' can give something open, and with '{n.op}' nobody would get it. {if sigs.any (·.1 == part ++ ".begin") then s!"Take '{part}.begin' and '{part}.await'" else s!"Close it in '{part}'"}"
   let part := (n.op.dropEnd ".forget".length).toString
   if n.op.endsWith ".forget" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
     throw s!"'{part}' can give something open, so nobody may forget it. Take '{part}.await'"

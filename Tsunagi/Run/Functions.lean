@@ -76,7 +76,6 @@ def act {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Run P s :=
     | .tell key d => .stop (.tell key) w fun _ w => .done (.ok (w, d))
     | .count d => .stop .count w fun n w => .done (.ok (w, d n))
     | .serve listener most key c e => .stop (.serve listener most key) w fun x w => .done (.ok (w, match x with | .inl x => c x | .inr x => e x))
-    | .split a b => .stop .split w fun x w => .done (.ok (w, if x then a else b))
     | .finish => .stop .finish w fun x => x.elim
     | .exit status => .stop (.exit status) w fun x => x.elim
 /-- Another thread does it, or `here` if there is none. -/
@@ -173,7 +172,6 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .tell key a) => .stop (.tell key) { w with all } fun _ w => on w a
   | (all, .count a) => .stop .count { w with all } fun n w => on w (a n)
   | (all, .serve listener most key c e) => .stop (.serve listener most key) { w with all } fun x w => on w (match x with | .inl x => c x | .inr x => e x)
-  | (all, .split a b) => .stop .split { w with all } fun x w => on w (if x then a else b)
   | (all, .apart job back here) => .stop (.apart job) { w with all } fun x w => on w (match x with | .inl d => back d | .inr () => here)
   | (all, .begin job a) => .stop (.begin job) { w with all } fun _ w => on w a
   | (all, .await id part back) => .stop (.await id part) { w with all } fun d w => on w (back d)
@@ -612,7 +610,6 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | tell key a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.tell key) (fun _ => a) h
         | count a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .count a h
         | serve l m k c e => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.serve l m k) (fun x => match x with | .inl x => c x | .inr x => e x) h
-        | split a b => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .split (fun x => if x then a else b) h
         | apart job back here => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.apart job) (fun x => match x with | .inl d => back d | .inr () => here) h
         | begin job a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.begin job) (fun _ => a) h
         | await id part back => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.await id part) back h

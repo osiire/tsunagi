@@ -22,8 +22,7 @@ tsu part watch (stay : nat) -> never
     | yes => blockedText; print; rmq.leave; finish
     | no => rmq.leave; finish
 tsu part go (server : rmq.Server, stay : nat) -> never
-  split
-    | new => watch
+  watch.spawn
   rmq.session
     | closed => print text="closed\n"; exit status=0
     | refused => refusedText; print; exit status=3

@@ -63,8 +63,7 @@ tsu main (outside : outside)
     | bad => print text="limited SECONDS PROGRAM [ARGUMENT...]\n"; exit status=125
   findProgram name=program
     | missing => print text="there is no such program\n"; exit status=127
-  split
-    | new => feed; finish
+  feed.spawn
   start
     | missing => print text="there is no such program\n"; exit status=127
     | err => reasonText; print; print text="\n"; exit status=126

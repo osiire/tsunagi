@@ -53,6 +53,13 @@ tsu part client (conn : served) -> done
       | over => elapsed; httpMetrics.answered route="/"; return done
     elapsed
     httpMetrics.answered route="/"
+tsu part forPrometheus -> never
+  address text="127.0.0.1:%d"
+    | bad => exit status=3
+  httpMetrics.keep
+  reasonText
+  print
+  exit status=4
 tsu main
   metrics.limitLabels most=20
   nasty
@@ -70,14 +77,7 @@ tsu main
     next
       | done => break
     shop.many
-  split
-    | new =>
-      address text="127.0.0.1:%d"
-        | bad => exit status=3
-      httpMetrics.keep
-      reasonText
-      print
-      exit status=4
+  forPrometheus.spawn
   harden
     | err => exit status=1
   after seconds=1
@@ -85,7 +85,9 @@ tsu main
   confine
     | err => print text="no confine\\n"; exit status=5
   print text="confined\\n"
-  finish
+  repeat
+    after seconds=3600
+    sleepUntil
 """
 with tempfile.TemporaryDirectory() as d:
     ps = []

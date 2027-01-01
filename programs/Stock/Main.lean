@@ -118,8 +118,7 @@ tsu logged main (outside : outside)
     | missing => stock.unset; log.exit status=2
   serverAt
     | bad => stock.unset; log.exit status=2
-  split
-    | new => untilStopped
+  untilStopped.spawn
   -- One for each worker, and one for the sender.
   postgresSettings.setUp most=9 answer=16777216
     | failed => stock.failed; log.exit status=2
@@ -127,18 +126,15 @@ tsu logged main (outside : outside)
   setting.poolRun seconds=10
     | none | lost | unknown | failed => stock.failed; log.exit status=1
     | refused => whyOf; stock.failed; log.exit status=1
-  split
-    | new => watcher
-  split
-    | new => sender
+  watcher.spawn
+  sender.spawn
   -- Eight orders at once.
   first
   repeat
     next
       | none => break
       | more =>
-        split
-          | new => worker
+        worker.spawn
         continue
   rmq.stay
     | closed => log.exit status=0

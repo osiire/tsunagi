@@ -87,7 +87,8 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
 - `return done` leaves the part, and hands over the things that `done` names in its type. `repeat` begins again at its end; `break` and `continue` work as usual.
 - `tsu main` has no type, but it can ask for the right to touch files anywhere: `tsu main (outside : outside)`. A task ends with `finish`, the program with `exit status=1`. `serve` begins a task for every connection, in their order; a task runs until it waits. `serveOrTold most=100 key=9` does the same, but goes on at `told` with the `socket` after somebody has said `tell key=9`, so that nobody new comes in while the program ends. `serving` says how many of those tasks are still there. `http.drain` does the waiting.
 - Tasks wake each other with `tell key=0`: it wakes all that wait in `waitReadOrTold key=0`, which ends with `ready`, `told` or `timeout`. It works for all that `waitRead` works for. Over TLS something may be there already, so `receive` first; `net.receiveOrTold` and `tlsServer.receiveOrTold` do both. A task that does not wait at that moment does not hear it. So put what there is to say into a cell first, then `tell`; and look at the cell first, then wait. Between the two no other task runs. Do not lend a connection to other tasks so that they can send on it: let each task send to its own client. `programs/Chat/Main.lean` is an example.
-- `split` begins a second task at its outcome `new`, and the first goes on at `here`. Nothing may be open there. To give something open to another task, put it into a pool and `tell`. `sleepUntil` and `waitTold` only wait.
+- `watcher.spawn` begins the part `watcher` as a task of its own, and goes on at once: see `Actors` below. What the part needs is written as for a call, and what is open in that goes with it. `sleepUntil` and `waitTold` only wait.
+- **The program is over when `main` is, and all tasks that `serve` has begun.** Spawned tasks do not hold it up: they end with it, wherever they are, and then the status is 0. So if a spawned task is what the program is there for, let `main` wait for it.
 - A wait ends with `ready` if there is something, even when its time is over. So a stream that never pauses never leads to `timeout`. If the whole must end in time, ask `isOver` too.
 - Other parts call it by its name: `sendAll data=piece seconds=10`. Parts cannot call themselves.
 - A part that goes on for ever, or ends the task or the program, says `-> never`: `tsu part keep -> never`. Then nothing comes after a call of it, as with `finish` and `exit`, and nothing may be open there. Only `main` and other such parts can call it, since the caller of any other part may hold something open.
@@ -102,9 +103,9 @@ In Lean, `nat` is `Nat`, `text` `String`, `bytes` `ByteArray`, `path` `{ b : Byt
         | err => return failed
       return done
 
-All tasks run in one thread. What takes long there holds up the others: a calculation, a disk, a program that reads slowly what we `write`. With `apart` after the outcomes, another thread does it. It is called like any other, `shrink` or `store name=".data"`, and the task waits for the outcome while other tasks go on.
+The tasks of `serve` run in one thread, the first one, and `main` with them. What takes long there holds up the others: a calculation, a disk, a program that reads slowly what we `write`. With `apart` after the outcomes, another thread does it. It is called like any other, `shrink` or `store name=".data"`, and the task waits for the outcome while other tasks go on.
 
-- Four threads are started with the program, if anything in it is `apart`, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
+- Four threads are started with the program, if anything in it is `apart` or spawned and can go there, and used again and again. `tsu threads 8` says another number. If all are busy, the next ones wait in their order.
 - What is open can go to another thread and come back, `tsu part talk (conn : connection) -> ok (conn : connection) | gone apart`. While it is there, nobody here has it. It goes as it is, also in the middle: what one thread has begun to send as `unsent`, another can send to its end.
 - These can go: connections of all kinds, also with TLS, `file data input output unsentOutput child udp notices`, and the states that libraries make of them. These cannot: `socket bound listener signals terminal screen`, a future, and `handle`, since nobody there would know what it is. So a part that fails closes the connection itself and gives only `why`.
 - A part there can also open files, connections and programs of its own, and wait for them. Its thread takes other work meanwhile, but the part goes on in that same thread. So if that calculates for long just then, the part has to wait for it. `write` and a slow disk still keep the whole thread. So do the waiting for clients here, and give away only what takes long. `tlsServer.agreeApart` in `Tsunagi/Tls.lean` is an example: one step of the agreement at a time goes to another thread.
@@ -142,7 +143,7 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
     tsu function asksTotal (reply : answers.to) -> ok (data : Ask) := ok (.total reply)
 
     /-- An actor: it alone knows the total. -/
-    tsu part counter (inbox : asks.inbox, total : nat) -> never apart
+    tsu part counter (inbox : asks.inbox, total : nat) -> never
       repeat
         asks.receive
         read
@@ -170,12 +171,13 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
 - `asks.inbox` is something open, like a connection: one task has it, and on every way it is handed on or closed with `asks.close`. `asks.to` is a plain value. It can be copied, lie in a cell and be sent itself, so that somebody can answer. In a Lean type its name is `To`. Do not make one up: if something of another kind comes into an inbox, the program ends with an error.
 - `asks.send` never waits, and all three outcomes must be handled: `ok`, `full` if there is no room, and `gone` if the inbox was closed. `ok` says that it lies there, not that somebody has read it. What one task sends to one inbox arrives in that order.
 - `asks.receive` gives `data`. If there is nothing, the task sleeps and its thread does other work. It waits without a limit. `asks.receiveBy deadline=end` has the outcomes `got` and `late`.
-- `counter.spawn` begins a part as a task of its own. The part must be `apart`, and what it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never apart` is the usual kind.
-- Which thread does it is not yours to choose, and changes: an actor that slept in `receive` goes on in whichever thread has time. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others.
-- It stays in its thread while it waits for a connection or a time, in `receiveBy`, while it holds a future, and in a `receive` within a part that a program of `tsu functions` calls from its first thread. All tasks that begin in the first thread stay there. This changes nothing in what the program does, only how well the threads are used.
-- An actor can use cells, `metrics` and the log. As in all that is `apart`, there are no pools and no `tell`, and it cannot end the program.
+- `counter.spawn` begins a part as a task of its own. Any part will do but `main`. What it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never` is the usual kind.
+- **Which thread does it is not yours to choose**, and changes: an actor that slept in `receive` goes on in whichever thread has time. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others. It stays in its thread while it waits for a connection or a time, in `receiveBy`, and in a `receive` within a part that a program of `tsu functions` calls from its first thread.
+- Some things only the first thread has: pools, `tell` and what waits for it, `serve`, signals, the terminal, `exit`, and what concerns the whole process, such as `confine`. A part that uses one of them, however deep, stays in the first thread when it is spawned, with `main` and all that `serve` begins. That is found out when the program is built, and `tsu help counter.spawn` says where the part goes on, and why. Tasks of the first thread share it: there a long calculation holds up all others.
+- **Another task may come in between any two uses of a cell**, if they are in different threads. So look at a cell and change it in one `tsu update`, and not in two steps.
+- An actor can use cells, `metrics` and the log.
 - An inbox is for work and for news, and a cell for what is so now. If all want to know the same number, put it into a cell, and do not ask an actor for it. Who has to wait until it is as they need it takes `tsu updateWhen`.
-- **Actors do not keep the program alive.** It ends when the tasks of the first thread are over, or with `exit`, whatever still lies in an inbox. To wait for an actor, let it send you an answer.
+- **Actors do not keep the program alive**, as no spawned task does, whatever still lies in an inbox. To wait for an actor, let it send you an answer.
 - Two actors that wait for each other wait for ever, and nothing tells you. Where that could be, use `receiveBy`. If one does not get on, its inbox runs `full`: decide there what is to happen.
 
 ## Logging
@@ -197,9 +199,9 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
 
 - The part takes its values as any other does, `shop.order.accepted id=n`. One that is missing or has another type is an error at that line. The name in the line is that of the namespace and its own, also in a copy that `tsu use` has made. The levels are `trace debug info warn error`.
 - A value can be a `nat`, a `text`, an `address`, a `reason`, `Int`, `Bool`, `Decimal`, a `json.Value`, and a list or an `Option` of these. For a type of your own say how it looks: `instance : log.Shown Order := ⟨fun o => o.number⟩`. There is none for `bytes`. Do not log what is secret: nobody notices.
-- Lines go to the standard output, in the order in which they were logged. So a program whose output is for others to read should not log. To log never waits. `tsu logged main` is `tsu main` with two things before it: `log.load`, and `log.keep` in a task of its own (`split`), which writes the lines with one of the other threads, so a slow reader holds up nobody. If there is a mistake in the settings, it logs that and ends with the status 2. In a plain `tsu main` you can do both yourself. Without `keep` all lines wait for `log.exit`.
-- End the program with `log.exit`, which writes what still waits, but does not wait longer than five seconds for `keep`. `log.exitWithin status=0 seconds=20` has another time. Nothing comes after either of them, as with `exit`. What waits is lost with a plain `exit`. As `keep` never ends, the program does not end by itself.
-- If more waits than `most` bytes, new lines are thrown away until the next piece is written. Then a line `log.lost` stands at that place and says how many there were. After an error while writing, `log.unsure` says how many may be missing. A task that logs and never waits lets nobody write meanwhile.
+- Lines go to the standard output, in the order in which they were logged. So a program whose output is for others to read should not log. To log never waits. `tsu logged main` is `tsu main` with two things before it: `log.load`, and `log.keep.spawn`, a task that writes the lines, so a slow reader holds up nobody. If there is a mistake in the settings, it logs that and ends with the status 2. In a plain `tsu main` you can do both yourself. Without `keep` all lines wait for `log.exit`.
+- End the program with `log.exit`, which writes what still waits, but does not wait longer than five seconds for `keep`. `log.exitWithin status=0 seconds=20` has another time. Nothing comes after either of them, as with `exit`. What waits is lost with a plain `exit`. So a program with a log does not end with `finish`.
+- If more waits than `most` bytes, new lines are thrown away until the next piece is written. Then a line `log.lost` stands at that place and says how many there were. After an error while writing, `log.unsure` says how many may be missing.
 - What many lines have in common is said once, in a `log.Fields`. A line that takes one shows each value in it as one of its own:
 
       tsu function ofClient (client : address) -> ok (context : log.Fields) := ok (({} : log.Fields).and "client" client)
@@ -208,7 +210,7 @@ An actor is a task with an inbox. Others send it values, and it takes them out o
   `f.and "name" value` adds one, `f.also fun _ => [("name", log.shown value)]` several. With `also`, nothing is calculated before the first line is written, and then only once. So what takes long costs nothing if the level is off. If a name is there twice, the later one counts, and that of the line itself before all others. For a type of your own with several values, make an instance of `log.Spread`. `http.Request` has one, see `http/README.md`.
 - To log how long something took, say `now` before it, and `elapsed` after it, which gives `milliseconds`.
 - **A library never writes by itself, neither to stderr nor to stdout.** It gives back what happened, or logs it like a program, as `tlsFiles.renewed` does; `level tlsFiles = off` silences that. If the program has no log, which means neither `load` nor `keep`, such lines are thrown away.
-- What is `apart` can log too, and so can actors. Lines of one task are in its order. Those of several threads stand as they came, so the time can go back a little from one line to the next. `log.load`, `log.keep` and `log.exit` belong to the first thread. Then all threads share what waits to be written, with one lock: while a line is made, no other thread can use a shared cell.
+- What is `apart` can log too, and so can actors. Lines of one task are in its order. Those of several threads stand as they came, so the time can go back a little from one line to the next. `log.exit` belongs to the first thread, as `exit` does. All threads share what waits to be written, with one lock: while a line is made, no other thread can use a shared cell.
 - Whatever stands in a value, a line stays one line, and has nothing in it that a terminal obeys. This is proved (`log.Event.line_one`).
 
 The settings are in `.log.conf`, in the directory where the program runs. Without this file it is as if there were `format = text`, `most = 8000000` and `level = info`:
@@ -303,8 +305,7 @@ For PostgreSQL there is `postgresSettings.Config`, and over TLS `postgresTlsSett
         | failed => shop.notTidy
 
     tsu logged main
-      split
-        | new => nightly.keep
+      nightly.keep.spawn
       ...
 
 - A plan has the five fields of `cron`: minute, hour, day of the month, month and day of the week. A field is `*`, `5`, `1-5`, `*/15`, `10-50/20`, or several of these with `,` between them. Months and days of the week have names too, `mon-fri`. `L` is the last day of the month. If both kinds of days are given, one of them is enough. `every 10s` (or `m`, `h`, `d`) counts from midnight on 1 January 1970, so `every 15m` is at 0, 15, 30 and 45 past, and not 15 minutes after the start.

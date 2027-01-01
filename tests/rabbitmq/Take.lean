@@ -63,11 +63,9 @@ tsu part go (server : rmq.Server, queues : Queues, stay : nat, seconds : nat) ->
     nextQueue
       | none => break
       | more =>
-        split
-          | new => worker
+        worker.spawn
         continue
-  split
-    | new => ending
+  ending.spawn
   rmq.session
     | closed => print text="closed\n"; exit status=0
     | refused => endText; print; exit status=3

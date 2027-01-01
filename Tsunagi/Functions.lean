@@ -323,7 +323,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
         cands := cands ++ [if apart.contains n.op && !s.outs.isEmpty then (s!".apart ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl rfl", .apart k, s, s!"sig_{k}") else (s!".call ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .call k, s, s!"sig_{k}")]
       for (word, f) in [(".begin", fun (s : Sig) k => s.beginning k), (".await", fun s k => s.awaiting k), (".forget", fun _ k => forgetting k), (".spawn", fun s _ => s.spawning)] do
         let part := (n.op.dropEnd word.length).toString
-        if n.op.endsWith word && apart.contains part then if let some k := index part then
+        if n.op.endsWith word && (word == ".spawn" || apart.contains part) then if let some k := index part then
           let s := f bodies[k]!.sig k
           cands := cands ++ [(s!"{word} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl{if word == ".forget" || word == ".spawn" then "" else " rfl"}", .other (.later word k), s, s!"({sigText s} : Sig)")]
       for (s, k) in p.names.states.zipIdx do if let some t := s.state then
@@ -794,7 +794,7 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   let shared := p.common (l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none) (whensIn l)
   let main := p.bodies.findIdx (·.name == "main")
   let far := bodies[main]!.sig == mainSig true
-  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired !(whensIn l).isEmpty}, common := {cells.map (shared.contains ·.1)} }"
+  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired !(whensIn l).isEmpty}, common := {cells.map (shared.contains ·.1)}, stays := #{p.stays.toList} }"
   let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
   for i in order do
     let calls := callsOf all[i]!.1

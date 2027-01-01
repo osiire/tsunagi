@@ -588,19 +588,20 @@ tsu part watch -> never
       | bad => notRenewed; continue
     renewed
 
-/-- writes the lines, as long as the program runs, and takes new settings when `.log.conf` changes. It is for a task of its own: `split`, and there `log.keep` -/
+/-- writes the lines, as long as the program runs, and takes new settings when `.log.conf` changes. It is for a task of its own: `log.keep.spawn` -/
 tsu part keep -> never
   here
-  split
-    | new => watch
-  -- Not an actor: in the first thread this has its turn when the others wait, so what they logged meanwhile is one piece. Another thread would be there at once, and each line would cost a `write` and the way there.
+  watch.spawn
   repeat
     soFar
     step
-      | ok => continue
+      | ok =>
       | none | busy => stirred
       -- What cannot be written now may be later, but not at once.
       | failed => afterMilliseconds milliseconds=100; sleepUntil
+    -- What others log meanwhile is one piece. Without this each line would be a `write` of its own, and wake this thread.
+    afterMilliseconds milliseconds=1
+    sleepUntil
 
 /-- ends the program when all lines are written, or after so many seconds if nobody reads them. Without `keep` it writes them itself, and then waits for the reader as long as it takes -/
 tsu part exitWithin (status : nat, seconds : nat) -> never
@@ -636,8 +637,7 @@ macro_rules
     let begin ← `(Core.tsuBlock|
       Tsunagi.log.load
         | bad => Tsunagi.log.cannotStart; Tsunagi.log.exit status=2
-      split
-        | new => Tsunagi.log.keep)
+      Tsunagi.log.keep.spawn)
     let first := match begin with
       | `(Core.tsuBlock| $[$s]*) => s
       | _ => begin.raw[0].getSepArgs.map (⟨·⟩)

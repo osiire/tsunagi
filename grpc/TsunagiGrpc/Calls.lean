@@ -206,7 +206,7 @@ tsu state call of nothing with ref : Ref
 tsu function handOver -> yes | no writes all :=
   match All.hand (all.back.length + all.front.length + 2) all with | (true, a) => yes a | (false, a) => no a
 tsu function callBellOf -> ok (key : nat) := ok All.callBell
-/-- waits for a call, over whatever connection. Then `split`, and let the new task do `takeCall` -/
+/-- waits for a call, over whatever connection. Then `spawn` a part that does `takeCall` -/
 tsu part waitCall -> ok
   callBellOf
   repeat

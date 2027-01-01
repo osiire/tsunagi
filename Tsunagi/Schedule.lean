@@ -102,7 +102,7 @@ tsu part drain (seconds : nat) -> done | late (jobs : nat)
     waitTold
       | timeout => return late
 
-/-- `tsu schedule nightly at "0 3 * * * +09:00"`, with a block below it, is a job: what is in the block is done whenever a time of the plan comes. `nightly.keep` does that for ever, so give it a task of its own, with `split`. `nightly.runNow` has it done at once, and `nightly.work` is the block as a part. In place of the text there can be a `schedule.Plan`, such as one from the settings: `tsu schedule nightly (config : Config) at config.nightly`. What stands in the brackets the block can use too, and `keep` and `work` need it. -/
+/-- `tsu schedule nightly at "0 3 * * * +09:00"`, with a block below it, is a job: what is in the block is done whenever a time of the plan comes. `nightly.keep` does that for ever, so give it a task of its own, with `nightly.keep.spawn`. `nightly.runNow` has it done at once, and `nightly.work` is the block as a part. In place of the text there can be a `schedule.Plan`, such as one from the settings: `tsu schedule nightly (config : Config) at config.nightly`. What stands in the brackets the block can use too, and `keep` and `work` need it. -/
 syntax (name := tsuSchedule) (docComment)? "tsu " &"schedule " ident (ppSpace Core.tsuCtx)? " at " term:max ppLine Core.tsuBlock : command
 
 open Lean in

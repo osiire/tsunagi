@@ -143,32 +143,34 @@ tsu part talk (conn : connection) -> over (conn : handle)
     net.sendAll data=answer seconds=10
       | failed => return over
 
+tsu part untilStopped -> never
+  openSignals
+    | err => exit status=1
+  repeat
+    after seconds=3600
+    waitRead conn=signals
+      | timeout => continue
+      | err => close it=signals; exit status=1
+    nextSignal
+      | again | reload => continue
+      | err => close it=signals; exit status=1
+      -- Whoever has got an `ok` has it on the disk. So there is nothing to do.
+      | stop => close it=signals; print text="bye\n"; exit status=0
+/-- It comes back only if it cannot go on. -/
+tsu part keeper (place : nat) -> never
+  keep
+  reasonText
+  print
+  print text=": cannot write .store, or another program has it\n"
+  exit status=1
+
 tsu main
   loadFile name=".store"
     | missing => nothing rest=data
     | err => print text="cannot read .store\n"; exit status=1
   begin
-  split
-    | new =>
-      openSignals
-        | err => exit status=1
-      repeat
-        after seconds=3600
-        waitRead conn=signals
-          | timeout => continue
-          | err => close it=signals; exit status=1
-        nextSignal
-          | again | reload => continue
-          | err => close it=signals; exit status=1
-          -- Whoever has got an `ok` has it on the disk. So there is nothing to do.
-          | stop => close it=signals; print text="bye\n"; exit status=0
-  split
-    | new =>
-      keep
-      reasonText
-      print
-      print text=": cannot write .store, or another program has it\n"
-      exit status=1
+  untilStopped.spawn
+  keeper.spawn
   net.listenOn port=18086
     | failed => print text="the port is in use\n"; exit status=1
   serve most=1000

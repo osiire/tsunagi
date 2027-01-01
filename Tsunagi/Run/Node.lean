@@ -174,7 +174,6 @@ inductive Turn (P : Prog T) (A : Type u)
   | tell (key : Nat) (a : A)
   | serve (listener : Handle) (most : Nat) (key : Option Nat) (connection : Handle → A) (after_ : Ending → A)
   | count (a : Nat → A)
-  | split (here new : A)
   /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
   `here`: without other threads. -/
   | apart (job : Job P) (back : Did T P.world.sigs[job.part] → A) (here : A)
@@ -223,7 +222,6 @@ where
       | .count d => .count fun n => (same ▸ d n : Did T block.sig).go block rest stack
       | .serve listener most key connection err => .serve listener most key
           (fun c => (same ▸ connection c : Did T block.sig).go block rest stack) (fun why => (same ▸ err why : Did T block.sig).go block rest stack)
-      | .split here new => .split ((same ▸ here : Did T block.sig).go block rest stack) ((same ▸ new : Did T block.sig).go block rest stack)
       | .finish => .finish
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>

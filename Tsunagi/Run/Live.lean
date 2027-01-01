@@ -26,8 +26,6 @@ inductive Ask (P : Prog T) : Type → Type
   | tell (key : Nat) : Ask P Unit
   | count : Ask P Nat
   | serve (listener : Handle) (most : Nat) (key : Option Nat) : Ask P (Handle ⊕ Ending)
-  /-- `false` is the new task. -/
-  | split : Ask P Bool
   /-- `()`: there are no other threads, so it has to do it itself. -/
   | apart (job : Job P) : Ask P (Did T P.world.sigs[job.part] ⊕ Unit)
   | begin (job : Job P) : Ask P Unit
@@ -50,7 +48,6 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
   | _, .tell key, g => .tell key (g ())
   | _, .count, g => .count g
   | _, .serve listener most key, g => .serve listener most key (fun c => g (.inl c)) (fun how => g (.inr how))
-  | _, .split, g => .split (g true) (g false)
   | _, .apart job, g => .apart job (fun d => g (.inl d)) (g (.inr ()))
   | _, .begin job, g => .begin job (g ())
   | _, .await id part, g => .await id part g
@@ -71,7 +68,6 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .tell key a => .tell key (f a)
   | .serve listener most key c e => .serve listener most key (fun x => f (c x)) (fun x => f (e x))
   | .count a => .count fun n => f (a n)
-  | .split a b => .split (f a) (f b)
   | .apart job back here => .apart job (fun d => f (back d)) (f here)
   | .report r => .report r
   | .begin job a => .begin job (f a)

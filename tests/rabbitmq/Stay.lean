@@ -63,15 +63,12 @@ tsu part stayed (server : rmq.Server) -> never
     | closed => print text="closed\n"; afterMilliseconds milliseconds=100; sleepUntil; exit status=0
     | refused => endText; print; exit status=3
 tsu part go (server : rmq.Server, plan : Plan) -> never
-  split
-    | new => watcher
-  split
-    | new => sender
+  watcher.spawn
+  sender.spawn
   queueOf
     | none => stayed
     | some =>
-      split
-        | new => worker
+      worker.spawn
       stayed
 end stayer
 tsu use stayer as safeStayer with rmq as rmqTls

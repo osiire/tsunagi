@@ -64,18 +64,19 @@ tsu part answerTo (conn : http.owing, request : http.Request) -> ok (conn : http
 
 tsu function here -> ok (address : address) := ok ⟨.four 0x7f000001, 18096⟩
 
+tsu part forPrometheus -> never
+  here
+  httpMetrics.keep
+  print text="the port for the metrics is in use\n"
+  exit status=1
+
 tsu main
   -- So that they are there from the beginning, and Prometheus sees the first one come.
   shop.ordersTaken.add size="small" amount=0
   shop.ordersTaken.add size="medium" amount=0
   shop.ordersTaken.add size="large" amount=0
   shop.waiting value=0
-  split
-    | new =>
-      here
-      httpMetrics.keep
-      print text="the port for the metrics is in use\n"
-      exit status=1
+  forPrometheus.spawn
   net.listenOn port=18095
     | failed => print text="the port is in use\n"; exit status=1
   serve most=200

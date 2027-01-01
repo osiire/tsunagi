@@ -115,6 +115,12 @@ tsu part fighter -> done apart
     | late => print text="late\\n"
   finish_
   return done
+-- `serving` is only in the first thread, so these stay there.
+tsu part here_ -> done
+  serving
+  slowly
+  finish_
+  return done
 tsu part sleeper -> done apart
   more
   slowly
@@ -131,10 +137,7 @@ tsu main
         step n=i most=40
           | last => break
         workers.spawn
-      split
-        | new =>
-          worker
-          finish
+      worker.spawn
       worker
       allDone n=42
       sums
@@ -173,11 +176,7 @@ tsu main
       exit status=0
     | other =>
       sleeper.spawn
-      split
-        | new =>
-          slowly
-          finish_
-          finish
+      here_.spawn
       -- Both have looked by then, and wait.
       afterMilliseconds milliseconds=200
       sleepUntil
@@ -231,22 +230,24 @@ tsu main
       exit status=0
     | none => exit status=1
 '''
-# No other thread does anything for it, and nothing is `apart`.
+# No other thread does anything for it: with `serving` the tasks stay in the first one.
 ALONE = CELLS + '''
+tsu part workerHere (most : nat) -> never
+  serving
+  worker
+  finish
+tsu part playerHere (me : nat, all : nat, most : nat) -> never
+  serving
+  player
+  finish
 tsu main
   arguments
     | err => exit status=1
   command
   which
     | turns =>
-      split
-        | new =>
-          player me=0 all=3
-          finish
-      split
-        | new =>
-          player me=1 all=3
-          finish
+      playerHere.spawn me=0 all=3
+      playerHere.spawn me=1 all=3
       player me=2 all=3
       allDone n=3
       sums
@@ -257,10 +258,7 @@ tsu main
       repeat
         step n=i most=40
           | last => break
-        split
-          | new =>
-            worker
-            finish
+        workerHere.spawn
       allDone n=40
       sums
       print

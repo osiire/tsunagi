@@ -13,19 +13,19 @@ open Tsunagi
 
 tsu use app as safeApp with http as https, connection as served
 
+/-- It comes back only if it cannot go on. -/
+tsu part keeper -> never
+  desk.keep
+  giveUp
+
 tsu logged main
   nameProcess name="calendar"
   arguments
     | err => reasonText text=why; giveUp
   where_
     | bad => usage_; print; exit status=2
-  split
-    | new =>
-      untilStopped
-  split
-    | new =>
-      desk.keep
-      giveUp
+  untilStopped.spawn
+  keeper.spawn
   desk.waitOpen
   tlsFiles.load
     | bad => giveUp
@@ -34,21 +34,19 @@ tsu logged main
         | failed => giveUp
       sayPlain
       serveOrTold most=1000 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       app.client
       finish
     | tls =>
-      split
-        | new =>
-          tlsFiles.renew
+      tlsFiles.renew.spawn
       startOn
         | failed => giveUp
       sayTls
       serveOrTold most=1000 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish

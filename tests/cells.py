@@ -46,7 +46,7 @@ tsu function step (n : nat, most : nat) -> more (n : nat) | last := if n < most 
 tsu function command (arguments : texts) -> sums (most : nat) | table (most : nat) | words (most : nat) | limits | here (most : nat) := match arguments with
   | ["sums", n] => sums (n.toNat?.getD 0) | ["table", n] => table (n.toNat?.getD 0) | ["words", n] => words (n.toNat?.getD 0) | ["limits"] => limits | _ => here 1000
 
-tsu part adder (to : ends.to, most : nat) -> never apart
+tsu part adder (to : ends.to, most : nat) -> never
   zero
   repeat
     step
@@ -59,14 +59,14 @@ tsu part adder (to : ends.to, most : nat) -> never apart
 tsu part deeper (n : nat) -> done
   mark
   return done
-tsu part marker (to : ends.to, most : nat) -> never apart
+tsu part marker (to : ends.to, most : nat) -> never
   zero
   repeat
     step
       | last => ends.send data=1
           | ok | full | gone => finish
     deeper
-tsu part talker (to : ends.to, most : nat) -> never apart
+tsu part talker (to : ends.to, most : nat) -> never
   zero
   repeat
     step

@@ -10,9 +10,7 @@ open Tsunagi
 tsu use app as safeApp with http as https, connection as served
 
 tsu logged main
-  split
-    | new =>
-      untilStopped
+  untilStopped.spawn
   memoFile.remember
     | failed => giveUp
   tlsFiles.load
@@ -22,20 +20,18 @@ tsu logged main
       startOn
         | failed => giveUp
       serveOrTold most=200 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; reasonText text=why; giveUp
       app.client
       finish
     | tls =>
-      split
-        | new =>
-          tlsFiles.renew
+      tlsFiles.renew.spawn
       overTls
       startOn
         | failed => giveUp
       memo.secured library=version
       serveOrTold most=200 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; reasonText text=why; giveUp
       tlsServer.currentIdentity
         | missing => close it=conn; finish

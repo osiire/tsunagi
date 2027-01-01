@@ -25,9 +25,9 @@ tsu part twice (to : inner.to) -> ok | full | gone
 end lib
 tsu use lib as other
 
-tsu function command (arguments : texts) -> total | order | many (n : nat) | full | gone | late | past | ring (n : nat) | busy | idle (port : nat) | session (port : nat) | libs | ended | waits | back | bad := match arguments with
+tsu function command (arguments : texts) -> total | order | many (n : nat) | full | gone | late | past | ring (n : nat) | busy | idle (port : nat) | session (port : nat) | libs | ended | waits | back | left | brief | served (port : nat) | bad := match arguments with
   | ["total"] => total | ["order"] => order | ["many", n] => many (n.toNat?.getD 0) | ["full"] => full | ["gone"] => gone | ["late"] => late | ["past"] => past | ["ring", n] => ring (n.toNat?.getD 0)
-  | ["busy"] => busy | ["idle"] => idle PORT | ["session"] => session PORT | ["libs"] => libs | ["ended"] => ended | ["waits"] => waits | ["back"] => back | _ => bad
+  | ["busy"] => busy | ["idle"] => idle PORT | ["session"] => session PORT | ["libs"] => libs | ["ended"] => ended | ["waits"] => waits | ["back"] => back | ["left"] => left | ["brief"] => brief | ["served"] => served PORT | _ => bad
 tsu function zero -> ok (n : nat) := ok 0
 tsu function say (n : nat) -> ok (text : text) := ok s!"{n}\\n"
 tsu function step (n : nat, most : nat) -> more (n : nat) | last := if n < most then more (n + 1) else last
@@ -51,7 +51,7 @@ tsu function check (data : Note, nexts : texts) -> right (nexts : texts) | wrong
 tsu function line (n : nat) -> ok (data : bytes) := ok s!"{n}\\n".toUTF8
 
 /-- Adds up what comes, and tells the sum to whoever sends 0. -/
-tsu part counter (inbox : asks.inbox, total : nat) -> never apart
+tsu part counter (inbox : asks.inbox, total : nat) -> never
   repeat
     asks.receive
     asked
@@ -60,7 +60,7 @@ tsu part counter (inbox : asks.inbox, total : nat) -> never apart
           | ok | full | gone => continue
       | more => add; continue
 /-- Sends 1 again and again. -/
-tsu part adder (to : asks.to, reply : answers.to, most : nat) -> never apart
+tsu part adder (to : asks.to, reply : answers.to, most : nat) -> never
   zero
   repeat
     step
@@ -73,7 +73,7 @@ tsu part adder (to : asks.to, reply : answers.to, most : nat) -> never apart
         | gone => finish
         | full => afterMilliseconds milliseconds=1; sleepUntil; continue
 /-- Sends the same once more until there is room. -/
-tsu part noter (to : notes.to, who : nat, most : nat) -> never apart
+tsu part noter (to : notes.to, who : nat, most : nat) -> never
   zero
   repeat
     step
@@ -85,7 +85,7 @@ tsu part noter (to : notes.to, who : nat, most : nat) -> never apart
         | gone => finish
         | full => afterMilliseconds milliseconds=1; sleepUntil; continue
 /-- Receives from four senders. -/
-tsu part reader (inbox : notes.inbox, most : nat, reply : answers.to) -> never apart
+tsu part reader (inbox : notes.inbox, most : nat, reply : answers.to) -> never
   begins
   zero
   repeat
@@ -98,29 +98,29 @@ tsu part reader (inbox : notes.inbox, most : nat, reply : answers.to) -> never a
       | wrong => notes.close; answers.send to=reply data=2
           | ok | full | gone => finish
 /-- Gives everything to the next one. -/
-tsu part link (inbox : answers.inbox, to : answers.to) -> never apart
+tsu part link (inbox : answers.inbox, to : answers.to) -> never
   repeat
     answers.receive
     add total=data n=1
     answers.send
       | ok | full | gone => continue
-tsu part hog (reply : answers.to) -> never apart
+tsu part hog (reply : answers.to) -> never
   heavy tenths=10
   answers.send to=reply data=1000000
     | ok | full | gone => finish
 /-- Ends after one. -/
-tsu part once (inbox : answers.inbox, reply : answers.to) -> never apart
+tsu part once (inbox : answers.inbox, reply : answers.to) -> never
   answers.receive
   answers.close
   answers.send to=reply
     | ok | full | gone => finish
 /-- Gives the address of an inbox that it makes itself. -/
-tsu part maker (reply : addresses.to) -> never apart
+tsu part maker (reply : addresses.to) -> never
   asks.open
   addresses.send to=reply data=to
     | full | gone => asks.close; finish
     | ok => counter total=0
-tsu part patient (inbox : answers.inbox, reply : answers.to) -> never apart
+tsu part patient (inbox : answers.inbox, reply : answers.to) -> never
   repeat
     afterMilliseconds milliseconds=30
     answers.receiveBy
@@ -134,14 +134,14 @@ tsu part patient (inbox : answers.inbox, reply : answers.to) -> never apart
         answers.send to=reply
           | ok | full | gone => finish
 /-- Has a connection, and says there what it gets. -/
-tsu part session (inbox : answers.inbox, conn : connection) -> never apart
+tsu part session (inbox : answers.inbox, conn : connection) -> never
   repeat
     answers.receive
     line n=data data=text
     net.sendAll data=text seconds=5
       | failed => close it=conn; answers.close; finish
 /-- Waits for a connection that says nothing. -/
-tsu part quiet (conn : connection) -> never apart
+tsu part quiet (conn : connection) -> never
   after seconds=9
   waitRead
     | ready | timeout | err => close it=conn; finish
@@ -345,15 +345,63 @@ tsu part ended -> never
   asks.open
   counter.spawn total=0
   finish
+-- `serving` is only in the first thread, so these stay there.
+tsu part sleeper -> never
+  serving
+  repeat
+    after seconds=60
+    sleepUntil
+tsu part short (n : nat) -> done
+  serving
+  say
+  print
+  return done
+-- What is left when `main` is over does not hold up the end, also if it is in the same thread.
+tsu part left -> never
+  sleeper.spawn
+  sleeper.spawn
+  afterMilliseconds milliseconds=50
+  sleepUntil
+  finish
+-- But `main` itself does, however many have begun and ended before.
+tsu part brief -> never
+  short.spawn n=1
+  short.spawn n=1
+  short.spawn n=1
+  afterMilliseconds milliseconds=300
+  sleepUntil
+  print text="end\\n"
+  finish
+tsu function servedText -> ok (answer : bytes) := ok "served".toUTF8
+-- Who serves goes on, whoever has begun it.
+tsu part server (port : nat) -> never
+  net.listenOn
+    | failed => exit status=3
+  serve most=5
+    | err => close it=socket; exit status=4
+  afterMilliseconds milliseconds=200
+  sleepUntil
+  servedText
+  net.sendAll data=answer seconds=5
+    | failed => close it=conn; finish
+  close it=conn
+  exit status=0
+tsu part served (port : nat) -> never
+  server.spawn
+  sleeper.spawn
+  afterMilliseconds milliseconds=100
+  sleepUntil
+  finish
+-- Two tasks of the first thread: what ends the program stays there.
+tsu part waiter -> never
+  answers.open; keep; answers.receive; say n=data; print; answers.receive; say n=data; print; answers.close; exit status=0
 tsu part waits -> never
-  -- Two tasks of the first thread.
-  split
-    | new => answers.open; keep; answers.receive; say n=data; print; answers.receive; say n=data; print; answers.close; exit status=0
+  waiter.spawn
   afterMilliseconds milliseconds=50; sleepUntil; kept; answers.send data=1
     | full | gone => exit status=9
     | ok => afterMilliseconds milliseconds=50; sleepUntil; answers.send data=2
         | full | gone => exit status=8
-        | ok => finish
+        | ok => afterMilliseconds milliseconds=5000; sleepUntil; exit status=7
 tsu part back -> never
   addresses.open
   maker.spawn reply=to
@@ -388,6 +436,9 @@ tsu main
     | libs => libs
     | ended => ended
     | waits => waits
+    | left => left
+    | brief => brief
+    | served => served
     | back => back
 '''
 def check(n, ok, got=""):
@@ -423,13 +474,14 @@ with tempfile.TemporaryDirectory() as d:
         for _ in range(3): run("total", "6000\n"); run("order", "1\n"); run("many 2000", "2000\n")
         run("full"); run("gone"); run("late", "107\n", least=.06); run("past", "5\n"); run("ring 1", "1\n"); run("ring 1000", "1000\n")
         for _ in range(5): run("busy", "40\n")
-        run("libs", "aa"); run("ended"); run("waits", "1\n2\n", least=.1); run("back", "5\n")
+        run("libs", "aa"); run("ended"); run("left", most=2); run("brief", "1\n1\n1\nend\n", least=.3); run("waits", "1\n2\n", least=.1); run("back", "5\n")
         def connect():
             for _ in range(500):
                 try: return socket.create_connection(("127.0.0.1", PORT), 5)
                 except ConnectionRefusedError: time.sleep(.01)
         begun = time.monotonic(); p = begin("idle"); conns = [connect() for _ in range(12)]; ends("idle", p, begun, "40\n", most=5)
         for c in conns: c.close()
+        begun = time.monotonic(); p = begin("served"); time.sleep(.3); c = connect(); got = c.recv(99); ends("served", p, begun); check("who serves goes on without `main`", got == b"served", got)
         begun = time.monotonic(); p = begin("session"); c = connect(); got = b""
         while x := c.recv(65536): got += x
         check("a connection goes along", got == b"".join(b"%d\n" % n for n in range(1, 201)), got); ends("session", p, begun)

@@ -594,9 +594,9 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
   let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
     | -- What is wrong was said there.
       if ← (← meanings x.getId).anyM fun n => isBroken n then throwAbortCommand
-      for n in ← meanings x.getId do if let some p := ofFuture ["spawn", "begin", "await", "forget"] n then
+      for n in ← meanings x.getId do if let some p := ofFuture ["begin", "await", "forget"] n then
         if (← known).any fun | .part q _ _ _ _ apart => q == p && !apart | _ => false then
-          throwErrorAt x "`{written p}` is not `apart`. Write `apart` after its outcomes, and it can go on by itself"
+          throwErrorAt x "`{written p}` is not `apart`. Write `apart` after its outcomes, and another thread can do it meanwhile. With `{written p}.spawn` it goes on by itself, and nobody gets its outcome"
       throwErrorAt x "there is no operation, function or part '{x.getId}'"
   if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
     throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
@@ -741,6 +741,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   -- `never` is no outcome: whoever calls this has nothing to say about what comes after it.
   let never := exits.map (·.1) == ["never"]
   if never && !(exits.all (·.2.isEmpty)) then throwErrorAt x "what never returns gives nothing back"
+  if let (true, some a) := (never, apart) then throwErrorAt a "nobody waits for what never returns, so it needs no `apart`. `{written x.getId.toString}.spawn` begins it, and it goes on wherever there is time"
   addPart x (← newName x) needs (if never then [] else exits) b apart.isSome
 
 @[command_elab tsuThreads] def elabThreads : CommandElab := fun stx => do
@@ -753,7 +754,8 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   let `(tsu help%$h $[$x]?) := stx | throwUnsupportedSyntax
   let l ← known
   let names ← say h (namesOf l)
-  let sigs := ((← say h (progOf names l)).sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say h (fnSigs names l)))).eraseDups
+  let prog ← say h (progOf names l)
+  let sigs := (prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say h (fnSigs names l)))).eraseDups
   let sigs ← match x with
     | none => pure sigs
     | some x => do
@@ -761,7 +763,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
       if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'"
       pure sigs
   let vars (Γ : Ctx) := if Γ.isEmpty then "" else s!" ({showCtx names Γ})"
-  logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}")))
+  logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}{if let (some _, some part) := (x, ofFuture ["spawn"] n) then s!". {prog.whereTo part}" else ""}")))
 
 /-- Whether a file has an `initialize`. Lean does not tell this to files that import it, so we look at all that
 Lean wrote about the file. -/

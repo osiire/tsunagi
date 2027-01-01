@@ -303,14 +303,10 @@ tsu logged main (outside : outside)
   settings.load
     | bad => giveUp
   choose
-  split
-    | new =>
-      untilStopped
+  untilStopped.spawn
   deskTable.open_
     | failed => giveUp
-  split
-    | new =>
-      deskTable.follow
+  deskTable.follow.spawn
   tlsFiles.load
     | bad => giveUp
     | none =>
@@ -318,21 +314,19 @@ tsu logged main (outside : outside)
         | failed => giveUp
       sayPlain
       serveOrTold most=1000 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish
       tableApp.client
       finish
     | tls =>
-      split
-        | new =>
-          tlsFiles.renew
+      tlsFiles.renew.spawn
       startOn
         | failed => giveUp
       sayTls
       serveOrTold most=1000 key=9
-        | told => close it=socket; finish
+        | told => close it=socket; rest
         | err => close it=socket; breakDown
       noDelay
         | err => close it=conn; finish

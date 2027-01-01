@@ -126,7 +126,7 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
       | none => []
     else []
   let part := (name.dropEnd ".spawn".length).toString
-  if name.endsWith ".spawn" && named.apart.contains part then if let some i := named.index[part]? then
+  if name.endsWith ".spawn" then if let some i := named.index[part]? then
     if h : i < W.sigs.size then if plain : W.sigs[(⟨i, h⟩ : Fin _)].outs.all (·.2.noRes) = true then found := ⟨_, .spawn ⟨i, h⟩ plain⟩ :: found
   for h : i in List.range W.queues.length do
     let q : Fin W.queues.length := ⟨i, by simpa using h⟩
@@ -222,9 +222,9 @@ def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
   ++ p.names.pools.flatMap fun l =>
     let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
 
-/-- How one asks for an outcome of another thread and goes on. -/
-def RawProg.futureOps (p : RawProg) : List (String × Sig) := p.names.futures.flatMap fun (n, i) => match p.bodies[i]? with
-  | some b => (n ++ ".spawn", b.sig.spawning) :: if b.sig.outs.isEmpty then [] else [(n ++ ".begin", b.sig.beginning i), (n ++ ".await", b.sig.awaiting i), (n ++ ".forget", forgetting i)]
+/-- How one begins a task, and how one asks for an outcome of another thread and goes on. -/
+def RawProg.futureOps (p : RawProg) : List (String × Sig) := (p.bodies.filter (·.name != "main")).map (fun b => (b.name ++ ".spawn", b.sig.spawning)) ++ p.names.futures.flatMap fun (n, i) => match p.bodies[i]? with
+  | some b => if b.sig.outs.isEmpty then [] else [(n ++ ".begin", b.sig.beginning i), (n ++ ".await", b.sig.awaiting i), (n ++ ".forget", forgetting i)]
   | none => []
 
 /-- What one does with a queue. -/
@@ -248,34 +248,52 @@ def RawProg.strangers (p : RawProg) : List String :=
 /-- What only the first thread can do: it concerns the whole program, or tasks that are not here. -/
 def onlyFirst : List String :=
   ["exit", "tell", "serving", "waitTold", "waitReadOrTold", "openSignals", "openInput", "openTerminal", "rawOn", "rawOff", "confine", "harden", "nameProcess",
-   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor"]
+   "limitMemory", "limitOpen", "limitProcesses", "limitFileSize", "limitProcessor", "serve", "serveOrTold"]
 
-/-- What is wrong with a part that another thread does. Pools belong to all tasks of the first thread, so nothing below
-the part may use one, however deep. -/
-partial def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.run do
-  let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes))
-  let bad (op : String) : Option String :=
-    if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
-    else match p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" with
-      | some l => some s!"the pool '{l.name}'. Pools belong to the first thread"
-      | none => none
-  let rec below (seen : List String) : List String → Option String × List String
-    | [] => (none, seen)
-    | op :: rest => if seen.contains op then below seen rest else match bad op with
-      | some e => (some e, seen)
-      | none => below (op :: seen) (((bodies[op]?).getD []).map (·.op) ++ rest)
+/-- Why a value cannot leave its thread, or `none` if it can. -/
+def RawProg.bound (p : RawProg) (t : Ty) : Option String :=
+  if t.goes (p.names.states.map (·.base)) then none else some <| match t with
+    | .later _ => "Only the task that has a future can wait for it"
+    | .duty .. => "It belongs to the tasks of the first thread"
+    | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
+    | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
+
+/-- The first thing below these operations that only the first thread has, however deep: also in what is spawned there. Pools belong to its tasks. `seen`: what was looked at already. -/
+partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (seen : List String) : List String → Option String × List String
+  | [] => (none, seen)
+  | op :: rest => if seen.contains op then p.first bodies seen rest else
+    let spawned := if op.endsWith ".spawn" then bodies[(op.dropEnd ".spawn".length).toString]? else none
+    let bad : Option String :=
+      if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
+      else if let some l := p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" then some s!"the pool '{l.name}'. Pools belong to the first thread"
+      else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.bound t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
+    match bad with
+    | some e => (some e, seen)
+    | none => p.first bodies (op :: seen) (((spawned <|> bodies[op]?).map (·.nodes.map (·.op))).getD [] ++ rest)
+def RawProg.byName (p : RawProg) : Std.HashMap String RawBody := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b))
+
+/-- What is wrong with a part that another thread does for a task. -/
+def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.run do
+  let bodies := p.byName
   let label := s!"part {b.name}: "
   let mut out := []
-  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do unless t.goes (p.names.states.map (·.base)) do
-    let why := match t with
-      | .later _ => "Only the task that has a future can wait for it"
-      | .duty .. => "It belongs to the tasks of the first thread"
-      | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
-      | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
+  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do if let some why := p.bound t then
     out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
-  for n in b.nodes do if let (some e, _) := below [] [n.op] then
+  for n in b.nodes do if let (some e, _) := p.first bodies [] [n.op] then
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
   return out.reverse
+
+/-- The parts that somebody spawns, and whether they stay in the first thread, since they use what only that has. All others go on wherever there is time. -/
+def RawProg.spawned (p : RawProg) : List (String × Bool) :=
+  let bodies := p.byName
+  let names := (p.bodies.flatMap fun b => b.nodes.filterMap fun n => if n.op.endsWith ".spawn" then some (n.op.dropEnd ".spawn".length).toString else none).eraseDups
+  names.filterMap fun n => bodies[n]?.map fun _ => (n, (p.first bodies [] [n ++ ".spawn"]).1.isSome)
+/-- Where a part goes on that somebody spawns, in words. -/
+def RawProg.whereTo (p : RawProg) (part : String) : String := match (p.first p.byName [] [part ++ ".spawn"]).1 with
+  | none => "It goes on in whichever thread has time"
+  | some e => s!"It stays in the first thread, as it uses {e}"
+/-- The parts that other threads do. -/
+def RawProg.elsewhere (p : RawProg) : List String := (p.bodies.filter (·.apart)).map (·.name) ++ p.spawned.filterMap fun (n, stays) => if stays then none else some n
 
 /-- The cells that other threads use, if `fns` are the functions and their cells, and those for which somebody waits: `whens` are the functions that do so. A function has either only such or none: what it changes, it changes at once. So
 if one of its cells is used there, all are, and so on. -/
@@ -284,7 +302,7 @@ partial def RawProg.common (p : RawProg) (fns : List (String × List String)) (w
   let rec below (seen : Std.HashMap String Unit) : List String → Std.HashMap String Unit
     | [] => seen
     | op :: rest => if seen.contains op then below seen rest else below (seen.insert op ()) ((bodies[op]?).getD [] ++ rest)
-  let used := below ∅ ((p.bodies.filter (·.apart)).map (·.name))
+  let used := below ∅ p.elsewhere
   let rec whole (found : List String) : List String :=
     let more := (fns.filter fun (_, l) => l.any found.contains).flatMap (·.2) |>.eraseDups.filter (!found.contains ·)
     if more.isEmpty then found else whole (found ++ more)
@@ -303,8 +321,11 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String ×
       | none => ["there is no main graph"])
     ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap p.wrongApart ++ found.flatMap (·.2.problems), found)
 
-/-- Letters lie where jobs do, and who waits for a cell is woken from there, so without any `apart` there is one more thread all the same. -/
-def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if p.bodies.any (·.apart) then p.threads else if p.names.queues.isEmpty && !waits then 0 else 1
+/-- Letters lie where jobs do, and who waits for a cell is woken from there, so if nothing is done elsewhere there is one more thread all the same. -/
+def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if !p.elsewhere.isEmpty then p.threads else if p.names.queues.isEmpty && !waits then 0 else 1
+
+/-- For each part whether it stays in the first thread when somebody spawns it. -/
+def RawProg.stays (p : RawProg) : Array Bool := let l := p.spawned; (p.bodies.map fun b => (l.lookup b.name).getD false).toArray
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (whens : List (String × When T) := []) : Except (List String) (Prog T) := do
   let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.map fun (n, f) => (n, f.sig))
@@ -323,7 +344,7 @@ def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (when
   if h : main < W.sigs.size then
     for far in [false, true] do
       if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then
-        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired !whens.isEmpty, common := cells.map (shared.contains ·.1) }
+        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired !whens.isEmpty, common := cells.map (shared.contains ·.1), stays := p.stays }
   throw ["there is no main graph"]
 
 end Tsunagi.Core

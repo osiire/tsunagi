@@ -230,34 +230,28 @@ tsu main (outside : outside)
       trustIn
         | bad => exit status=2
       with_
-      split
-        | new => grpcTlsClient.keep; finish
-      split
-        | new => grpcTlsClient.keep; finish
+      grpcTlsClient.keep.spawn
+      grpcTlsClient.keep.spawn
       clientTls.checks
         | done => result; exit
       start
       repeat
         next
           | none => break
-        split
-          | new => clientTls.among; finish
+        clientTls.among.spawn
       clientTls.waitAll want=500
       grpcTlsClient.stop
       result
       exit
-  split
-    | new => grpc.keep; finish
-  split
-    | new => grpc.keep; finish
+  grpc.keep.spawn
+  grpc.keep.spawn
   client.checks
     | done => result; exit
   start
   repeat
     next
       | none => break
-    split
-      | new => client.among; finish
+    client.among.spawn
   client.waitAll want=500
   grpc.stop
   result

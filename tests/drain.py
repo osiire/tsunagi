@@ -31,17 +31,17 @@ tsu part client (conn : connection) -> done
       | over => return done
 end app
 tsu use app as safeApp with http as https, connection as served
+tsu part stopper -> never
+  http.untilStopped
+    | failed => exit status=9
+  print text="asked\\n"
+  tell key=7
+  https.retire
+  http.drain seconds=3
+    | late => lateText; print; exit status=3
+  exit status=0
 tsu main
-  split
-    | new =>
-      http.untilStopped
-        | failed => exit status=9
-      print text="asked\\n"
-      tell key=7
-      https.retire
-      http.drain seconds=3
-        | late => lateText; print; exit status=3
-      exit status=0
+  stopper.spawn
   net.listenOn port=%d
     | failed => exit status=1
   print text="ready\\n"

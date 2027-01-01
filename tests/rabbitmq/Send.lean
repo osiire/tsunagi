@@ -60,8 +60,7 @@ tsu part steps_ (seconds : nat) -> never
           down
             | none => break
             | more =>
-              split
-                | new => worker
+              worker.spawn
               continue
         repeat
           idle
@@ -98,8 +97,7 @@ tsu part over (status : nat) -> never
           | told => continue
           | timeout => print text="it hangs\n"; exit
 tsu part go (server : rmq.Server, seconds : nat) -> never
-  split
-    | new => steps_
+  steps_.spawn
   rmq.session
     | closed => print text="closed\n"; over status=0
     | refused => endText; print; over status=3

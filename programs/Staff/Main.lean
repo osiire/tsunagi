@@ -124,6 +124,12 @@ tsu part untilStopped -> never
     | late => staff.leaves
   log.exit status=0
 
+/-- `untilStopped` ends the program, and `main` waits for that: if it were over, the program would be too. -/
+tsu part rest -> never
+  repeat
+    after seconds=3600
+    sleepUntil
+
 tsu logged main (outside : outside)
   arguments
     | err => reasonText text=why; giveUp
@@ -141,14 +147,12 @@ tsu logged main (outside : outside)
     | failed => giveUp
   postgresSettings.take config=database
     | failed => giveUp
-  split
-    | new =>
-      untilStopped
+  untilStopped.spawn
   net.listenAt
     | failed => reasonText text=why; giveUp
   staff.started
   serveOrTold most=200 key=9
-    | told => close it=socket; finish
+    | told => close it=socket; rest
     | err => close it=socket; reasonText text=why; giveUp
   client
   finish

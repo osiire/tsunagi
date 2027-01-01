@@ -64,14 +64,10 @@ tsu part sender (plan : Plan) -> never
         continue
 tsu part go (server : redis.Server, plan : Plan) -> never
   namesOf
-  split
-    | new => watcher
-  split
-    | new => sender
-  split
-    | new => listener
-  split
-    | new => listener channel=pattern
+  watcher.spawn
+  sender.spawn
+  listener.spawn
+  listener.spawn channel=pattern
   redis.stay
     | closed => afterMilliseconds milliseconds=50; sleepUntil; print text="closed\n"; exit status=0
     | refused => endText; print; exit status=3
