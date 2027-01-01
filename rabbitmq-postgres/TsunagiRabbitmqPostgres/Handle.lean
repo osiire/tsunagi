@@ -9,14 +9,10 @@ tsu plans rmqPostgresWork of rmqPostgres.Outcome
 end Tsunagi
 namespace Tsunagi.rmqPostgres
 
-/-- Whoever sends what waits is woken with this. -/
-def outBell : Nat := 2305843009213692948
-tsu function outBell_ -> ok (key : nat) := ok outBell
+/-- How often there may have been something new to send. -/
+tsu cell woken : nat := 0
 /-- wakes `sendNext`, so that it looks at once. `handle` does it itself. Say it after another plan with `put` was kept: without it, the message goes half a second later -/
-tsu part wake -> ok
-  outBell_
-  tell
-  return ok
+tsu update wake -> ok of woken := ok (woken + 1)
 
 /-- Whether a problem comes from what was in the message, so that it stays the same each time: values that make no sense (22), a rule of a table that is broken (23), and what a function of the database refuses (P0, 44, 21). All else, such as a table that is not there, a server that is stopping, or two that were in each other's way, has nothing to do with this message, and is the same for all of them. -/
 def isOfMessage (p : postgres.Problem) : Bool := ["22", "23", "P0", "44", "21"].contains (p.code.take 2).toString

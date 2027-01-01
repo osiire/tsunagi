@@ -22,15 +22,19 @@ tsu function asWhy (trouble : text) -> ok (why : text) := ok trouble
 tsu function countOf (numbers : Numbers) -> ok (messages : nat) := ok numbers.length
 tsu function whyOf (problem : postgres.Problem) -> ok (why : text) := ok problem.safeText
 
+tsu function wakes -> ok (seen : nat) reads woken := ok woken
+tsu updateWhenBy wokenAgain (seen : nat) -> ok reads woken := if woken > seen then ok else wait
+
 /-- waits until there is something to be sent, sends it, up to 100 messages at once, and takes out what RabbitMQ has. So it needs a task of its own, which says it again and again. `sent`: so many are gone. `trouble`: something did not work, and `why` is for the log. Nothing is lost by that, and a second has passed already. `ended`: somebody has said `rmq.leave`. While there is no connection to RabbitMQ it just waits: `rmq.watch` tells of that. `seconds` is for each question to the database, and for the answer of RabbitMQ -/
 tsu part sendNext (seconds : nat) -> sent (messages : nat) | trouble (why : text) | ended
-  outBell_
   repeat
     rmq.isLeft
       | yes => return ended
       | no =>
         rmq.waitOpen seconds=1
           | late => continue
+    -- Before we look, so that nothing is missed that comes meanwhile.
+    wakes
     dueNow
     postgres.poolBeginWith
       | none | lost => aMoment; return trouble
@@ -40,8 +44,8 @@ tsu part sendNext (seconds : nat) -> sent (messages : nat) | trouble (why : text
       | none =>
         postgres.poolRollback
         afterMilliseconds milliseconds=500
-        waitTold
-          | told | timeout => continue
+        wokenAgain
+          | ok | late => continue
       | some =>
         rmq.publishAll
           | accepted =>

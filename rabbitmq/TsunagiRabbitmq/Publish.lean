@@ -11,9 +11,10 @@ structure Sofar where
   why : String := ""
   sent : Bool := false
 tsu function fresh -> ok (sofar : Sofar) := ok {}
-tsu function put (messages : Messages) -> ok (ticket : nat) | wait | never writes all :=
+/-- waits until RabbitMQ can take them -/
+tsu updateWhenBy put (messages : Messages) -> ok (ticket : nat) | never of all :=
   if all.left then never all else
-  if !all.link.any Link.ready then wait all else
+  if !all.link.any Link.ready then wait else
   let ticket := all.next
   let a := { all with next := ticket + 1, groups := all.groups.insert ticket (.start messages.length) }
   ok ticket (a.on fun l => (messages.foldl (init := (l, 0)) fun (l, i) m => (l.publish ticket i m, i + 1)).1)
@@ -22,8 +23,8 @@ tsu function unsent_ (messages : Messages, sofar : Sofar) -> ok (refused : Messa
   if sofar.sent then ok sofar.refused messages sofar.why else ok messages [] (match all.link with
   | .none => "there is no connection to RabbitMQ"
   | .some l => match l.blocked with | .some why => s!"RabbitMQ takes nothing for now: {why}" | .none => if l.stage = .open then "RabbitMQ takes too little" else "there is no connection to RabbitMQ")
-tsu function bellOf (ticket : nat) -> ok (key : nat) := ok (ticketBell ticket)
-tsu function isSettled (ticket : nat) -> yes | no reads all := if all.groups[ticket]?.all (·.left == 0) then yes else no
+/-- waits until there is an answer for each -/
+tsu updateWhenBy settled (ticket : nat) -> ok reads all := if all.groups[ticket]?.all (·.left == 0) then ok else wait
 /-- what has become of them. What has no answer yet gets none any more. `again`: the connection has broken, but there will be another one -/
 tsu function fates (ticket : nat, messages : Messages, sofar : Sofar) -> accepted | left (refused : Messages, unknown : Messages, why : text) | again (messages : Messages, sofar : Sofar) writes all :=
   let a := { all with groups := all.groups.erase ticket }
@@ -42,26 +43,12 @@ tsu function fates (ticket : nat, messages : Messages, sofar : Sofar) -> accepte
 `left`: some were not accepted. `refused`: RabbitMQ does not have these, or does not answer for them. `unknown`: nobody knows, as when the time was over before the answer. To lose nothing, send both again with the same `id`. `why` is about the first of them -/
 tsu part publishAll (messages : Messages, seconds : nat) -> accepted | left (refused : Messages, unknown : Messages, why : text)
   after
-  bells
   fresh
   repeat
-    repeat
-      put
-        | ok => break
-        | never => unsent_; return left
-        | wait =>
-          waitTold key=state
-            | told => continue
-            | timeout => unsent_; return left
-    tell key=mine
-    bellOf
-    repeat
-      isSettled
-        | yes => break
-        | no =>
-          waitTold
-            | told => continue
-            | timeout => break
+    put
+      | never | late => unsent_; return left
+    settled
+      | ok | late =>
     fates
       | accepted => return accepted
       | left => return left

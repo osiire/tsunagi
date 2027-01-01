@@ -5,14 +5,6 @@ public import TsunagiRabbitmq.Door
 @[expose] public section
 namespace Tsunagi.rmq
 
-/-! Whoever does the sending and taking waits with the first one, and whoever waits for the connection to change with the second. A copy that `tsu use` has made has the same ones: then somebody is woken for nothing, looks, and waits again. -/
-def linkBell : Nat := 2305843009213692951
-def stateBell : Nat := 2305843009213692950
-/-- Whoever wants a message with this. -/
-def inboxBell : Nat := 2305843009213692949
-/-- And whoever waits for the fates of messages with this. -/
-def ticketBell (ticket : Nat) : Nat := 4611686018427387904 + ticket
-
 structure All where
   link : Option Link := none
   /-- Of those who have sent something and wait for the answer, by their tickets. -/
@@ -31,18 +23,14 @@ structure All where
   /-- How often it became open or broke, and why, if it broke last. -/
   turns : Nat := 0
   broken : Option String := none
-  bells : List Nat := []
 tsu cell all : All := {}
 
 def All.isOpen (a : All) : Bool := a.link.any fun l => l.stage = .open && l.over.isNone
 /-- Tells those whose messages they are. -/
-def All.tell (a : All) (l : List (Nat × Nat × Fate)) : All :=
-  let { groups, bells, .. } := a
-  let a := { a with groups := ∅, bells := [] }
-  let (groups, bells) := l.foldl (init := (groups, bells)) fun (groups, bells) (ticket, i, fate) =>
-    let groups := groups.modify ticket (·.settle i fate)
-    (groups, if groups[ticket]?.any (·.left == 0) then ticketBell ticket :: bells else bells)
-  { a with groups, bells }
+def All.settle (a : All) (l : List (Nat × Nat × Fate)) : All :=
+  let { groups, .. } := a
+  let a := { a with groups := ∅ }
+  { a with groups := l.foldl (init := groups) fun groups (ticket, i, fate) => groups.modify ticket (·.settle i fate) }
 /-- Does something with the link. It is taken out meanwhile, so that nothing large is copied. -/
 def All.on (a : All) (f : Link → Link) : All := match a.link with
   | some l =>
@@ -51,20 +39,8 @@ def All.on (a : All) (f : Link → Link) : All := match a.link with
     let l := f l
     let a := if l.stage = .open && before ≠ .open then { a with opened := true, turns := a.turns + 1, broken := none } else a
     let settled := l.settled
-    let a := if l.news then { a with bells := inboxBell :: a.bells } else a
-    { a with link := some { l with settled := [], news := false } }.tell settled
+    { a with link := some { l with settled := [] } }.settle settled
   | none => a
-
-tsu function nextBell -> bell (key : nat) | quiet writes all :=
-  match all.bells with
-  | [] => quiet all
-  | b :: bells => bell b { all with bells := bells.dropWhile (· == b) }
-/-- wakes all who wait for what has changed -/
-tsu part ring -> done
-  repeat
-    nextBell
-      | quiet => tell key=2305843009213692950; return done
-      | bell => tell; continue
 
 tsu function check (server : Server) -> ok | no (why : text) := match server.wrong with | some why => no why | none => ok
 tsu function enter (server : Server, now : time) -> ok | busy (why : text) | left writes all :=
@@ -84,13 +60,13 @@ tsu function lost (why : text) -> ok writes all := ok (all.on (·.fail why))
 tsu function late -> ok writes all := ok (all.on (·.late))
 tsu function wentAway -> ok (why : text) := ok "the server has ended the connection"
 tsu function textOf (why : reason) -> ok (why : text) := ok why.text
-tsu function bells -> ok (mine : nat, state : nat) := ok linkBell stateBell
+/-- waits until there is something to do for the connection, because another task has changed something. That time goes by is not seen here -/
+tsu updateWhenBy wanted (now : time) -> ok reads all := if all.link.any (·.rests now.ms) then wait else ok
 
 /-- how long RabbitMQ gets to end its side. Whoever has fallen silent will not do it -/
 tsu function grace -> ok (seconds : nat) reads all := ok (match all.link.bind (·.over) with | some (.failed _) => 0 | _ => 5)
 /-- all the sending and taking of the connection, to its end -/
 tsu part carry (conn : connection) -> over
-  bells
   repeat
     after seconds=0 deadline=now
     toDo
@@ -111,23 +87,23 @@ tsu part carry (conn : connection) -> over
                 | got =>
                   after seconds=0 deadline=now
                   took
-                  ring
                   continue
             continue
-      | nothing => ring
-    net.receiveOrTold most=65536 key=mine
-      | told | late => continue
+      | nothing =>
+    -- First what is there already: over TLS nobody else says so.
+    net.receiveNow most=65536
+      | got => took; continue
       | eof => close it=conn; wentAway; lost; return over
       | failed => close it=conn; textOf; lost; return over
-      | got =>
-        after seconds=0 deadline=now
-        took
-        ring
+      | again =>
+    wanted.orRead
+      | ok | ready | late => continue
+      | err => close it=conn; textOf; lost; return over
 
 tsu function outcome -> closed | refused (problem : Problem) | failed (why : text) writes all :=
   let harmless := match all.link.bind (·.over) with | .some (.failed _) => true | .some (.refused p) => p.code == 320 || p.code == 0 | _ => false
   let a := match all.link with
-    | .some l => { all with link := .none, groups := if harmless then all.groups.map (fun _ (g : Group) => { g with broke := true }) else all.groups }.tell l.orphans
+    | .some l => { all with link := .none, groups := if harmless then all.groups.map (fun _ (g : Group) => { g with broke := true }) else all.groups }.settle l.orphans
     | .none => all
   match all.link.bind (·.over) with
   | .some (.refused p) => refused p a
@@ -146,22 +122,17 @@ tsu part session (server : Server) -> closed | refused (problem : Problem) | fai
     | left => net.closeGently seconds=0; return closed
   carry
   outcome
-    | closed => ring; return closed
-    | refused => ring; return refused
-    | failed => ring; return failed
+    | closed => return closed
+    | refused => return refused
+    | failed => return failed
 
-tsu function isOpen -> yes | no reads all := if all.isOpen then yes else no
+tsu updateWhenBy opened -> ok reads all := if all.isOpen then ok else wait
 /-- waits until the connection is open. `late`: it is not after `seconds` -/
 tsu part waitOpen (seconds : nat) -> ok | late
-  bells
   after
-  repeat
-    isOpen
-      | yes => return ok
-      | no =>
-        waitTold key=state
-          | told => continue
-          | timeout => return late
+  opened
+    | late => return late
+  return ok
 
 /-- whether RabbitMQ takes nothing to publish for now, and why, such as a full disk -/
 tsu function isBlocked -> yes (why : text) | no reads all := match all.link.bind (·.blocked) with | some why => yes why | none => no
@@ -173,9 +144,6 @@ tsu function goodbye (now : time) -> ok writes all := ok { all.on (·.leave now.
 tsu part leave -> ok
   after seconds=0 deadline=now
   goodbye
-  bells
-  tell key=mine
-  ring
   return ok
 
 end Tsunagi.rmq

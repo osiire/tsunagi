@@ -108,8 +108,6 @@ structure Link where
   settled : List (Nat × Nat × Fate) := []
   half : Option Half := none
   inbox : Std.HashMap String Inbox := ∅
-  /-- Something has come into `inbox` since somebody was told. -/
-  news : Bool := false
   /-- We want no more messages. -/
   stopped : Bool := false
   over : Option End := none
@@ -281,7 +279,7 @@ def giveBack (tag : Nat) : ByteArray := methodOn 2 60 120 (number8 tag ++ ⟨#[2
 def Link.arrive (l : Link) (m : Received) : Link :=
   if l.stopped then { l with out := l.out ++ giveBack m.tag } else
   let { inbox, .. } := l
-  let l := { l with inbox := ∅, news := true }
+  let l := { l with inbox := ∅ }
   { l with inbox := inbox.alter m.queue fun i => let i := i.getD {}; some { i with back := m :: i.back } }
 /-- `basic.deliver` -/
 def Link.deliver (l : Link) (b : ByteArray) : Link :=
@@ -400,6 +398,9 @@ def Link.next (l : Link) (now : Nat) : Do × Link :=
     if l.turn ≤ now then (.send heartbeat, { l with said := now }) else (.wait (min l.turn l.last), l)
   else (.wait l.last, l)
 
+/-- Whether there is nothing to do now but to wait. -/
+def Link.rests (l : Link) (now : Nat) : Bool := (l.next now).1 matches .wait _
+
 /-- **Nobody waits past the moment when the connection counts as broken, nor past our own turn to say something.** -/
 theorem Link.next_waits (l : Link) (now until_ : Nat) (h : (l.next now).1 = .wait until_) : now < until_ ∧ until_ ≤ l.last ∧ (l.stage = .open → until_ ≤ l.turn) := by
   unfold Link.next at h
@@ -443,16 +444,16 @@ def Link.orphans (l : Link) : List (Nat × Nat × Fate) :=
 /-- Whether RabbitMQ would still hear what became of a message. While it answers for one queue, there may be messages from another one. -/
 def Link.hears (l : Link) : Bool := l.over.isNone && (l.stage matches .joining | .open)
 /-- The oldest message of a queue that nobody has taken yet. When the connection has ended, it is no longer ours. -/
-def Link.take (l : Link) (queue : String) : Option Received × Link := if !l.hears then (none, l) else match l.inbox[queue]? with
-  | none | some { front := [], back := [] } => (none, l)
-  | some _ =>
-    let { inbox, .. } := l
-    let i := inbox[queue]?.getD {}
-    let l := { l with inbox := ∅ }
-    match i.front, i.back.reverse with
-    | m :: front, _ => (some m, { l with inbox := inbox.insert queue { i with front } })
-    | [], m :: front => (some m, { l with inbox := inbox.insert queue { front } })
-    | [], [] => (none, { l with inbox })
+def Link.first (l : Link) (queue : String) : Option Received := if !l.hears then none else match l.inbox[queue]? with
+  | none => none
+  | some i => i.front.head?.or i.back.getLast?
+/-- Without it. -/
+def Link.drop (l : Link) (queue : String) : Link :=
+  let { inbox, .. } := l
+  let l := { l with inbox := ∅ }
+  { l with inbox := inbox.modify queue fun i => match i.front with
+    | _ :: front => { i with front }
+    | [] => { front := i.back.reverse.tail } }
 
 /-- Which message of which connection. -/
 structure Ref where
