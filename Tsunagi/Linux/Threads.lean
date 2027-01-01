@@ -21,18 +21,18 @@ def Step (k g k' g' : Kernel) : Prop :=
 
 /-- What a call puts into the line between the threads. -/
 def Call.gives : {α : Type} → Call α → List (UInt32 × Open)
-  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.rest _ _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => Carried.opens what
+  | _, @Call.hand _ _ _ _ what | _, @Call.rest _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ what => Carried.opens what
   | _, _ => []
 /-- What comes out of it with an answer. -/
 def Call.takes : {α : Type} → Call α → α → List (UInt32 × Open)
-  | _, @Call.nextJob _ _ _ _ _ _, job => Carried.opens job
-  | _, @Call.reports .., l | _, @Call.endBox .., l => l.flatMap Carried.opens
+  | _, @Call.nextJob _ _ _ _ _, job => Carried.opens job
+  | _, @Call.endBox .., l => l.flatMap Carried.opens
   | _, @Call.poll .., letter => Carried.opens letter
   | _, _, _ => []
 /-- Whether a call is about the line at all. What did not get into an inbox never lay there. -/
 def Call.lines : {α : Type} → Call α → α → Option Bool
-  | _, @Call.hand .., _ | _, @Call.report .., _ | _, @Call.rest .., _ => some true
-  | _, @Call.nextJob .., _ | _, @Call.reports .., _ | _, @Call.poll .., _ | _, @Call.endBox .., _ => some false
+  | _, @Call.hand .., _ | _, @Call.rest .., _ => some true
+  | _, @Call.nextJob .., _ | _, @Call.poll .., _ | _, @Call.endBox .., _ => some false
   | _, @Call.post .., n => if n == 0 then some true else none
   | _, _, _ => none
 
@@ -124,7 +124,7 @@ theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.wit
     split at e <;> cases e
     rename_i q; simp only [q, ite_true]
     exact ⟨_, rfl, .change h (mine m)⟩
-  case hand | report | nextJob | reports | rest | poll | endBox => simp [Call.lines] at own
+  case hand | nextJob | rest | poll | endBox => simp [Call.lines] at own
   case post =>
     have no : (a == 0) = false := by cases q : a == 0 <;> simp [Call.lines, q] at own ⊢
     simp only [after.eq_def, no, Bool.false_eq_true, ite_false, Option.some.injEq] at e ⊢; subst e

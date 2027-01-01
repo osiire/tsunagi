@@ -108,8 +108,7 @@ This is [`assets/invoice.pdf`](assets/invoice.pdf), as [`programs/Invoice/Main.l
 - **`config`**: the settings are a `structure`, read from a file and the environment. All mistakes are said at once, and a `Secret` in a line of the log does not build.
 - **`schedule`**: jobs at their times, as with cron. A mistake in `"0 3 * * *"` is an error when the program is built, and it is proved that no time is left out when the next one is looked for.
 - **`tls`**: certificates can be changed while the server runs, and one server can have several.
-- **Other threads** for what takes long, with one word, `apart`. What is open can go there and come back, and it is proved that two threads never have it at once.
-- **Actors**: `send` and `receive`, with an inbox for each. Who finds nothing in it sleeps, and goes on in whichever thread has time.
+- **Tasks and actors**: `spawn` begins a task, and `send` and `receive` go over inboxes. Who finds nothing there sleeps, and goes on in whichever thread has time. So what takes long in one holds up no other. What is open goes along, and it is proved that two threads never have it at once.
 - **The rest of Linux**: files, directories and changes in them, other programs, signals, UDP, the terminal, and `confine`, after which a program reaches only the files below its own directory.
 - **Calculations** in plain Lean, such as JSON, SHA-256 and exact decimals, in `Tsunagi/Data/`.
 

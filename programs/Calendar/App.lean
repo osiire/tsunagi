@@ -56,7 +56,7 @@ tsu function made (outcome : desk.Outcome, key : text) -> ok (answer : http.Answ
 tsu function wishIn (act : text, key : text, body : bytes) -> ok (wish : desk.Wish) | bad :=
   match calendar.readWish act key body with | some w => ok w | none => bad
 tsu function said (outcome : desk.Outcome) -> ok (answer : http.Answer) := ok outcome.answer
-tsu function feedOf (kept : room.Calendar, seconds : nat) -> ok (answer : http.Answer) apart :=
+tsu function feedOf (kept : room.Calendar, seconds : nat) -> ok (answer : http.Answer) :=
   ok (calendar.private_ { type := "text/calendar; charset=utf-8", body := (kept.ical seconds).toUTF8 })
 
 tsu function beginning -> ok (answer : http.Answer, shown : text) :=

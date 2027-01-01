@@ -40,7 +40,7 @@ def list (font : pdf.Font) : Except String ByteArray := do
     fun page pages => (·.1) <$> pdf.paragraph fonts { size := 8 } .center 0 800 595 s!"{page} / {pages}"
   ({ fonts, pages, title := "Order 42" } : pdf.Document).file
 
-tsu function draw (font : bytes) -> ok (data : bytes) | bad (why : text) apart :=
+tsu function draw (font : bytes) -> ok (data : bytes) | bad (why : text) :=
   match pdf.Font.read font >>= list with | .ok data => ok data | .error e => bad (e ++ "\n")
 tsu function names (arguments : texts) -> ok (font : text, to : text) | bad := match arguments with | [font, to] => ok font to | _ => bad
 
@@ -62,7 +62,7 @@ tsu main (outside : outside)
   exit status=0
 ```
 
-A web server sends the bytes with `http.Answer.shown "invoice.pdf" "application/pdf"` or `.download`. To calculate holds up the other tasks, so do it `apart`, as here. 1,000 rows on 53 pages took 0.08 seconds, and 10,000 rows 0.8.
+A web server sends the bytes with `http.Answer.shown "invoice.pdf" "application/pdf"` or `.download`. That keeps one thread busy, and the other tasks go on in the others. 1,000 rows on 53 pages took 0.08 seconds, and 10,000 rows 0.8.
 
 ## Fonts
 

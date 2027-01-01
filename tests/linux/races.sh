@@ -22,8 +22,8 @@ uint8_t counted_for_all(b_lean_obj_arg pair) {
 END
 cc -O1 -w "-I$lean/include" -c -o "$d/keep.o" "$d/keep.c" || exit 1
 sed '/lean_mark_mt(/d' Tsunagi/Linux/sys.c > "$d/unmarked.c"
-awk '/c->answers, what/ {print; getline; next} /pthread_mutex_lock\(&c->lock\)/ {held = $0; getline; if ($0 !~ /c->answers, what/) print held; else {print; getline; next}} {print}' Tsunagi/Linux/sys.c > "$d/unlocked.c"
-# The same for what is sent beside the answers.
+sed '/^lean_obj_res tsunagi_linux_hand(/,/^}/{/pthread_mutex_/d}' Tsunagi/Linux/sys.c > "$d/unlocked.c"
+# The same for what is sent.
 sed '/^lean_obj_res tsunagi_linux_post(/,/^}/{/lean_mark_mt(/d}' Tsunagi/Linux/sys.c > "$d/unmarkedbox.c"
 sed '/^lean_obj_res tsunagi_linux_post(/,/^}/{/pthread_mutex_/d}' Tsunagi/Linux/sys.c > "$d/unlockedbox.c"
 sed '/^static lean_object \*change(/,/^}/{/  mark(out)/d}' Tsunagi/Linux/sys.c > "$d/unmarkedcell.c"

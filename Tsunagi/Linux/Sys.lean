@@ -87,25 +87,24 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_space"] opaque space (dir : UInt32) : Out (Nat × Nat)
 @[extern "tsunagi_linux_notices"] opaque notices : Out UInt32
 @[extern "tsunagi_linux_watch_dir"] opaque watchDir (fd dir : UInt32) : Out UInt32
-/-- C does not look into jobs and answers. Their types are those of the line. -/
-@[extern "tsunagi_linux_crew"] opaque crew {job answer letter : Type} : Out (Crew job answer letter × UInt32)
+/-- C does not look into jobs and letters. Their types are those of the line. -/
+@[extern "tsunagi_linux_crew"] opaque crew {job letter : Type} : Out (Crew job letter)
+@[extern "tsunagi_linux_bell"] opaque bell {job letter : Type} (crew : @& Crew job letter) : Out UInt32
 @[extern "tsunagi_linux_thread"] opaque thread (work : BaseIO Unit) : Out UInt32
-@[extern "tsunagi_linux_hand"] opaque hand {job answer letter : Type} (crew : @& Crew job answer letter) (what : job) : Out UInt32
-@[extern "tsunagi_linux_next_job"] opaque nextJob {job answer letter : Type} (crew : @& Crew job answer letter) (wait : Bool) : Out (Option (job × UInt32))
-@[extern "tsunagi_linux_report"] opaque report {job answer letter : Type} (crew : @& Crew job answer letter) (what : answer) : Out UInt32
-@[extern "tsunagi_linux_reports"] opaque reports {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List answer)
-@[extern "tsunagi_linux_open_box"] opaque openBox {job answer letter : Type} (crew : @& Crew job answer letter) (most : UInt32) : Out (UInt32 × Nat)
-@[extern "tsunagi_linux_end_box"] opaque endBox {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (List letter)
-@[extern "tsunagi_linux_close_box"] opaque closeBox {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out UInt32
-@[extern "tsunagi_linux_post"] opaque post {job answer letter : Type} (crew : @& Crew job answer letter) (to : @& Nat) (what : letter) : Out UInt32
-@[extern "tsunagi_linux_poll"] opaque poll {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (Option letter)
-@[extern "tsunagi_linux_expect"] opaque expect {job answer letter : Type} (crew : @& Crew job answer letter) (box bell : UInt32) : Out Bool
-@[extern "tsunagi_linux_news"] opaque news {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List UInt32)
+@[extern "tsunagi_linux_hand"] opaque hand {job letter : Type} (crew : @& Crew job letter) (what : job) : Out UInt32
+@[extern "tsunagi_linux_next_job"] opaque nextJob {job letter : Type} (crew : @& Crew job letter) (wait : Bool) : Out (Option (job × UInt32))
+@[extern "tsunagi_linux_open_box"] opaque openBox {job letter : Type} (crew : @& Crew job letter) (most : UInt32) : Out (UInt32 × Nat)
+@[extern "tsunagi_linux_end_box"] opaque endBox {job letter : Type} (crew : @& Crew job letter) (box : UInt32) : Out (List letter)
+@[extern "tsunagi_linux_close_box"] opaque closeBox {job letter : Type} (crew : @& Crew job letter) (box : UInt32) : Out UInt32
+@[extern "tsunagi_linux_post"] opaque post {job letter : Type} (crew : @& Crew job letter) (to : @& Nat) (what : letter) : Out UInt32
+@[extern "tsunagi_linux_poll"] opaque poll {job letter : Type} (crew : @& Crew job letter) (box : UInt32) : Out (Option letter)
+@[extern "tsunagi_linux_expect"] opaque expect {job letter : Type} (crew : @& Crew job letter) (box bell : UInt32) : Out Bool
+@[extern "tsunagi_linux_news"] opaque news {job letter : Type} (crew : @& Crew job letter) (bell : UInt32) : Out (List UInt32)
 @[extern "tsunagi_linux_common"] opaque common {α : Type} (first : α) : Out (Common α)
 @[extern "tsunagi_linux_update"] opaque update {α β : Type} (common : @& Common α) (writes : UInt64) (f : α → β × α) : Out β
 @[extern "tsunagi_linux_attempt"] opaque attempt {α β : Type} (common : @& Common α) (writes : UInt64) (f : α → Option β × α) : Out (Option β × UInt64)
-@[extern "tsunagi_linux_rest"] opaque rest {α job answer letter : Type} (crew : @& Crew job answer letter) (fd events : UInt32) (until_ : UInt64) (box : UInt32) (common : @& Option (Common α)) (uses seen : UInt64) (what : job) : Out UInt32
-@[extern "tsunagi_linux_watch"] opaque watch {α job answer letter : Type} (crew : @& Crew job answer letter) (common : @& Common α) (uses seen : UInt64) (bell : UInt32) : Out Bool
+@[extern "tsunagi_linux_rest"] opaque rest {α job letter : Type} (crew : @& Crew job letter) (fd events : UInt32) (until_ : UInt64) (box : UInt32) (common : @& Option (Common α)) (uses seen : UInt64) (what : job) : Out UInt32
+@[extern "tsunagi_linux_watch"] opaque watch {α job letter : Type} (crew : @& Crew job letter) (common : @& Common α) (uses seen : UInt64) (bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_tls_trust"] opaque tlsTrust (pem : @& ByteArray) : Out Trust
 @[extern "tsunagi_linux_tls_begin"] opaque tlsBegin (trust : @& Trust) (host : @& String) : Out Session
 @[extern "tsunagi_linux_tls_identity"] opaque tlsIdentity (certificates key : @& ByteArray) : Out Identity
@@ -208,24 +207,23 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .space dir => Sys.space dir
   | _, .notices => Sys.notices
   | _, .watchDir fd dir => Sys.watchDir fd dir
-  | _, .crew _ _ _ => Sys.crew
+  | _, .crew _ _ => Sys.crew
+  | _, .bell line => Sys.bell line
   | _, .thread duty => Sys.thread duty.run
-  | _, @Call.hand _ _ _ _ line what => Sys.hand line what
-  | _, @Call.nextJob _ _ _ _ line wait => Sys.nextJob line wait
-  | _, @Call.rest _ _ _ _ _ line fd until_ box cells what => Sys.rest line (fd.elim 0 (·.1)) (fd.elim 0 (·.2)) (until_.elim (-1) fun t => .ofNat (min t (2 ^ 63))) (box.getD 0) (cells.map (·.1)) (cells.elim 0 (·.2.1)) (cells.elim 0 (·.2.2)) what
-  | _, @Call.report _ _ _ _ line what => Sys.report line what
-  | _, @Call.reports _ _ _ _ line bell => Sys.reports line bell
+  | _, @Call.hand _ _ _ line what => Sys.hand line what
+  | _, @Call.nextJob _ _ _ line wait => Sys.nextJob line wait
+  | _, @Call.rest _ _ _ _ line fd until_ box cells what => Sys.rest line (fd.elim 0 (·.1)) (fd.elim 0 (·.2)) (until_.elim (-1) fun t => .ofNat (min t (2 ^ 63))) (box.getD 0) (cells.map (·.1)) (cells.elim 0 (·.2.1)) (cells.elim 0 (·.2.2)) what
   | _, .openBox line most => Sys.openBox line most
   | _, .closeBox line box => Sys.closeBox line box
-  | _, @Call.endBox _ _ _ _ line box => Sys.endBox line box
-  | _, @Call.post _ _ _ _ line to what => Sys.post line to what
+  | _, @Call.endBox _ _ _ line box => Sys.endBox line box
+  | _, @Call.post _ _ _ line to what => Sys.post line to what
   | _, .common first => Sys.common first
   | _, .update place writes f => Sys.update place writes f
   | _, .attempt place writes f => Sys.attempt place writes f
-  | _, .watch line place uses seen bell => Sys.watch line place uses seen bell
-  | _, @Call.poll _ _ _ _ line box => Sys.poll line box
-  | _, .expect line box bell => Sys.expect line box bell
-  | _, .news line bell => Sys.news line bell
+  | _, .watch line place uses seen ring => Sys.watch line place uses seen ring
+  | _, @Call.poll _ _ _ line box => Sys.poll line box
+  | _, .expect line box ring => Sys.expect line box ring
+  | _, .news line ring => Sys.news line ring
   | _, .tlsTrust pem => Sys.tlsTrust pem
   | _, .tlsBegin trust host => Sys.tlsBegin trust host
   | _, .tlsIdentity certificates key => Sys.tlsIdentity certificates key

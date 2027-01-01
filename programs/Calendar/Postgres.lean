@@ -301,8 +301,7 @@ tsu part safeGuest (conn : connection, seat : door.seat) -> ok
     | err => close it=conn; door.leave; return ok
   tlsServer.currentIdentity
     | missing => close it=conn; door.leave; return ok
-  -- Another thread signs, so that who listens already does not wait.
-  tlsServer.agreeApart seconds=10
+  tlsServer.agree seconds=10
     | failed => access.noTls; door.leave; return ok
   safeTableApp.client
   door.leave

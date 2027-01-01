@@ -76,10 +76,6 @@ def act {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Run P s :=
     | .rest .. => .done (.error w)
     | .finish => .stop .finish w fun x => x.elim
     | .exit status => .stop (.exit status) w fun x => x.elim
-/-- Another thread does it, or `here` if there is none. -/
-def apart (part : Fin P.world.sigs.size) (goes : P.world.sigs[part].goes P.world.bases = true) (e : Env T P.world.sigs[part].needs) (here : Around P → Run P P.world.sigs[part])
-    (w : Around P) : Run P P.world.sigs[part] :=
-  .stop (.apart ⟨w.id, part, goes, e⟩) w fun x w => match x with | .inl d => .done (.ok (w, d)) | .inr () => here w
 /-- A function that uses cells. -/
 def owns (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) : Run P f.sig :=
   (ask (w.all.run f slots e)).bind fun x => .done (.ok ({ w with all := x.2 }, x.1))
@@ -119,8 +115,6 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .open_ i _, e, w => .done (.ok (w, P.world.states[i].open i e))
   | _, .owe i _, e, w => .done (.ok (w, P.world.duties[i].make i e))
   | _, .settle i _, e, w => .done (.ok (w, P.world.duties[i].open i e))
-  | _, .apart p goes _, e, w => apart p goes e (call p e) w
-
   | _, .openBox i, _, w => .stop (.openBox i P.world.queues[i].most) w fun x w => .done (.ok (w, (⟨(0 : Fin 1), x.1, x.2, ()⟩ : Did T (Queue.opening i))))
   | _, .closeBox i, (box, _), w => .stop (.closeBox box) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (Queue.closing i))))
   | _, .post i lies, (to, e), w => if to.queue = i then .stop (.post to.box ⟨i, lies, e⟩) w fun n w => .done (.ok (w, P.world.queues[i].sent i e.unknown n)) else .done (.ok (w, P.world.queues[i].sent i e 2))
@@ -169,9 +163,6 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .go a) => on { w with all } a
   | (all, .rest ..) => .done (.error { w with all })
   | (all, .wait u ready timeout) => .stop (.wait u) { w with all } fun b w => on w (if b then ready else timeout)
-  | (all, .apart job back here) => .stop (.apart job) { w with all } fun x w => on w (match x with | .inl d => back d | .inr () => here)
-
-
   | (all, .openBox q most back) => .stop (.openBox q most) { w with all } fun x w => on w (back x.1 x.2)
   | (all, .closeBox box a) => .stop (.closeBox box) { w with all } fun _ w => on w a
   | (all, .post to what a b c) => .stop (.post to what) { w with all } fun n w => on w (match n with | 0 => a | 1 => b | 2 => c)
@@ -183,25 +174,22 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .spawn new a) => .stop (.spawn new) { w with all } fun _ w => on w a
   | (all, .finish) => .stop .finish { w with all } fun x => x.elim
   | (all, .exit status) => .stop (.exit status) { w with all } fun x => x.elim
-  | (all, .report r) => .done (.ok ({ w with all }, r))
 /-- What really runs: `At.turn`, again and again, and when it stops it goes on where the event loop goes on. It ends when the task does. -/
 def turns : Nat → Around P → At P → Whole P
   | 0, w, _ => .done (.error w)
   | n + 1, w, a => (ask (w.turn a)).bind (restOf (turns n) w)
 abbrev rest (n : Nat) (w : Around P) := restOf (turns (P := P) n) w
 /-- How it goes on when a part has ended. -/
-def back (n : Nat) (w : Around P) {s : Sig} (stack : Stack P s) (d : Did T s) : Task (Ask P) (Around P) (Except (Around P) (Around P × Report P)) :=
+def back (n : Nat) (w : Around P) {s : Sig} (stack : Stack P s) (d : Did T s) : Task (Ask P) (Around P) (Except (Around P) Empty) :=
   match stack.leave d with
-  | .inl a => turns n w a
-  | .inr (some r) => .done (.ok (w, r))
-  | .inr none => .stop .finish w fun x => x.elim
+  | some a => turns n w a
+  | none => .stop .finish w fun x => x.elim
 
 theorem act_le {s : Sig} (a : Act s) (e : Env T s.needs) (w : Around P) : Le (act a e w) (act a e w) := .refl _
 theorem does_le {call call' : Calls P} (h : ∀ p e w, Le (call p e w) (call' p e w)) {home : String} {s : Sig} (op : Op P.world home s) (e : Env T s.needs) (w : Around P) :
     Le (does call op e w) (does call' op e w) := by
   cases op with
   | call p => exact h p e w
-  | apart p => exact .stop _ _ fun x w => by cases x with | inl => exact .refl _ | inr => exact h p e w
   | _ => exact .refl _
 theorem node_le {call call' : Calls P} (h : ∀ p e w, Le (call p e w) (call' p e w)) {p : Fin P.world.sigs.size} {go go' : Goes p} (g : ∀ t e w, Le (go t e w) (go' t e w)) (i env w) :
     Le (node call go i env w) (node call' go' i env w) := (does_le h ..).andThen fun _ => g ..
@@ -225,7 +213,6 @@ theorem turns_succ (n : Nat) : ∀ (w : Around P) (a : At P), Le (turns n w a) (
     refine Le.of_bind _ fun (all, turn) => ?_
     cases turn with
     | go => exact ih ..
-    | report => exact .refl _
     | finish | exit => exact .stop _ _ fun x => x.elim
     | receive _ _ _ late => cases late <;> exact .stop _ _ fun _ _ => ih ..
     | rest => exact .refl _
@@ -239,11 +226,10 @@ theorem back_mono {n m : Nat} (h : n ≤ m) (w : Around P) {s : Sig} (stack : St
   unfold back; split
   · exact turns_mono h ..
   · exact .refl _
-  · exact .refl _
 
 /-! ## The graph is what runs -/
 theorem turns_eq (n : Nat) (w : Around P) (a : At P) : turns (n + 1) w a = (ask (w.turn a)).bind (rest n w) := rfl
-def calls {W : World T} {home : String} {s : Sig} : Op W home s → Bool | .call _ | .apart .. => true | _ => false
+def calls {W : World T} {home : String} {s : Sig} : Op W home s → Bool | .call _ => true | _ => false
 /-- One node, if it does not call a part. -/
 theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.sigs.size} {Γ : Ctx}
     (block : Block P.world (P.world.homes part) (P.body part).ctxs (P.world.sigs[part]'part.2).outs Γ) (left : Env T block.rest)
@@ -260,7 +246,7 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
     | finish => exact congrArg (Task.stop _ w) (funext fun x => x.elim)
     | exit => exact congrArg (Task.stop _ w) (funext fun x => x.elim)
     | _ => refine congrArg (Task.stop _ w) (funext fun b => funext fun w => ?_); cases b <;> rfl
-  | call p | apart p => cases other
+  | call p => cases other
   | fn f slots => simp only [At.turn.node, does, owns, ask_bind, bind_assoc, andThen]; rfl
   | post i lies =>
     obtain ⟨to, e⟩ := e
@@ -293,8 +279,8 @@ theorem graph_turns (n : Nat) : ∀ (m : Nat) (p : Fin P.world.sigs.size) (t : G
     obtain ⟨n, rfl⟩ : ∃ k, n = k + 1 := ⟨n - 1, by omega⟩
     refine (back_mono (Nat.le_of_lt_succ h) w stack ⟨e, env⟩).trans ?_
     rw [turns_eq]
-    show Le (back n w stack ⟨e, env⟩) (rest n w (w.all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish))
-    unfold back; rcases stack.leave ⟨e, env⟩ with _ | _ | _ <;> exact .refl _
+    show Le (back n w stack ⟨e, env⟩) (rest n w (w.all, match stack.leave ⟨e, env⟩ with | some a => .go a | none => .finish))
+    unfold back; rcases stack.leave ⟨e, env⟩ with _ | _ <;> exact .refl _
   induction n with
   | zero => intro m p t env w stack; cases t with
     | exit e => exact exit _ _ p e env w stack (by simp only [cost]; omega)
@@ -321,13 +307,6 @@ theorem graph_turns (n : Nat) : ∀ (m : Nat) (p : Fin P.world.sigs.size) (t : G
           | call p' =>
             refine Le.trans (Le.andThen (.refl _) fun x => ih m ..) ?_
             exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole h) stack)
-          | apart p' goes ends =>
-            refine .stop _ _ fun x w => ?_
-            cases x with
-            | inl d => exact (ih m ..).trans (turns_mono (by omega) ..)
-            | inr =>
-              refine Le.trans (Le.andThen (.refl _) fun x => ih m ..) ?_
-              exact ih (cost n + m) p' (P.body p').entry.target ((P.body p').entry.fits.run e) w (.push p block (block.take.run env).2 same (fun h => whole h) stack)
           | _ => cases h
       exact key block.op _ rfl _
 
@@ -340,8 +319,8 @@ theorem turns_graph (n : Nat) : ∀ (p : Fin P.world.sigs.size) (t : Goal p) (en
     | exit e =>
       refine Le.trans ?_ (back_mono (Nat.le_succ n) w stack ⟨e, env⟩)
       rw [turns_eq]
-      show Le (rest n w (w.all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)) (back n w stack ⟨e, env⟩)
-      unfold back; rcases stack.leave ⟨e, env⟩ with _ | _ | _ <;> exact .refl _
+      show Le (rest n w (w.all, match stack.leave ⟨e, env⟩ with | some a => .go a | none => .finish)) (back n w stack ⟨e, env⟩)
+      unfold back; rcases stack.leave ⟨e, env⟩ with _ | _ <;> exact .refl _
     | node i =>
       rw [turns_eq]
       show Le ((ask (At.turn.node w.epoll w.id w.all ⟨p, .node i, env, stack⟩ ((P.body p).block i) (((P.body p).block i).take.run env).2 stack ((P.body p).block i).op (((P.body p).block i).take.run env).1 rfl ((P.body p).block i).whole)).bind _)
@@ -364,13 +343,6 @@ theorem turns_graph (n : Nat) : ∀ (p : Fin P.world.sigs.size) (t : Goal p) (en
           | call p' =>
             refine Le.trans (ih p' _ _ w (.push p block _ same _ stack)) ?_
             exact Le.andThen (.refl _) fun x => go (x.1, same ▸ x.2)
-          | apart p' goes ends =>
-            refine .stop _ _ fun x w => ?_
-            cases x with
-            | inl d => exact go (w, same ▸ d)
-            | inr =>
-              refine Le.trans (ih p' _ _ w (.push p block _ same _ stack)) ?_
-              exact Le.andThen (.refl _) fun x => go (x.1, same ▸ x.2)
           | _ => cases h
       exact key block.op _ rfl _
 
@@ -597,7 +569,6 @@ theorem follows_all {w : Around P} {u t} (h : Follows w u t) (all : Shared P) : 
   | go _ ih => exact .go ih
   | call c _ ih => exact .call c ih
   | stop q l g e h _ => exact .stop q l g e h
-  | report => exact .report _ _
 theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), Le t (turns n w a) → Follows w (w.turn a) t := by
   induction n with
   | zero => intro w a t h; cases h with | none => exact .none _ _ _ | same => exact .none _ _ _
@@ -615,12 +586,8 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
           .stop q { w with all } g (by cases q <;> rfl) fun i w' => ih _ _ _ (h i w')
         cases turn with
         | go a => exact .go (follows_all (ih _ _ _ h) w.all)
-        | report r => cases h with | none => exact .none _ _ _ | same => exact .report { w with all } r
         | rest => cases h <;> exact .none _ _ _
         | wait u a b => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.wait u) (fun x => if x then a else b) h
-        | apart job back here => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.apart job) (fun x => match x with | .inl d => back d | .inr () => here) h
-
-
         | openBox q most back => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.openBox q most) (fun x => back x.1 x.2) h
         | closeBox box a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.closeBox box) (fun _ => a) h
         | post to what a b c => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.post to what) (fun n => match n with | 0 => a | 1 => b | 2 => c) h

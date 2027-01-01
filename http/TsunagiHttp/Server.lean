@@ -231,7 +231,7 @@ tsu part more (conn : sending, data : bytes, seconds : nat) -> ok (conn : sendin
   portion
     | tooMuch => sending.make it=conn; return tooMuch
     | nothing => sending.make it=conn; return ok
-    | pack => gzip.pieceApart; packedPortion
+    | pack => gzip.piece; packedPortion
   net.sendAll
     | failed => without; close it=conn; httpLog.answeredOut; return failed
   sending.make it=conn

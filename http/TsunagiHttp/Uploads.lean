@@ -7,7 +7,7 @@ namespace Tsunagi.http
 
 tsu function noForm -> ok (answer : Answer) := ok (.text "This is no form.\n" 415)
 tsu function typeOfBody (request : Request) -> ok (type : text) := ok ((request.header "content-type").getD "")
-tsu function formIn (type : text, body : bytes) -> ok (form : Form) | bad | large | other apart :=
+tsu function formIn (type : text, body : bytes) -> ok (form : Form) | bad | large | other :=
   match readForm type body with
   | some (.form f) => ok f
   | some .bad => bad
@@ -80,18 +80,18 @@ tsu function stored (directory : place, name : text) -> ok (path : place) | bad 
 tsu function noPlace -> ok (why : reason) := ok .impossible
 
 tsu function behind (at_ : nat, bytes : bytes) -> ok (at_ : nat) := ok (at_ + bytes.size)
-/-- Another thread writes, since a disk can take long. -/
-tsu part writePiece (data : data, at_ : nat, bytes : bytes) -> ok (data : data, at_ : nat) | failed (why : reason) apart
+/-- A disk can take long, and that keeps one thread busy. -/
+tsu part writePiece (data : data, at_ : nat, bytes : bytes) -> ok (data : data, at_ : nat) | failed (why : reason)
   writeAt place=at_
     | err => close it=data; return failed
   behind
   return ok
-tsu part writeEnd (data : data) -> ok | failed (why : reason) apart
+tsu part writeEnd (data : data) -> ok | failed (why : reason)
   dataToDisk
     | err => close it=data; return failed
   close it=data
   return ok
-tsu part removeNames (directory : place, names : texts) -> done apart
+tsu part removeNames (directory : place, names : texts) -> done
   repeat
     nextName
       | no => return done

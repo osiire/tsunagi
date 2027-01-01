@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18311 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18312 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -54,7 +54,6 @@ run schedule python3 -B tests/schedule.py
 run metrics python3 -B tests/metrics.py "$MADE/measured" 18298
 run config python3 -B tests/config.py
 run pack python3 -B tests/pack.py
-run packapart python3 -B tests/pack.py apart
 run sent python3 -B tests/sent.py 18279
 run senttls python3 -B tests/sent.py 18280 tls
 run httplog python3 -B tests/httplog.py 18301
@@ -62,6 +61,7 @@ run httplogtls python3 -B tests/httplog.py 18302 tls
 run drain python3 -B tests/drain.py 18291
 run door python3 -B tests/door.py 18310
 run rest python3 -B tests/rest.py 18311
+run any python3 -B tests/any.py 18312
 run draintls python3 -B tests/drain.py 18292 tls
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls
@@ -81,14 +81,13 @@ run tls python3 -B tests/tls.py "$MADE/fetch"
 run tlsserver python3 -B tests/tlsserver.py 18237
 run tlsinside python3 -B tests/tls.py "$MADE/fetchinside" inside
 run tlsserverinside python3 -B tests/tlsserver.py 18240 inside
-run tlsserverapart python3 -B tests/tlsserver.py 18261 apart
 run resolv python3 -B tests/resolv.py
 run command python3 -B tests/command.py
 run addresses python3 -B tests/addresses.py
 run names python3 -B tests/names.py 18242
 run postgres python3 -B tests/postgres.py 18243
 run postgrestls python3 -B tests/postgres.py 18247 tls
-run apart python3 -B tests/apart.py 18256
+run several python3 -B tests/several.py 18256
 run actors python3 -B tests/actors.py 18306
 run actorsfunctions python3 -B tests/actors.py 18307 functions
 run cells python3 -B tests/cells.py

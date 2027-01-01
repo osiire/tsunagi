@@ -27,15 +27,7 @@ theorem Does.same {p : Fin P.world.sigs.size} {C : Nat → Calls P} {f} (h : Doe
 /-- Another part, under a number that is not known here. Its type is. -/
 def callAt (call : Calls P) (p : Fin P.world.sigs.size) {s : Sig} (h : P.world.sigs[p] = s) : Env T s.needs → Around P → Run P s := h ▸ call p
 def opCall {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) : Op W home s := h ▸ .call p
-def opApart {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (goes : s.goes W.bases = true) (ends : s.outs.isEmpty = false) : Op W home s :=
-  h ▸ .apart p (by rw [h]; exact goes) (by rw [h]; exact ends)
-@[inline] def apartAt (p : Fin P.world.sigs.size) {s : Sig} (h : P.world.sigs[p] = s) (goes : s.goes P.world.bases = true) (e : Env T s.needs) (here : Around P → Run P s) (w : Around P) : Run P s :=
-  cast (by rw [h]) (apart (P := P) p (by rw [h]; exact goes) (cast (by rw [h]) e) (fun w => cast (by rw [h]) (here w)) w)
 theorem does_call (call : Calls P) {home : String} (p) {s : Sig} (h : P.world.sigs[p] = s) (e w) : does call (opCall (home := home) p h) e w = callAt call p h e w := by subst h; rfl
-theorem does_apart (call : Calls P) {home : String} (p) {s : Sig} (h : P.world.sigs[p] = s) (goes ends) (e w) :
-    does call (opApart (home := home) p h goes ends) e w = apartAt p h goes e (callAt call p h e) w := by
-  subst h; rfl
-theorem whole_apart {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (goes ends) : (opApart (W := W) (home := home) p h goes ends).wholeTask = false := by subst h; exact ends
 theorem whole_call {W : World T} {home : String} (p : Fin W.sigs.size) {s : Sig} (h : W.sigs[p] = s) (ends : s.outs.isEmpty = false) : (opCall (W := W) (home := home) p h).wholeTask = false := by subst h; exact ends
 
 theorem le_refl (r : Res) : r.le r = true := by simp [Res.le]

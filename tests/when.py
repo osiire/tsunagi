@@ -95,34 +95,32 @@ tsu part taker (length : nat, most : nat) -> done
     get
       | short | long =>
 '''
-APART = "tsu threads 4\n" + CELLS + '''
-tsu part workers (most : nat) -> done apart
+FOUR = "tsu threads 4\n" + CELLS + '''
+tsu part workers (most : nat) -> done
   worker
   return done
-tsu part players (me : nat, all : nat, most : nat) -> done apart
+tsu part players (me : nat, all : nat, most : nat) -> done
   player
   return done
-tsu part markers (me : nat, most : nat) -> done apart
+tsu part markers (me : nat, most : nat) -> done
   marker
   return done
-tsu part takers (most : nat) -> done apart
+tsu part takers (most : nat) -> done
   taker length=2
   return done
 /-- Empties `free`, and then two want the only one that comes. -/
-tsu part fighter -> done apart
+tsu part fighter -> done
   afterMilliseconds milliseconds=300
   takeOneBy
     | ok => print text="got\\n"
     | late => print text="late\\n"
   finish_
   return done
--- `nameProcess` is only in the first thread, so these stay there.
 tsu part here_ -> done
-  nameProcess name="here"
   slowly
   finish_
   return done
-tsu part sleeper -> done apart
+tsu part sleeper -> done
   more
   slowly
   finish_
@@ -145,7 +143,7 @@ tsu main
       print
       exit status=0
     | turns =>
-      -- One in this thread, so that each side must wake the other.
+      -- `main` is one of them, so that each side must wake the other.
       players.spawn me=0 all=3
       players.spawn me=1 all=3
       player me=2 all=3
@@ -231,14 +229,12 @@ tsu main
       exit status=0
     | none => exit status=1
 '''
-# No other thread does anything for it: with `nameProcess` the tasks stay in the first one.
-ALONE = CELLS + '''
+# The same with one thread, which waits for all in its own epoll.
+ALONE = "tsu threads 1\n" + CELLS + '''
 tsu part workerHere (most : nat) -> never
-  nameProcess name="here"
   worker
   finish
 tsu part playerHere (me : nat, all : nat, most : nat) -> never
-  nameProcess name="here"
   player
   finish
 tsu main
@@ -275,7 +271,7 @@ tsu main
       exit status=0
     | none | table | fight | other | letters => exit status=1
 '''
-# A wait for a cell and for a connection at once. Each client is a task, which begins in the first thread. With `away` it goes on in another one.
+# A wait for a cell and for a connection at once. Each client is a task, and with `away` another one goes on with it.
 READS = '''
 tsu threads 4
 tsu cell news : nat := 0
@@ -359,7 +355,7 @@ tsu main
 with tempfile.TemporaryDirectory() as d:
     made = {}
     def make(name, text): made[name] = build.build(d, name, text)
-    l = [threading.Thread(target=make, args=a) for a in (("apart", APART), ("alone", ALONE), *([] if build.FUNCTIONS else [("reads", READS.replace("PORT", str(PORT)))]))]; [t.start() for t in l]; [t.join() for t in l]
+    l = [threading.Thread(target=make, args=a) for a in (("four", FOUR), ("alone", ALONE), *([] if build.FUNCTIONS else [("reads", READS.replace("PORT", str(PORT)))]))]; [t.start() for t in l]; [t.join() for t in l]
     for name, (ok, out) in sorted(made.items()): check(f"builds: {name}", ok and "warning" not in out, out[-3000:])
     if failed: sys.exit(1)
     def run(name, mode, n=0):
@@ -368,18 +364,18 @@ with tempfile.TemporaryDirectory() as d:
         except subprocess.TimeoutExpired: return None, "somebody sleeps on", 30
         return r.returncode, r.stderr, time.time() - t
     for i in range(5):
-        c, out, _ = run("apart", "permits", 50); check("three at a time, and nobody sleeps on", (c, out) == (0, "3 0 0 42\n"), (c, out))
-        c, out, t = run("apart", "turns", 5000); check("one after the other, in three threads", (c, out) == (0, "3 0 0 3\n"), (c, out, t))
-        c, out, _ = run("apart", "letters", 3000); check("two outcomes, and all that was given is taken", (c, out) == (0, "3 0 0 2\n"), (c, out))
-    for name in ("apart", "alone"):
-        c, out, t = run(name, "late"); check(f"the deadline: {name}", (c, out) == (0, "late\n" + "1\n" * (name == "apart")) and .19 < t < 1.5, (c, out, t))
+        c, out, _ = run("four", "permits", 50); check("three at a time, and nobody sleeps on", (c, out) == (0, "3 0 0 42\n"), (c, out))
+        c, out, t = run("four", "turns", 5000); check("one after the other, in three threads", (c, out) == (0, "3 0 0 3\n"), (c, out, t))
+        c, out, _ = run("four", "letters", 3000); check("two outcomes, and all that was given is taken", (c, out) == (0, "3 0 0 2\n"), (c, out))
+    for name in ("four", "alone"):
+        c, out, t = run(name, "late"); check(f"the deadline: {name}", (c, out) == (0, "late\n" + "1\n" * (name == "four")) and .19 < t < 1.5, (c, out, t))
     used = lambda: sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
-    before = used(); c, out, _ = run("apart", "fight"); check("one of two gets it, and the other one is late", (c, out) == (0, "got\nlate\n0\n"), (c, out))
+    before = used(); c, out, _ = run("four", "fight"); check("one of two gets it, and the other one is late", (c, out) == (0, "got\nlate\n0\n"), (c, out))
     check("who waits needs no processor", used() - before < .05, used() - before)
     # If the table were copied each time, also by who only looks and waits, that would be 1.6 MB for each, so 64 GB in all.
-    c, out, t = run("apart", "table", 20000); check("a large table is changed in its place", (c, out) == (0, "40000\n") and t < 15, (c, out, t))
+    c, out, t = run("four", "table", 20000); check("a large table is changed in its place", (c, out) == (0, "40000\n") and t < 15, (c, out, t))
     # Each look takes some milliseconds, and there are 300 changes that do not concern those who wait.
-    short = run("apart", "other", 0)[2]; c, out, t = run("apart", "other", 300); check("another cell wakes nobody", c == 0 and t < short + 2, (c, out, short, t))
+    short = run("four", "other", 0)[2]; c, out, t = run("four", "other", 300); check("another cell wakes nobody", c == 0 and t < short + 2, (c, out, short, t))
     c, out, _ = run("alone", "turns", 5000); check("one after the other, in one thread", (c, out) == (0, "3 0 0 3\n"), (c, out))
     c, out, _ = run("alone", "permits", 50); check("three at a time, in one thread", (c, out) == (0, "3 0 0 40\n"), (c, out))
     # `tsu functions` does not know `orRead` yet.
@@ -399,7 +395,7 @@ with tempfile.TemporaryDirectory() as d:
     try:
         first = open_()
         for away in (False, True):
-            where = "in another thread" if away else "in the first thread"
+            where = "in another task" if away else "in the first task"
             a, b = client(away), client(away); time.sleep(.1)
             a.say(b"m"); x = a.readline(); y = b.readline(); check(f"who waits for both hears of the cell, {where}", x == y and x.strip().isdigit(), (x, y)); n = int(x)
             a.say(b"o"); time.sleep(.05); a.say(b"m"); got = told(b, n + 1), told(a, n + 1); check(f"and what comes over the connection, {where}", got == (n + 1, n + 1), got)

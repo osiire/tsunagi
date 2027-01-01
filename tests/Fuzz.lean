@@ -8,9 +8,9 @@ def change (p : RawProg) : IO RawProg := do
   let body ← IO.rand 0 (p.bodies.length - 1)
   let b := p.bodies[body]?.getD default
   if b.nodes.isEmpty then return p
-  -- Another thread is to do it.
+  -- With one thread more may stay open.
   if (← IO.rand 0 9) == 0 then
-    return { p with bodies := p.bodies.set body { b with apart := !b.apart } }
+    return { p with threads := if p.threads == 1 then 4 else 1 }
   let i ← IO.rand 0 (b.nodes.length - 1)
   let n := b.nodes[i]?.getD default
   -- Now and then from another part, which may belong to a library.

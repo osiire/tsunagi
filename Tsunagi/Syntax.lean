@@ -39,8 +39,7 @@ inductive Item
   /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
   | cell (name lean type : String)
   | fn (name lean needs : String) (outs : Named') (reads writes : List String) (manner : Manner)
-  /-- `apart`: another thread does it. -/
-  | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode) (apart : Bool)
+  | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode)
   | threads (number : Nat)
   deriving Inhabited
 
@@ -80,13 +79,13 @@ def fnSigs (names : Names) (l : List Item) : Except String Sigs := (·.flatten) 
     return (n, sig) :: if manner.waits? then sig.orReads names.kept n else []
   | _ => pure []
 def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
-  | .part n needs exits entry nodes apart =>
-    return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes, apart⟩
+  | .part n needs exits entry nodes =>
+    return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes⟩
   | _ => pure none
 /-- The program so far, and the functions that have cells. -/
 def progOf (names : Names) (l : List Item) : Except String RawProg := do
   let bodies ← bodies names l
-  let threads := if bodies.any (·.apart) then l.findSome? fun | .threads n => some n | _ => none else none
+  let threads := l.findSome? fun | .threads n => some n | _ => none
   return { names, bodies, threads := threads.getD 4, whens := l.filterMap fun | .fn n _ _ _ _ _ m => if m.waits? then some n else none | _ => none }
 def cellsOf (names : Names) (l : List Item) : Except String Ctx := l.filterMapM fun
   | .cell n _ t => return some (n, ← readTy names t)
@@ -132,7 +131,7 @@ syntax (name := tsuState) (docComment)? "tsu " &"state " ident &" of " ident (" 
 /-- A kind of inbox: what can be sent to it, and how much may lie in one. `NAME.open` makes one while the program runs. -/
 syntax (name := tsuQueue) (docComment)? "tsu " &"queue " ident &" of " ident &" most " num : command
 syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " term " := " term : command
-syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
+syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
 /-- Changes cells: `tsu update next -> ok (n : nat) of count := ok count (count + 1)`. All cells after `of` are changed at once, and in between nobody else sees them, whichever thread they are in. -/
 syntax (name := tsuUpdate) (docComment)? "tsu " &"update " tsuSig &" of " ident,+ (&" reads " ident,+)? (&" steps " num)? " := " term : command
 /-- The same, but the function may say `wait`: then nothing is changed, and the task sleeps until somebody has changed one of these cells. Then it is asked again.
@@ -146,8 +145,8 @@ syntax tsuInstead := ident " as " ident
 syntax (name := tsuUse) (docComment)? "tsu " &"use " ident " as " ident (" with " tsuInstead,+)? : command
 /-- Shows the types of all operations, or of one: `tsu help send`. -/
 syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
-syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig (&" apart")? ppLine tsuBlock : command
-/-- How many threads there are for what is done `apart`. It is 4 if nothing is said. -/
+syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig ppLine tsuBlock : command
+/-- How many threads there are. It is 4 if nothing is said, and 1 if nothing is spawned. With `tsu threads 1` tasks take turns only where one waits, so nobody comes in between two steps, and what calculates for long makes all wait. -/
 syntax (name := tsuThreads) (docComment)? "tsu " &"threads " num : command
 /-- `tsu main` of this file, or of one that takes it, writes no `main`, but `tsuMain`. So a file for each way to build can say `tsu graph` or `tsu functions`. -/
 syntax (name := tsuWithout) "tsu " &"without " &"main" : command
@@ -393,7 +392,7 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
 def waitIn (t : Syntax) : Option Syntax := t.find? fun s => s.isIdent && s.getId == `wait
 /-- `by_`: for a function that may wait, whether it has a deadline. -/
 def addFn (stx : Syntax) (by_ : Option Bool := none) : CommandElabM Unit := do
-  let `($[$_:docComment]? tsu function $sig:tsuSig $[apart%$apart]? $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
+  let `($[$_:docComment]? tsu function $sig:tsuSig $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
   orBroken sig do
   let (x, needs, outs) ← readSig sig
   let name ← newName x
@@ -447,14 +446,7 @@ def addFn (stx : Syntax) (by_ : Option Bool := none) : CommandElabM Unit := do
       $(← term s!"(_root_.Sum.inr (), {old}, ())") $(← term s!"fun r => ({some' "r.1"}, r.2)"))
   let manner := match by_, steps with | some by_, _ => Manner.waits by_ | _, some n => .within n | _, _ => .plain
   let result := if steps.isSome then product [s!"({product' results} ⊕ _root_.Unit)", product (writeTypes.map (·.2))] else result
-  if let some a := apart then
-    unless reads.isEmpty && writes.isEmpty do throwErrorAt a "nobody else could use these cells for as long as this calculates. Give it what it needs as a value, and let a `tsu update` put in what comes back"
-    -- A part with this function as its only node, so that a thread has something to do.
-    let work := name ++ ".apart"
-    let outs' := if steps.isSome then outs ++ [("tooLong", "")] else outs
-    add (.fn work (written name) needs outs reads writes manner)
-    add (.part name needs outs' "it" [⟨"it", work, [], outs'.map fun (o, _) => (o, s!"exit.{o}")⟩] true)
-  else add (.fn name (written name) needs outs reads writes manner)
+  add (.fn name (written name) needs outs reads writes manner)
   elabCommand (← `(set_option linter.unusedVariables false in
     public def $(mkIdentFrom x (x.getId ++ `run)) $binders* : $(← term result) := $inner))
   if by_.isNone && (← get).messages.hasErrors then if let some w := waitIn body then
@@ -636,9 +628,9 @@ def readable (s : String) : String :=
       let more := ((more.drop 1).dropWhile Char.isDigit).toString
       s!"line {n}" ++ if more.startsWith "_" then ((more.drop 1).dropWhile Char.isDigit).toString else more)
 
-def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) (apart : Bool := false) : CommandElabM Unit := do
+def addPart (x : Syntax) (name needs : String) (exits : Named') (b : TSyntax ``tsuBlock) : CommandElabM Unit := do
   -- With a mistake inside, its type is right all the same. So what uses it is looked at as if it were whole.
-  let half : CommandElabM Unit := do unless name == "main" do setBroken name; add (.part name needs exits "" [] apart)
+  let half : CommandElabM Unit := do unless name == "main" do setBroken name; add (.part name needs exits "" [])
   try whole half catch e => half; throw e
 where whole (half : CommandElabM Unit) : CommandElabM Unit := do
   let b : TSyntax ``tsuBlock := ⟨((numbered b).run 0).1⟩
@@ -648,7 +640,7 @@ where whole (half : CommandElabM Unit) : CommandElabM Unit := do
   let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say x (fnSigs names l)))
   let w : Where := ⟨fun n => (sigs.filter (·.1 == n)).map fun (_, s) => s.outs.map (·.1), exits.map (·.1)⟩
   let (entry, made) ← (block w (stmts b) b none none).run {}
-  let item := Item.part name needs exits entry made.nodes apart
+  let item := Item.part name needs exits entry made.nodes
   let some body := (← say x (bodies names [item])).head? | return
   let found := body.infer sigs (showTy names)
   for (s, n) in made.asked do
@@ -657,7 +649,7 @@ where whole (half : CommandElabM Unit) : CommandElabM Unit := do
       | none => if n.startsWith "exit." then s!"it goes to `return {n.drop 5}`" else "nothing comes here")
   -- It is not among the parts that are known yet.
   let with_ := { prog with bodies := body :: prog.bodies.filter (·.name != name) }
-  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) ++ if found.problems.isEmpty then with_.wrongRests sigs body else []
+  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ if found.problems.isEmpty then with_.wrongRests sigs body else []
   for p in problems do
     -- The first node that the message names is where it is.
     let place := (made.places.filterMap fun (n, s) => match p.splitOn n with | a :: _ :: _ => some (a.length, s) | _ => none)
@@ -689,10 +681,10 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
   | .cell n l t => .cell (move n) l t
   | .fn n l i o r w s => .fn (move n) l (types i) (outs o) (r.map move) (w.map move) s
   | .threads n => .threads n
-  | .part n i o e nodes apart => .part (move n) (types i) (outs o) e (nodes.map fun x =>
+  | .part n i o e nodes => .part (move n) (types i) (outs o) e (nodes.map fun x =>
       let state := lastPart x.op
       let base := (x.op.dropEnd (state.length + 1)).toString
-      { x with op := if own.contains base then s!"{move base}.{state}" else move x.op }) apart
+      { x with op := if own.contains base then s!"{move base}.{state}" else move x.op })
 
 @[command_elab tsuUse] def elabUse : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu use $old:ident as $new:ident $[with $ws,*]?) := stx | throwUnsupportedSyntax
@@ -714,24 +706,23 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     let i := i.copy (l.filterMap fun | .type n => some n | _ => none) (mine.map (·.name)) lib name instead
     -- With other things in their place, it may not fit any more.
     if bad then setBroken i.name
-    if let .part n needs exits entry nodes apart := i then unless bad || instead.isEmpty do
+    if let .part n needs exits entry nodes := i then unless bad || instead.isEmpty do
       let l ← known
       let names ← say new (namesOf l)
       let prog ← say new (progOf names l)
       let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
-      let some body := (← say new (bodies names [.part n needs exits entry nodes apart])).head? | continue
-      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) ++ { prog with bodies := body :: prog.bodies.filter (·.name != n) }.wrongRests sigs body do throwErrorAt new "with that, it does not fit: {readable p}"
+      let some body := (← say new (bodies names [.part n needs exits entry nodes])).head? | continue
+      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ { prog with bodies := body :: prog.bodies.filter (·.name != n) }.wrongRests sigs body do throwErrorAt new "with that, it does not fit: {readable p}"
     add i
 
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
-  let `($[$_:docComment]? tsu part $sig:tsuSig $[apart%$apart]? $b:tsuBlock) := stx | throwUnsupportedSyntax
+  let `($[$_:docComment]? tsu part $sig:tsuSig $b:tsuBlock) := stx | throwUnsupportedSyntax
   orBroken sig do
   let (x, needs, exits) ← readSig sig
   -- `never` is no outcome: whoever calls this has nothing to say about what comes after it.
   let never := exits.map (·.1) == ["never"]
   if never && !(exits.all (·.2.isEmpty)) then throwErrorAt x "what never returns gives nothing back"
-  if let (true, some a) := (never, apart) then throwErrorAt a "nobody waits for what never returns, so it needs no `apart`. `{written x.getId.toString}.spawn` begins it, and it goes on wherever there is time"
-  addPart x (← newName x) needs (if never then [] else exits) b apart.isSome
+  addPart x (← newName x) needs (if never then [] else exits) b
 
 @[command_elab tsuThreads] def elabThreads : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu threads $n:num) := stx | throwUnsupportedSyntax
@@ -752,7 +743,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
       if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}"
       pure sigs
   let vars (Γ : Ctx) := if Γ.isEmpty then "" else s!" ({showCtx names Γ})"
-  logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}{if let (some _, some part) := (x, before ["spawn"] n) then s!". {prog.whereTo part}" else ""}")))
+  logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}")))
 
 /-- Whether a file has an `initialize`. Lean does not tell this to files that import it, so we look at all that
 Lean wrote about the file. -/
@@ -775,7 +766,7 @@ initialize addLinter { run := fun stx => do
 def usedQueues (l : List Item) : List Item :=
   let types (s : String) := (s.splitOn ", ").map fun v => (v.splitOn ": ").getLast!
   let said : Item → List String
-    | .part _ needs exits _ nodes _ => (needs :: exits.map (·.2)).flatMap types ++ nodes.map (·.op)
+    | .part _ needs exits _ nodes => (needs :: exits.map (·.2)).flatMap types ++ nodes.map (·.op)
     | .fn _ _ needs outs .. => (needs :: outs.map (·.2)).flatMap types
     | .state _ base field => base :: types field
     | .duty _ field => types field
@@ -795,7 +786,7 @@ def reached (l : List Item) : List Item := Id.run do
     if have_.contains n then continue
     have_ := n :: have_
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
-    | some (.part _ _ _ _ nodes _) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
+    | some (.part _ _ _ _ nodes) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)

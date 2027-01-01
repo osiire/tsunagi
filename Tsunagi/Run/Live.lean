@@ -16,16 +16,12 @@ def Ghost.of {α : Type u} (a : α) : Ghost α := ⟨(· = a), a, fun _ => .rfl�
 noncomputable def Ghost.out {α : Type u} (g : Ghost α) : α := Classical.choose g.one
 @[simp] theorem Ghost.out_of {α : Type u} (a : α) : (Ghost.of a).out = a := (((Classical.choose_spec (Ghost.of a).one) a).1 rfl).symm
 
-/-- How a wait ended in the first thread. `told`: a letter has come, or a cell has changed, so it looks again. -/
+/-- How a wait ended where there is only one thread. `told`: a letter has come, or a cell has changed, so it looks again. -/
 inductive How | ready | late | told
 
 /-- What a task can want of the machine, and what it hears when it goes on. -/
 inductive Ask (P : Prog T) : Type → Type
   | wait (until_ : Nat) : Ask P Bool
-  /-- `()`: there are no other threads, so it has to do it itself. -/
-  | apart (job : Job P) : Ask P (Did T P.world.sigs[job.part] ⊕ Unit)
-
-
   | openBox (queue most : Nat) : Ask P (Handle × To)
   | closeBox (box : Handle) : Ask P Unit
   /-- 0: ok, 1: full, 2: gone. -/
@@ -41,9 +37,6 @@ inductive Ask (P : Prog T) : Type → Type
   | exit (status : UInt8) : Ask P Empty
 def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A) → Turn P A
   | _, .wait u, g => .wait u (g true) (g false)
-  | _, .apart job, g => .apart job (fun d => g (.inl d)) (g (.inr ()))
-
-
   | _, .openBox q most, g => .openBox q most fun box to => g (box, to)
   | _, .closeBox box, g => .closeBox box (g ())
   | _, .post to what, g => .post to what (g 0) (g 1) (g 2)
@@ -58,10 +51,6 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .go a => .go (f a)
   | .wait u a b => .wait u (f a) (f b)
   | .rest fd u self => .rest fd u (self.map f)
-  | .apart job back here => .apart job (fun d => f (back d)) (f here)
-  | .report r => .report r
-
-
   | .openBox q most back => .openBox q most fun box to => f (back box to)
   | .closeBox box a => .closeBox box (f a)
   | .post to what a b c => .post to what (f a) (f b) (f c)
@@ -99,7 +88,7 @@ open Linux
 variable {T : Types} {P : Prog T}
 
 /-- A whole task. `error`: the function has given up, since it counts how often it goes round, and this is what it leaves. -/
-abbrev Whole (P : Prog T) := Fun.Task (Ask P) (Around P) (Except (Around P) (Around P × Report P))
+abbrev Whole (P : Prog T) := Fun.Task (Ask P) (Around P) (Except (Around P) Empty)
 abbrev Around.turn (w : Around P) (a : At P) : Talk (Shared P × Turn P (At P)) := a.turn w.all w.epoll w.id
 
 /-- The function does what `u` says, then what the graph says. Nodes that ask nobody are gone through at once. -/
@@ -109,7 +98,6 @@ inductive Follows : Around P → Talk (Shared P × Turn P (At P)) → Whole P �
   | call {w : Around P} {β : Type} (c : Call β) {g f} (h : ∀ r, Follows w (g r) (f r)) : Follows w (.call c g) (.call c f)
   | stop {w : Around P} {ι : Type} (q : Ask P ι) (left : Around P) (g : ι → At P) {t : Turn P (At P)} (e : t.stays = q.turn g) {f} (h : ∀ i w', Follows w' (w'.turn (g i)) (f i w')) :
       Follows w (.done (left.all, t)) (.stop q left f)
-  | report {w : Around P} (w' : Around P) (r : Report P) : Follows w (.done (w'.all, .report r)) (.done (.ok (w', r)))
 /-- Going through nodes that ask nobody. -/
 inductive Leads (w : Around P) : Talk (Shared P × Turn P (At P)) → Talk (Shared P × Turn P (At P)) → Prop
   | here (u) : Leads w u u
@@ -129,12 +117,6 @@ theorem Follows.of_stop {w : Around P} {u} {ι : Type} {q : Ask P ι} {left} {f}
   | go _ ih => obtain ⟨g, ⟨t, s, l⟩, h⟩ := ih e; exact ⟨g, ⟨t, s, .go l⟩, h⟩
   | stop q left g s h => cases e; exact ⟨g, ⟨_, s, .here _⟩, h⟩
   | _ => cases e
-theorem Follows.of_report {w : Around P} {u} {w' : Around P} {r : Report P} (h : Follows w u (.done (.ok (w', r)))) : Leads w u (.done (w'.all, .report r)) := by
-  generalize e : (Fun.Task.done (.ok (w', r)) : Whole P) = t at h
-  induction h with
-  | go _ ih => exact .go (ih e)
-  | report => cases e; exact .here _
-  | _ => cases e
 
 /-- A task that waits, or that runs. -/
 inductive Live (P : Prog T) : Type 1
@@ -147,7 +129,7 @@ noncomputable def Live.at : Live P → At P
 
 /-- What a function does until it stops. What the tasks share is only in `t`: if it were kept here too, a table in a cell would be copied when it is changed. The last two arguments are only for the proof. -/
 def speak : (t : Whole P) → {w : Around P} → (u : Ghost (Talk (Shared P × Turn P (At P)))) → Follows w u.out t → Talk (Shared P × Turn P (Live P))
-  | .done (.ok (w, r)), _, _, _ => .done (w.all, .report r)
+  | .done (.ok x), _, _, _ => x.elim
   -- After so many rounds that nobody will see it. There is no way back into the graph from here.
   | .done (.error w), _, _, _ => .call (.print "Tsunagi: a task has gone round too often.\n".toUTF8) fun _ => .done (w.all, .exit 1)
   | .call c f, w, _, h => .call c fun r => speak (f r) (w := w) ⟨(· = h.of_call.choose r), _, fun _ => .rfl⟩ (by change Follows _ (Ghost.of (h.of_call.choose r)).out _; rw [Ghost.out_of]; exact h.of_call.choose_spec.2 r)

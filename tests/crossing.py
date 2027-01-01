@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""crossing.py PORT: what is open goes to another thread and comes back, in the middle of what it was doing."""
+"""crossing.py PORT: what is open goes from one task and thread to another and comes back, in the middle of what it was doing."""
 import build, hashlib, os, signal, socket, subprocess, sys, tempfile, time
-from apart import many
+from several import many
 PORT = int(sys.argv[1]); failed = 0; SIZE = 6000000
 PROGRAM = '''def big : Nat → ByteArray := fun n => ⟨Array.ofFn (n := n) fun i => UInt8.ofNat (i.val / 1000)⟩
 namespace lib
@@ -13,7 +13,7 @@ tsu part give (conn : connection) -> ok (conn : numbered)
   first
   numbered.make it=conn
   return ok
-tsu part more (conn : numbered) -> ok (conn : numbered) apart
+tsu part more (conn : numbered) -> ok (conn : numbered)
   numbered.open it=conn
   next
   numbered.make it=conn
@@ -38,7 +38,7 @@ tsu function nothing -> ok (data : bytes) := ok .empty
 tsu function late -> ok (why : reason) := ok .timeout
 tsu function eight (data : bytes) -> all | less := if data.size < 8 then less else all
 /-- Eight bytes come in, in some pieces, and go out again. -/
-tsu part echo (conn : connection) -> ok (conn : connection) | failed (why : reason) apart
+tsu part echo (conn : connection) -> ok (conn : connection) | failed (why : reason)
   nothing
   repeat
     net.receiveSome seconds=40 data=more
@@ -51,8 +51,8 @@ tsu part echo (conn : connection) -> ok (conn : connection) | failed (why : reas
   net.sendAll seconds=40
     | failed => close it=conn; return failed
   return ok
-/-- The rest of something that the first thread began. -/
-tsu part rest (conn : unsent) -> ok (conn : connection) | failed (why : reason) apart
+/-- The rest of something that somebody else began. -/
+tsu part rest (conn : unsent) -> ok (conn : connection) | failed (why : reason)
   after seconds=40
   repeat
     waitWrite
@@ -62,14 +62,14 @@ tsu part rest (conn : unsent) -> ok (conn : connection) | failed (why : reason) 
       | done => return ok
       | part => continue
       | err => close it=conn; return failed
-/-- Begins something that the first thread ends. -/
-tsu part begun (conn : connection) -> ok (conn : connection) | part (conn : unsent) | failed (why : reason) apart
+/-- Begins something that somebody else ends. -/
+tsu part begun (conn : connection) -> ok (conn : connection) | part (conn : unsent) | failed (why : reason)
   much
   send
     | done => return ok
     | part => return part
     | err => close it=conn; return failed
-tsu part piece (file : file, left : nat) -> ok (file : file, data : bytes, left : nat) | failed (why : reason) apart
+tsu part piece (file : file, left : nat) -> ok (file : file, data : bytes, left : nat) | failed (why : reason)
   readFile
     | got => return ok
     | done | short => close it=file; late; return failed
@@ -83,8 +83,8 @@ tsu part ended (child : child) -> ok (status : nat) | failed (why : reason)
       | running => waitRead conn=child
           | ready => continue
           | timeout | err => killChild; continue
-/-- What a program writes that the first thread has started, and how it ends. -/
-tsu part readAll (fromChild : input, child : child) -> ok (all : bytes, status : nat) | failed (why : reason) apart
+/-- What a program writes that somebody else has started, and how it ends. -/
+tsu part readAll (fromChild : input, child : child) -> ok (all : bytes, status : nat) | failed (why : reason)
   nothing data=all
   after seconds=40
   repeat
@@ -100,7 +100,7 @@ tsu part readAll (fromChild : input, child : child) -> ok (all : bytes, status :
   ended
     | failed => return failed
   return ok
-tsu part get (udp : udp) -> ok (udp : udp, data : bytes) | failed (why : reason) apart
+tsu part get (udp : udp) -> ok (udp : udp, data : bytes) | failed (why : reason)
   after seconds=40
   waitRead conn=udp
     | timeout => close it=udp; late; return failed
@@ -109,14 +109,13 @@ tsu part get (udp : udp) -> ok (udp : udp, data : bytes) | failed (why : reason)
     | got => return ok
     | again => close it=udp; late; return failed
     | err => close it=udp; return failed
-tsu part goodbye (conn : connection) -> gone apart
+tsu part goodbye (conn : connection) -> gone
   say text="bye"
   net.sendAll seconds=40
     | failed => close it=conn; return gone
   close it=conn
   return gone
-/-- In another thread already, so these are ordinary calls. -/
-tsu part within (conn : connection) -> ok (conn : connection) | failed (why : reason) apart
+tsu part within (conn : connection) -> ok (conn : connection) | failed (why : reason)
   echo
     | failed => return failed
   echo
@@ -357,7 +356,7 @@ def child():
 def udp():
     c = Client(); return [c.ask("udp", 11) for _ in range(3)] == ["one message"] * 3
 def gone():
-    """Whoever goes away while another thread has the connection."""
+    """Whoever goes away while another part has the connection."""
     c = Client(); c.send("chat"); time.sleep(.1); c.send("one "); c.s.close(); return True
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
@@ -369,8 +368,8 @@ if __name__ == "__main__":
             p = subprocess.Popen([d + "/" + name], cwd=d, stderr=subprocess.PIPE)
             try:
                 time.sleep(.4); fds = lambda: sorted(os.listdir(f"/proc/{p.pid}/fd")); bye(); n = fds()
-                for f, what in ((chat, "a connection goes there and comes back, three times"), (lambda: large("half"), "another thread sends the rest of what the first one began"),
-                    (lambda: large("halfway"), "the first one sends the rest of what another thread began"), (inside, "a part within a part that another thread does"),
+                for f, what in ((chat, "a connection goes there and comes back, three times"), (lambda: large("half"), "one part sends the rest of what another one began"),
+                    (lambda: large("halfway"), "and the other way round"), (inside, "a part within a part"),
                     (inbox, "an actor gets it, and sends it back"), (lies, "an inbox with files is full, and then closed"), (bye, "it is closed there"), (files, "a file, read on where the other one stopped"), (child, "a child and its output"), (udp, "UDP"), (gone, "the client goes away")):
                     say(f(), f"{name}: {what}")
                 many_ = many([f for f in (chat, inside, inbox, lies, bye, files, child, lambda: large("half"), lambda: large("halfway")) for _ in range(3 if name == "one" else 8)])

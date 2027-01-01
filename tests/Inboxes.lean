@@ -29,7 +29,7 @@ tsu part lend (conn : connection, to : asks.to) -> ok (conn : connection) | gone
     | late => conns.close; return gone
   conns.close
   return ok
-tsu function count (n : nat) -> even (n : nat) | odd apart := if n % 2 == 0 then even (n / 2) else odd
+tsu function count (n : nat) -> even (n : nat) | odd := if n % 2 == 0 then even (n / 2) else odd
 tsu part look (to : whens.to) -> done
   clock
   whens.send data=seconds
@@ -46,7 +46,7 @@ tsu part both (inbox : counts.inbox, other : whens.inbox) -> ok (inbox : counts.
   counts.receiveBy data=n
     | got => return ok
     | late => counts.close; return no
-tsu part talk (conn : connection, to : counts.to) -> ok (conn : connection) | part (conn : unsent, n : nat) | gone (why : reason) apart
+tsu part talk (conn : connection, to : counts.to) -> ok (conn : connection) | part (conn : unsent, n : nat) | gone (why : reason)
   return ok
 tsu part ask (conn : connection, to : counts.to) -> ok (conn : connection) | gone
   talk

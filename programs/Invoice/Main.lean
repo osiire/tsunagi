@@ -54,8 +54,8 @@ def invoice (items : List Item) (fonts : Array pdf.Font) : Except String pdf.Doc
     fun page pages => (·.1) <$> pdf.paragraph fonts small .center 0 (paper.height - pdf.mm 15) paper.width s!"{page} / {pages} ページ"
   return { fonts, pages, title := "請求書 2026-0042", author := "見本ソフトウェア株式会社" }
 
-/-- With many rows it takes a while, so another thread does it. -/
-tsu function draw (font : bytes) -> ok (data : bytes) | bad (why : text) apart :=
+/-- With many rows it takes a while. -/
+tsu function draw (font : bytes) -> ok (data : bytes) | bad (why : text) :=
   match do ((← invoice items #[← pdf.Font.read font]).file) with
   | .ok data => ok data
   | .error e => bad (e ++ "\n")

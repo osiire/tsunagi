@@ -102,7 +102,7 @@ def tupleS (l : List String) : String := "(" ++ String.join (l.map (· ++ ", "))
 inductive About
   | state (k : Nat) (opens : Bool) | duty (k : Nat) (opens : Bool) | queue (k : Nat) (word : String) | spawn (part : Nat)
   deriving Inhabited
-inductive Kind | act | fn (name slots : String) (cells : Bool) | when_ (name slots : String) | call (part : Nat) | apart (part : Nat) | other (about : About)
+inductive Kind | act | fn (name slots : String) (cells : Bool) | when_ (name slots : String) | call (part : Nat) | other (about : About)
 structure Out where
   /-- What there is on the way: the results by their names here, and what was left. -/
   there : Ctx
@@ -153,7 +153,7 @@ def run (text : String) : CommandElabM Unit := do
 /-- What a program must say of itself. The first five are for a library, the others for one part. -/
 inductive Key
   | type (name : String) | state (name : String) | duty (name : String) | queue (name : String)
-  | part (name : String) | goes (name : String) | slots (cells : List String) | needs (name : String)
+  | part (name : String) | slots (cells : List String) | needs (name : String)
   deriving Inhabited, BEq
 /-- Parts that were made once. They stand in the namespace `space`, with their place in `parts` as their number. -/
 structure Made' where
@@ -260,7 +260,7 @@ def reachedFrom (start : List String) (l : List Item) : List Item := Id.run do
     if have_.contains n then continue
     have_ := n :: have_
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
-    | some (.part _ _ _ _ nodes _) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
+    | some (.part _ _ _ _ nodes) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
@@ -289,7 +289,6 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
   let bodies := p.bodies.toArray
   let _states := p.names.states.filterMap (·.state)
   let _duties := p.names.duties.map (·.duty)
-  let apart := (p.bodies.filter (·.apart)).map (·.name)
   let index (x : String) := p.bodies.findIdx? (·.name == x)
   let mut usedFns : List String := []
   let mut usedActs : List Nat := []
@@ -317,7 +316,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
           else (s!".fn fn_{k} {slotsS slots}", .fn s!"fn_{k}" (slotsS slots) (!used.isEmpty), s, s!"(fn_{k}).sig")]
       if let some k := index n.op then
         let s := bodies[k]!.sig
-        cands := cands ++ [if apart.contains n.op && !s.outs.isEmpty then (s!".apart ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl rfl", .apart k, s, s!"sig_{k}") else (s!".call ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .call k, s, s!"sig_{k}")]
+        cands := cands ++ [(s!".call ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .call k, s, s!"sig_{k}")]
       if n.op.endsWith ".spawn" then if let some k := index (n.op.dropEnd ".spawn".length).toString then
         let s := bodies[k]!.sig.spawning
         cands := cands ++ [(s!".spawn ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.spawn k), s, s!"({sigText s} : Sig)")]
@@ -405,7 +404,7 @@ def fieldS : Option (String × Val) → String | none => "none" | some (x, v) =>
 def startsS : List String := ["@[expose] public section", "open Tsunagi.Core Tsunagi.Fun", "set_option maxRecDepth 10000", "set_option linter.all false", "set_option linter.defProp false"]
 
 /-- The parts that a part asks for, by number. -/
-def callsOf (made : Array Made) : List Nat := (made.toList.filterMap fun m => match m.kind with | .call k | .apart k => some k | _ => none).eraseDups
+def callsOf (made : Array Made) : List Nat := (made.toList.filterMap fun m => match m.kind with | .call k => some k | _ => none).eraseDups
 /-- All parts, callees first. -/
 def orderOf (all : Array (Array Made × Array Ctx × Out)) : Array Nat := Id.run do
   let calls := all.map fun a => callsOf a.1
@@ -469,14 +468,13 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     | .duty n => s!"\n  q{j} : N {idOf "duty" n} < W.duties.length\n  e{j} : W.duties[(⟨N {idOf "duty" n}, q{j}⟩ : Fin W.duties.length)] = {dutyText (names.duties.findIdx (·.name == n))}"
     | .queue n => s!"\n  q{j} : N {idOf "queue" n} < W.queues.length\n  e{j} : W.queues[(⟨N {idOf "queue" n}, q{j}⟩ : Fin W.queues.length)] = {queueText (names.queues.findIdx (·.name == n))}"
     | .part n => s!"\n  p{j} : N {idOf "part" n} < W.sigs.size\n  s{j} : W.sigs[(⟨N {idOf "part" n}, p{j}⟩ : Fin W.sigs.size)] = sig_{p.bodies.findIdx (·.name == n)}"
-    | .goes n => s!"\n  g{j} : Sig.goes W.bases sig_{p.bodies.findIdx (·.name == n)} = true"
     | .slots c => s!"\n  c{j} : Slots W.cells {ctxText (cellCtx c)}"
     | .needs n => let (s, i) := places[p.bodies.findIdx (·.name == n)]!; s!"\n  y{j} : {if s == space then "" else s ++ "."}Needs_{i} W N"
   let lines (l : List Key) := String.join (l.zipIdx.map fun (x, j) => line x j)
   write s!"/-- What a program must say of itself to have these parts. -/\nstructure Keys (W : World T) (N : Nat → Nat) where\n  one : True := trivial{lines keys}"
   -- What each part needs beside that.
   let needsOf (i : Nat) : List Key := ((kinds i).flatMap fun
-    | .call c => [.part (nameOf c), .needs (nameOf c)] | .apart c => [.part (nameOf c), .goes (nameOf c), .needs (nameOf c)]
+    | .call c => [.part (nameOf c), .needs (nameOf c)]
     | .other (.spawn c) => [.part (nameOf c)]
     | .fn f _ true | .when_ f _ => [.slots (cellsOf (fnName f))] | _ => []).eraseDups
   for i in here do write s!"structure Needs_{places[i]!.2} (W : World T) (N : Nat → Nat) where\n  k : Keys W N{lines (needsOf i)}"
@@ -502,24 +500,22 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     let home := q (homeOf (nameOf p))
     let calls := callsOf made
     -- How the things of the program are written here.
-    let partKey (c : Nat) : String × String × String := let n := nameOf c; let j := at' (.part n); (s!"(⟨N {idOf "part" n}, k.p{j}⟩ : Fin W.sigs.size)", s!"k.s{j}", s!"k.g{at' (.goes n)}")
+    let partKey (c : Nat) : String × String := let n := nameOf c; let j := at' (.part n); (s!"(⟨N {idOf "part" n}, k.p{j}⟩ : Fin W.sigs.size)", s!"k.s{j}")
     let stateKey (k : Nat) : String × String := let j := no_ (.state (stateName k)); (s!"(⟨N {idOf "state" (stateName k)}, k.k.q{j}⟩ : Fin W.states.length)", s!"k.k.e{j}")
     let dutyKey (k : Nat) : String × String := let j := no_ (.duty (dutyName k)); (s!"(⟨N {idOf "duty" (dutyName k)}, k.k.q{j}⟩ : Fin W.duties.length)", s!"k.k.e{j}")
     let queueKey (k : Nat) : String × String := let j := no_ (.queue (queueName k)); (s!"(⟨N {idOf "queue" (queueName k)}, k.k.q{j}⟩ : Fin W.queues.length)", s!"k.k.e{j}")
     let word : About → String | .queue _ w => w | .state _ o => if o then "open" else "make" | .duty _ o => if o then "settle" else "owe" | .spawn _ => "spawn"
-    let with_ (kind : Kind) (rfl_ : String) : String := match kind with
-      | .call c => let (i, s, _) := partKey c; s!"{i} {s}"
-      | .apart c => let (i, s, g) := partKey c; s!"{i} {s} {g}{rfl_}"
-      | .other (.spawn c) => let (i, s, _) := partKey c; s!"{i} {s} rfl"
+    let with_ (kind : Kind) : String := match kind with
+      | .call c => let (i, s) := partKey c; s!"{i} {s}"
+      | .other (.spawn c) => let (i, s) := partKey c; s!"{i} {s} rfl"
       | .other (.state k _) => let (i, e) := stateKey k; s!"{i} {e}"
       | .other (.duty k _) => let (i, e) := dutyKey k; s!"{i} {e}"
       | .other (.queue k w) => let (i, e) := queueKey k; s!"{i} {e}{if w == "post" then " rfl" else ""}"
       | _ => ""
     let homed : About → String | .spawn _ | .queue .. => s!"(home := {home}) " | _ => ""
     let opText (m : Made) : String := match m.kind with
-      | .call _ => s!"opCall {with_ m.kind " rfl"}"
-      | .apart _ => s!"opApart {with_ m.kind " rfl"}"
-      | .other a => s!"as% (op{(word a).capitalize} {homed a}{with_ m.kind " rfl"})"
+      | .call _ => s!"opCall {with_ m.kind}"
+      | .other a => s!"as% (op{(word a).capitalize} {homed a}{with_ m.kind})"
       | _ => m.op
     -- The graph.
     let mut ops : Std.HashMap String String := {}
@@ -550,18 +546,16 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let sig := match m.kind with | .act | .fn .. | .when_ .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let (closed, whole) := match m.kind with
         | .call _ => ("no rfl", "no (whole_call _ _ rfl)")
-        | .apart _ => ("no rfl", "no (whole_apart ..)")
         | .act | .fn .. | .when_ .. => ("no rfl", "no rfl")
-        | .other a => ("no rfl", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
+        | .other a => ("no rfl", s!"no (whole_{word a} {homed a}{with_ m.kind})")
       write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
   blockOf (s := {sig}) (rest := {ctxText m.rest}) ({m.op}) (as% ({unsure m.take} : Take ctx_{p}_{i} {ctxText m.sig.needs} {ctxText m.rest})) ({name}) [{edges}] same% ({if m.closed then "fun _ => rfl" else closed}) ({if m.whole then "fun _ => rfl" else whole})"
     write s!"def body_{p} : Body W {home} sig_{p} := \{ ctxs := ctxs_{p}, block := {tableS ((List.range ctxs.size).map (s!"block_{p}_{·}"))}, entry := ⟨{targetS entry.target}, {unsure entry.fits}⟩, start := Fits.plan _ }"
     -- The functions.
-    let apartText (k : Nat) (m : Made) (args : List String) := s!"apartAt (P := P) {with_ m.kind ""} {tupleS args} (fun w' => part_{k} c'{spaced args} w') w'"
     let otherText (m : Made) (args : String) := match m.kind with
       | .other (.state k o) => s!"{if o then "openAt" else "makeAt"} (P := P) {(stateKey k).1} {stateText k} {args} w'"
       | .other (.duty k o) => s!"{if o then "settleAt" else "oweAt"} (P := P) {(dutyKey k).1} {dutyText k} {args} w'"
-      | .other (.spawn c) => let (i, s, _) := partKey c; s!"spawnAt (P := P) {i} {s} rfl {args} w'"
+      | .other (.spawn c) => let (i, s) := partKey c; s!"spawnAt (P := P) {i} {s} rfl {args} w'"
       | .other (.queue k w) => let (i, e) := queueKey k; s!"{w}At (P := P) {i} {e}{if w == "post" then " rfl" else ""} {args} w'"
       | _ => s!"Tsunagi.Fun.does (P := P) (base 0) (home := {home}) ({m.op} : Op P.world _ {m.sigName}) {args} w'"
     let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
@@ -588,7 +582,6 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
           if shared then s!"Tsunagi.Fun.owning (P := P) ({f}) {slots} {tupleS m.args} w' fun d' w' => {on "d'" "w'"}"
           else on s!"(({f}).run {tupleS m.args} ()).1" "w'"
         | .call k => s!"(part_{k} c'{spaced m.args} w').andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
-        | .apart k => s!"({apartText k m m.args}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
         | .when_ f slots => s!"(Tsunagi.Fun.waits (P := P) ({f}) {slots} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
         | .act => s!"(Tsunagi.Fun.act (P := P) {m.sigName} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
         | .other _ => s!"({otherText m (tupleS m.args)}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes {m.sigName})" "x'.1"}"
@@ -618,7 +611,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     let head := s!"(fun i : Nat => [{", ".intercalate (heads.map toString)}].contains i)"
     let rank := s!"(fun i : Nat => [{", ".intercalate ((List.range made.size).map fun i => toString ((nodes.idxOf? i).getD 0))}].getD i 0)"
     -- Not a structure: Lean takes much longer for one.
-    write s!"abbrev Knows_{p} (C : Nat → Calls P) : Prop := {if calls.isEmpty then "True" else " ∧ ".intercalate (calls.map fun c => let (i, s, _) := partKey c; s!"(∀ (n : Nat) (e' : Env tsuTypes sig_{c}.needs) (w' : Around P), callAt (C n) {i} {s} e' w' = part_{c} n{spaced (fields "e'" bodies[c]!.sig.needs)} w')")}"
+    write s!"abbrev Knows_{p} (C : Nat → Calls P) : Prop := {if calls.isEmpty then "True" else " ∧ ".intercalate (calls.map fun c => let (i, s) := partKey c; s!"(∀ (n : Nat) (e' : Env tsuTypes sig_{c}.needs) (w' : Around P), callAt (C n) {i} {s} e' w' = part_{c} n{spaced (fields "e'" bodies[c]!.sig.needs)} w')")}"
     let knows := s!" (C : Nat → Calls P) (hC : Knows_{p} C)"
     for (m, i) in made.zipIdx do
       let k := m.outs.length
@@ -631,10 +624,9 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let then_ (t : String) :=
         let b := s!"Task.andThen_congr (t := {t}) (g := as% {there_}) fun x' => {cases s!"(x'.2 : Did tsuTypes {sig})" "x'.1"}"
         let hC (c : Nat) := "hC" ++ at_ calls.length (calls.idxOf c)
-        let all_ := with_ m.kind " rfl"
+        let all_ := with_ m.kind
         let eq := match m.kind with
           | .call c => s!"(does_call (home := {home}) (C c') {all_} {args} w').trans ({hC c} c' {args} w')"
-          | .apart c => s!"(does_apart (home := {home}) (C c') {all_} {args} w').trans (congrArg (fun f => apartAt (P := P) {with_ m.kind ""} {args} f w') (funext fun w' => {hC c} c' {args} w'))"
           | .act | .fn .. | .when_ .. => ""
           | .other a => s!"does_{word a} {homed a}(C c') {all_} {args} w'"
         if eq.isEmpty then s!"as% ({b})" else
@@ -649,7 +641,6 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     | .when_ f slots => then_ s!"Tsunagi.Fun.waits (P := P) ({f}) {slots} {args} w'"
     | .act => then_ s!"Tsunagi.Fun.act (P := P) {m.sigName} {args} w'"
     | .call k => then_ s!"part_{k} c'{spaced (m.argsOf old)} w'"
-    | .apart k => then_ (apartText k m (m.argsOf old))
     | .other _ => then_ (otherText m args)}"
     let each (l : List String) := l.foldr (fun x r => s!"(Each.cons (Nat.le_of_ble_eq_true rfl) {x} {r})") "Each.nil"
     write s!"theorem zeros_{p} (c : Nat) : Each (fun i : Fin body_{p}.ctxs.size => {head} i = true → ∀ env w, fs_{p} c i 0 env w = .done (.error w)) 0 := {each ((List.range made.size).map fun i => if isHead i then "(fun _ _ _ => same%)" else "(no same%)")}"
@@ -699,7 +690,7 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
 
 /-- The parts that nobody made yet in `n` groups of about the same size, so that Lean can make them side by side. No group needs a part of another. A part that would need several of them, or make one too large, is in none: it is left for a file that takes these groups. Every file that says this must come to the same groups, so nothing here depends on more than the parts. -/
 def groupsOf (n : Nat) (l : List Item) (made : String → Bool) : Array (List String) := Id.run do
-  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (before ["spawn", "orRead"] n.op).toList, nodes.length) | _ => none
+  let parts := l.filterMap fun | .part x _ _ _ nodes => some (x, nodes.flatMap fun n => n.op :: (before ["spawn", "orRead"] n.op).toList, nodes.length) | _ => none
   let names := parts.map (·.1)
   -- Even a part with one node takes Lean as long as some nodes.
   let mut left := parts.filterMap fun (x, ops, size) => if x == "main" || made x then none else some (x, (ops.filter fun o => names.contains o && !made o).eraseDups, size + 4)
@@ -765,7 +756,6 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   let value (x : Key) (j : Nat) : CommandElabM String := match x with
     | .type _ => pure s!"\n  t{j} := same%"
     | .state _ | .duty _ | .queue _ | .part _ => pure s!"\n  {if x matches .part _ then "p" else "q"}{j} := {lt}\n  {if x matches .part _ then "s" else "e"}{j} := same%"
-    | .goes _ => pure s!"\n  g{j} := same%"
     | .slots c => return s!"\n  c{j} := {slotsS (← say ref (slotsIn cells (c.map fun x => (x, (cells.lookup x).getD (.val .nat)))))}"
     | .needs n => pure s!"\n  y{j} := needs_{p.bodies.findIdx (·.name == n)}"
   for m in made do
@@ -777,7 +767,7 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   let shared := p.common (l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none) (whensIn l)
   let main := p.bodies.findIdx (·.name == "main")
   let far := bodies[main]!.sig == mainSig true
-  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired !(whensIn l).isEmpty}, common := {cells.map (shared.contains ·.1)}, stays := #{p.stays.toList} }"
+  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired}, posts := {p.posts !(whensIn l).isEmpty}, common := {cells.map (shared.contains ·.1)} }"
   let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
   for i in order do
     let calls := callsOf all[i]!.1

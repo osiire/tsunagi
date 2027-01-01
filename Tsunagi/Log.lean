@@ -453,7 +453,7 @@ def State.piece (s : State) (milliseconds : Nat) : ByteArray :=
 tsu cell state : State := {}
 /-- What stood in `.log.conf` when we last looked. -/
 tsu cell seen : bytes := .empty
-/-- How often there was something new for who waits: a line after there was none, or a piece that is written. They look at this and not at `state`, as all threads share what somebody waits for, and each use of that costs more. So `state` is only shared if something `apart` logs. -/
+/-- How often there was something new for who waits: a line after there was none, or a piece that is written. They look at this and not at `state`: with one thread, what somebody waits for costs more at each use, and so `state` does not. -/
 tsu cell changes : nat := 0
 
 /-! ## What the parts of `tsu log` do -/
@@ -531,7 +531,7 @@ tsu function failed -> ok writes state := ok { state with away := .none, unsure 
 tsu function here -> ok writes state := ok { state with kept := true, used := true }
 tsu function isKept -> yes | no reads state := if state.kept then yes else no
 tsu function idle -> yes | no reads state := if state.lines == 0 && state.lost == 0 && state.away.isNone then yes else no
-tsu part out (data : bytes) -> ok | failed apart
+tsu part out (data : bytes) -> ok | failed
   write data=data
     | err => return failed
   return ok

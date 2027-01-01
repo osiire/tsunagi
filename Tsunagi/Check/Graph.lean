@@ -14,11 +14,11 @@ structure Sig where
 def Sig.plain (s : Sig) : Bool := s.needs.noRes && s.outs.all (·.2.noRes)
 
 /-! What can go to another thread and come back: all values, and what is open if its type says all that one has to know of it. A `handle`
-can be anything, and what is left belongs to the first thread. -/
+can be anything, and a directory stays where it was opened. -/
 
 def Thing.goes : Thing → Bool
   | .socket | .bound | .listener | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .file | .data | .input | .output
-  | .unsentOutput | .child | .udp | .notices | .inbox _ => true
+  | .unsentOutput | .child | .udp | .notices | .inbox _ | .signals | .terminal | .screen => true
   | _ => false
 /-- What it is in the kernel. `bases` are what the states of libraries are made of. -/
 def Res.core (bases : List Res) : Res → Option Thing
@@ -605,9 +605,6 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- The same, or until something open can be read, whichever is first. It can also be a state of a library: it stays closed, and only its library can read. If the cells are as it needs them, that counts. -/
   | whenRead (f : When T) (slots : Slots W.cells f.cells) (r : Res) (can : r.waits W.bases = true) : Op W home (f.sig.orRead r)
   | call (part : Fin W.sigs.size) : Op W home W.sigs[part]
-  /-- The same on another thread, while the other tasks go on. What is open goes there and comes back, so until then the task does not
-  have it. A part without exits would never come back. -/
-  | apart (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)
@@ -709,12 +706,12 @@ structure Prog (T : Types) where
   far : Bool
   /-- Else the main graph needs nothing, and it has no exits. -/
   plain : world.sigs[main] = mainSig far
-  /-- How many threads there are besides the first one. With 0, it does all. -/
-  threads : Nat := 0
-  /-- Which cells other threads use too, by their place in `world.cells`. -/
+  /-- How many threads there are. With one, `main` and all others take turns in it, and it waits in an epoll of its own. With more, each task goes on in whichever has time. -/
+  threads : Nat := 1
+  /-- Whether there are inboxes, or somebody waits for cells. -/
+  posts : Bool := false
+  /-- Which cells lie where all threads can change them and somebody can wait for them, by their place in `world.cells`. -/
   common : List Bool := []
-  /-- Which parts go on in the first thread when somebody spawns them, by their place in `world.sigs`. -/
-  stays : Array Bool := #[]
 
 /-- **From node to node, nothing open is lost or doubled**: what an operation took and what was left are
 all that was there, and the next node has exactly the results and what was left. -/

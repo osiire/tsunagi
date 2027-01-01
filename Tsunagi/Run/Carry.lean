@@ -1,8 +1,7 @@
 module
 public import Tsunagi.Run.Perform
 import all Tsunagi.Run.Perform
-/-! What is open goes to another thread and comes back. Only the first thread has an epoll of its own, so before something goes from there, that
-epoll forgets it (`unwatch`). Whoever gets it knows how it is by its type alone (`Res.now`), and the proof is that it is so. -/
+/-! What is open goes to another thread. Where a task has an epoll of its own, that epoll forgets it first (`unwatch`). Whoever gets it knows how it is by its type alone (`Res.now`), and the proof is that it is so. -/
 
 @[expose] public section
 namespace Tsunagi.Core
@@ -18,6 +17,7 @@ def Thing.phase : Thing → Phase
   | .connection | .unsent | .securing _ | .secure _ | .unsentSecure _ => .connected
   | .receiving => .receiving | .file => .file | .data => .data | .input => .pipeIn | .output | .unsentOutput => .pipeOut
   | .child => .child | .udp => .udp | .notices => .notices | .inbox _ => .inbox
+  | .signals => .signals | .terminal => .terminal | .screen => .rawTerminal
   | _ => .epoll
 /-- What the kernel knows of it when it comes. -/
 def Thing.now (t : Thing) (h : Handle) : Open where

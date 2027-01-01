@@ -1,7 +1,7 @@
 module
 public import Calendar.Data
 public import Calendar.Log
-/-! `room` is what browsers look at, whoever keeps it. `desk` keeps the calendars in the file `.calendars`. Browsers only wish for changes. One task takes all wishes that are there, sees what becomes of them, has another thread write that to the disk, and only then is it true. So nobody hears of a change that a power cut could take back, two people cannot change the same at the same moment, and while the disk works on some wishes, the next ones gather. -/
+/-! `room` is what browsers look at, whoever keeps it. `desk` keeps the calendars in the file `.calendars`. Browsers only wish for changes. One task takes all wishes that are there, sees what becomes of them, writes that to the disk, and only then is it true. So nobody hears of a change that a power cut could take back, two people cannot change the same at the same moment, and while the disk works on some wishes, the next ones gather. -/
 
 @[expose] public section
 open Tsunagi
@@ -97,7 +97,7 @@ tsu function grown (longer : nat) -> ok (size : nat) := ok longer
 tsu function later (size : nat) -> ok (least : nat) := ok size
 
 /-- writes at the end. What a failed try may have left there is cut off first, so it never counts -/
-tsu part append (place : nat, bytes : bytes) -> ok | failed (why : reason) apart
+tsu part append (place : nat, bytes : bytes) -> ok | failed (why : reason)
   openData name=".calendars"
     | err => return failed
   resize size=place
@@ -108,7 +108,7 @@ tsu part append (place : nat, bytes : bytes) -> ok | failed (why : reason) apart
     | err => close it=data; return failed
   close it=data
   return ok
-tsu part anew (data : bytes) -> ok | failed (why : reason) apart
+tsu part anew (data : bytes) -> ok | failed (why : reason)
   saveToDisk name=".calendars"
     | err => return failed
   return ok
@@ -162,7 +162,7 @@ tsu part keep -> failed (why : text)
       | idle => continue
     tooOld
       | no => continue
-    -- Another task, and so another thread, puts the new file together. Until then all goes on, and what is written meanwhile is remembered.
+    -- Another task puts the new file together. Until then all goes on, and what is written meanwhile is remembered.
     everything
     files.open inbox=made
     maker.spawn

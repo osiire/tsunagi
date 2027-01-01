@@ -262,6 +262,8 @@ lean_obj_res tsunagi_linux_pipe(void) {
 extern char **environ;
 // The signals that a program gets if a thread starts it: a thread has none itself.
 static __thread const sigset_t *mine;
+// That no program may get more rights than we have belongs to a thread too. Whoever starts one looks here, and each thread before its next job.
+static int strict;
 // Starts a program: clone, and in the new process dup2 and execve. If that does not work, the new process tells the
 // error through a pipe, which closes by itself if it works. It is not clone3: Docker and Kubernetes answer that with
 // ENOSYS, since their filters cannot look into its arguments.
@@ -295,7 +297,7 @@ lean_obj_res tsunagi_linux_spawn(b_lean_obj_arg program, b_lean_obj_arg argument
       close(out);
       if (err != 2) close(err);
       pthread_sigmask(SIG_SETMASK, mine ? mine : &before, NULL);
-      execve(argv[0], argv, own ? environ : envp);
+      if (!__atomic_load_n(&strict, __ATOMIC_ACQUIRE) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) execve(argv[0], argv, own ? environ : envp);
     }
     error = errno;
     if (write(tell[1], &error, sizeof error) < 0) _exit(126);
@@ -332,6 +334,8 @@ lean_obj_res tsunagi_linux_signal(uint32_t child, uint32_t number_) {
 // Lean has more threads than one, and a signal can come to any of them. So signalfd is of no use here: a handler
 // writes to a pipe. It is never closed, so its number never belongs to anybody else.
 static int hook = -1;
+// Any thread may ask for signals, or change the terminal. They do so one after the other.
+static pthread_mutex_t process = PTHREAD_MUTEX_INITIALIZER;
 // How the terminal was. Also when the program ends in another way than it should, this puts it right; only after
 // SIGKILL nobody can.
 static struct termios normal;
@@ -359,6 +363,7 @@ static void hear(void) {
 lean_obj_res tsunagi_linux_signals(void) {
   int p[2];
   if (pipe2(p, O_CLOEXEC | O_NONBLOCK) < 0) return failed();
+  pthread_mutex_lock(&process);
   if (hook < 0) {
     hook = p[1];
   } else {
@@ -366,6 +371,7 @@ lean_obj_res tsunagi_linux_signals(void) {
     close(p[1]);
   }
   hear();
+  pthread_mutex_unlock(&process);
   return number(p[0]);
 }
 
@@ -427,9 +433,9 @@ lean_obj_res tsunagi_linux_window_size(uint32_t fd) {
   if (ioctl(fd, TIOCGWINSZ, &w) < 0) return failed();
   return wrap(1, pair(lean_box_uint32(w.ws_row), lean_box_uint32(w.ws_col)));
 }
-lean_obj_res tsunagi_linux_raw_on(uint32_t fd) {
+static int raw_on(uint32_t fd) {
   static int once = 0;
-  if (raw < 0 && tcgetattr(fd, &normal) < 0) return failed();
+  if (raw < 0 && tcgetattr(fd, &normal) < 0) return -1;
   struct termios t = normal;
   t.c_lflag &= ~(ICANON | ECHO);
   t.c_cc[VMIN] = 1;
@@ -440,13 +446,21 @@ lean_obj_res tsunagi_linux_raw_on(uint32_t fd) {
   raw = fd;
   if (tcsetattr(fd, TCSANOW, &t) < 0) {
     raw = -1;
-    return failed();
+    return -1;
   }
-  return number(0);
+  return 0;
+}
+lean_obj_res tsunagi_linux_raw_on(uint32_t fd) {
+  pthread_mutex_lock(&process);
+  int r = raw_on(fd);
+  pthread_mutex_unlock(&process);
+  return number(r);
 }
 lean_obj_res tsunagi_linux_raw_off(uint32_t fd) {
+  pthread_mutex_lock(&process);
   int r = tcsetattr(fd, TCSANOW, &normal);
   raw = -1;
+  pthread_mutex_unlock(&process);
   return number(r);
 }
 
@@ -459,8 +473,6 @@ lean_obj_res tsunagi_linux_process_name(b_lean_obj_arg name) {
   }
   return number(prctl(PR_SET_NAME, text(name), 0, 0, 0));
 }
-// This too belongs to a thread. The others do the same before their next job.
-static int strict;
 lean_obj_res tsunagi_linux_no_new_privileges(void) {
   __atomic_store_n(&strict, 1, __ATOMIC_RELEASE);
   return number(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
@@ -537,15 +549,15 @@ lean_obj_res tsunagi_linux_watch_dir(uint32_t fd, uint32_t dir) {
   return number(inotify_add_watch(fd, name, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO));
 }
 
-// Threads. Jobs and answers are Lean values that nobody changes. `lean_mark_mt` makes Lean count with atomic instructions who uses
+// Threads. Jobs and letters are Lean values that nobody changes. `lean_mark_mt` makes Lean count with atomic instructions who uses
 // them, from before the moment at which another thread can see them.
 void lean_initialize_thread(void);
 void lean_finalize_thread(void);
 struct line { // the first that came goes first
   lean_object *first, *last; // cons cells of Lean, where nobody else sees them yet
 };
-// The first thread has an event loop of its own, and this is how others call it. All of this is only touched with the lock of the crew.
-struct first_ {
+// A program with one thread has an event loop of its own, and this is how it hears of letters and of what is shared. All of this is only touched with the lock of the crew.
+struct alone {
   int bell;
   bool rung; // and nobody has looked yet
   uint32_t *news;
@@ -569,15 +581,15 @@ struct box {
   bool open, sealed;
   lean_object **all;    // a ring with room for `most`
   struct rest *rest;    // who goes on when there is a letter
-  bool waits;           // or the bell of the first thread rings then
+  bool waits;           // or the bell rings then
 };
 struct crew {
   pthread_mutex_t lock;
-  struct line jobs, answers;
-  struct first_ first;
+  struct line jobs;
+  struct alone alone;
   struct box *boxes; // the number of one is its place, and the highest bit
   uint32_t used, room, *closed, closings;
-  // All other threads sleep in this epoll, and it knows all that the resting tasks wait for. What it has told once it forgets, and it wakes one thread for one event.
+  // All threads sleep in this epoll, and it knows all that the resting tasks wait for. What it has told once it forgets, and it wakes one thread for one event.
   int epoll, call, timer;
   uint32_t idle, turns; // how many threads sleep there
   bool called;
@@ -606,17 +618,17 @@ static void *more(void *p, size_t bytes) {
   if (!(p = realloc(p, bytes))) lean_internal_panic_out_of_memory();
   return p;
 }
-static struct first_ *whose(struct crew *c, uint32_t bell) {
-  if ((uint32_t)c->first.bell != bell) lean_internal_panic("Tsunagi: a bell that belongs to no thread");
-  return &c->first;
+static struct alone *whose(struct crew *c, uint32_t bell) {
+  if ((uint32_t)c->alone.bell != bell) lean_internal_panic("Tsunagi: a bell that belongs to nobody");
+  return &c->alone;
 }
-static void ring(struct first_ *t) {
+static void ring(struct alone *t) {
   uint64_t one = 1;
   if (t->rung) return;
   t->rung = true;
   while (write(t->bell, &one, sizeof one) < 0 && errno == EINTR) {}
 }
-static void quiet(struct first_ *t) {
+static void quiet(struct alone *t) {
   uint64_t times;
   if (!t->rung) return;
   while (read(t->bell, &times, sizeof times) < 0 && errno == EINTR) {}
@@ -636,7 +648,6 @@ static void job(struct crew *c, lean_obj_arg what, uint32_t why) {
 }
 static void none_left(struct crew *c) {
   int e = errno;
-  if (c->first.bell >= 0) close(c->first.bell);
   if (c->epoll >= 0) close(c->epoll);
   if (c->call >= 0) close(c->call);
   if (c->timer >= 0) close(c->timer);
@@ -648,18 +659,26 @@ lean_obj_res tsunagi_linux_crew(void) {
   pthread_once(&once, crews_once);
   struct crew *c = calloc(1, sizeof *c);
   if (!c) lean_internal_panic_out_of_memory();
-  c->call = c->timer = c->first.bell = -1;
+  c->call = c->timer = c->alone.bell = -1;
   // These two are never read. Each new write, and each time that is over, is a new event.
   struct epoll_event calls = {.events = EPOLLIN | EPOLLET, .data.u64 = CALL}, times = {.events = EPOLLIN | EPOLLET, .data.u64 = TIMER};
   if ((c->epoll = epoll_create1(EPOLL_CLOEXEC)) < 0 || (c->call = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
-      (c->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0 || (c->first.bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
+      (c->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0 ||
       epoll_ctl(c->epoll, EPOLL_CTL_ADD, c->call, &calls) < 0 || epoll_ctl(c->epoll, EPOLL_CTL_ADD, c->timer, &times) < 0) {
     none_left(c);
     return failed();
   }
   pthread_mutex_init(&c->lock, NULL);
-  lean_object *o = lean_alloc_external(crews, c);
-  return wrap(1, pair(o, lean_box_uint32(c->first.bell)));
+  return wrap(1, lean_alloc_external(crews, c));
+}
+lean_obj_res tsunagi_linux_bell(b_lean_obj_arg o) {
+  struct crew *c = crew(o);
+  int bell = -1;
+  pthread_mutex_lock(&c->lock);
+  if (c->alone.bell >= 0) errno = EBUSY;
+  else bell = c->alone.bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  pthread_mutex_unlock(&c->lock);
+  return number(bell);
 }
 static sigset_t first_mask;
 static void *work(void *f) {
@@ -696,24 +715,6 @@ lean_obj_res tsunagi_linux_hand(b_lean_obj_arg o, lean_obj_arg what) {
   return number(0);
 }
 static lean_obj_res option(lean_object *what) { return wrap(1, what ? wrap(1, what) : lean_box(0)); }
-lean_obj_res tsunagi_linux_report(b_lean_obj_arg o, lean_obj_arg what) {
-  struct crew *c = crew(o);
-  pthread_mutex_lock(&c->lock);
-  add(&c->answers, what);
-  ring(&c->first);
-  pthread_mutex_unlock(&c->lock);
-  return number(0);
-}
-lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
-  struct crew *c = crew(o);
-  pthread_mutex_lock(&c->lock);
-  struct first_ *t = whose(c, bell);
-  if (!t->many) quiet(t);
-  lean_object *all = c->answers.first ? c->answers.first : lean_box(0);
-  c->answers.first = NULL;
-  pthread_mutex_unlock(&c->lock);
-  return wrap(1, all);
-}
 
 // What is shared. Lean changes a value in its place only if just one has it, and never one that was marked for more threads. So what lies here is not marked:
 // whoever has the lock is the only one that touches it. What goes in and what comes out is marked, with all below it, since others have that too.
@@ -726,7 +727,7 @@ struct common {
   pthread_mutex_t waiting;
   uint64_t stamp, changed[64];
   struct rest *first, *last; // the resting ones. The first that came goes on first
-  struct crew *crew; // the first thread has looked, and its bell is to ring if one of `uses` changes
+  struct crew *crew; // who is alone has looked, and the bell is to ring if one of `uses` changes
   uint64_t uses;
 };
 static void mark(lean_object *o) {
@@ -744,7 +745,7 @@ lean_obj_res tsunagi_linux_common(lean_obj_arg first) {
   c->value = first;
   return wrap(1, lean_alloc_external(crews, c));
 }
-static void tell(struct first_ *t, uint32_t what) {
+static void tell(struct alone *t, uint32_t what) {
   if (t->many == t->room) t->news = more(t->news, (t->room = t->room ? 2 * t->room : 16) * sizeof *t->news);
   t->news[t->many++] = what;
   ring(t);
@@ -853,7 +854,7 @@ static lean_object *change(struct common *c, uint64_t writes, lean_obj_arg f, bo
   pthread_mutex_unlock(&c->lock);
   if (many || bell) {
     pthread_mutex_lock(&w->lock);
-    if (bell) tell(&w->first, 0);
+    if (bell) tell(&w->alone, 0);
     // Some may have gone on for another reason meanwhile.
     for (size_t i = 0; i < many; i++) wake_at(w, woken[i], TOLD);
     call(w);
@@ -960,7 +961,7 @@ lean_obj_res tsunagi_linux_post(b_lean_obj_arg o, b_lean_obj_arg to, lean_obj_ar
         call(c);
       } else if (b->waits) {
         b->waits = false;
-        tell(&c->first, BOX | n);
+        tell(&c->alone, BOX | n);
       }
     }
   }
@@ -995,15 +996,14 @@ lean_obj_res tsunagi_linux_news(b_lean_obj_arg o, uint32_t bell) {
   struct crew *c = crew(o);
   lean_object *all = lean_box(0);
   pthread_mutex_lock(&c->lock);
-  struct first_ *t = whose(c, bell);
+  struct alone *t = whose(c, bell);
   while (t->many) {
     lean_object *cell = lean_alloc_ctor(1, 2, 0);
     lean_ctor_set(cell, 0, lean_box_uint32(t->news[--t->many]));
     lean_ctor_set(cell, 1, all);
     all = cell;
   }
-  // There may still be answers.
-  if (!c->answers.first) quiet(t);
+  quiet(t);
   pthread_mutex_unlock(&c->lock);
   return wrap(1, all);
 }

@@ -25,10 +25,10 @@ def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
       accepted := (s fd).accepted ++ bytes.extract sent (sent + n.toNat) }
   | _, .socket .., fd | _, .accept _, fd | _, .epollCreate, fd | _, .openFile .., fd | _, .create _, fd
   | _, .openDir .., fd | _, .openData .., fd | _, .createIn .., fd | _, .openInput, fd | _, .signals, fd | _, .spawn .., fd
-  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) | _, .openBox .., (fd, _) => s.at fd {}
+  | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .bell _, fd | _, .openBox .., (fd, _) => s.at fd {}
   | _, .pipe, (read, write) => (s.at read {}).at write {}
-  | _, @Call.nextJob _ _ _ _ _ _, job => s.come (Carried.opens job)
-  | _, @Call.reports .., l | _, @Call.endBox .., l => s.come (l.flatMap Carried.opens)
+  | _, @Call.nextJob _ _ _ _ _, job => s.come (Carried.opens job)
+  | _, @Call.endBox .., l => s.come (l.flatMap Carried.opens)
   | _, @Call.poll .., letter => s.come (Carried.opens letter)
   | _, _, _ => s
 /-- After an error. If it only says "later", we have begun to send, and Linux has taken nothing. -/
@@ -134,13 +134,13 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     · exact h
     · exact h.change _ _ fun _ => rfl
   all_goals simp only [Linux.after.eq_def, Option.some.injEq] at e
-  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices | crew | openBox => exact h.give rfl e
+  case socket | accept | epollCreate | openFile | create | createIn | openDir | openData | openInput | signals | spawn | udp | localSocket | openTerminal | notices | bell | openBox => exact h.give rfl e
   case send way fd bytes sent fresh =>
     split at e <;> cases e
     next few => exact h.sends allowed _ few
   case close | closeBox => subst e; exact h.close _
-  case hand | report | rest => subst e; exact h.without _
-  case nextJob | reports | endBox | poll => exact h.come e
+  case hand | rest => subst e; exact h.without _
+  case nextJob | endBox | poll => exact h.come e
   case post => subst e; split
                · exact h.without _
                · exact h

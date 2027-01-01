@@ -22,8 +22,6 @@ structure RawBody where
   outs : List (String × Ctx)
   entry : String
   nodes : List RawNode
-  /-- Whoever calls it gets it done by another thread. -/
-  apart : Bool := false
   deriving BEq, Repr, Inhabited
 
 structure RawState where
@@ -58,7 +56,7 @@ def Names.kept (names : Names) : List (Res × Option Val) := names.states.map fu
 structure RawProg where
   names : Names := {}
   bodies : List RawBody := []
-  /-- How many threads there are for that. -/
+  /-- How many threads there are if it spawns something. -/
   threads : Nat := 4
   /-- The functions that may wait for their cells. -/
   whens : List String := []
@@ -164,8 +162,8 @@ def RawNode.text (n : RawNode) : String :=
 
 /-- One line for each type, part, exit and node, with tabs between the fields. -/
 def RawProg.text (p : RawProg) : String :=
-  "\n".intercalate <| p.names.types.map ("T\t" ++ ·) ++ p.names.states.map (fun s => s!"S\t{s.name}\t{showTy p.names (.res s.base)}\t{showCtx p.names (s.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.duties.map (fun d => s!"D\t{d.name}\t{showCtx p.names (d.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.queues.map (fun l => s!"Q\t{l.name}\t{showTy p.names l.of}\t{l.most}") ++ p.bodies.flatMap fun b =>
-    s!"P\t{b.name}\t{showCtx p.names b.needs}\t{b.entry}{if b.apart then s!"\t{p.threads}" else ""}"
+  "\n".intercalate <| (if p.threads == 4 then [] else [s!"W\t{p.threads}"]) ++ p.names.types.map ("T\t" ++ ·) ++ p.names.states.map (fun s => s!"S\t{s.name}\t{showTy p.names (.res s.base)}\t{showCtx p.names (s.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.duties.map (fun d => s!"D\t{d.name}\t{showCtx p.names (d.field.toList.map fun (x, v) => (x, .val v))}") ++ p.names.queues.map (fun l => s!"Q\t{l.name}\t{showTy p.names l.of}\t{l.most}") ++ p.bodies.flatMap fun b =>
+    s!"P\t{b.name}\t{showCtx p.names b.needs}\t{b.entry}"
       :: b.outs.map (fun (e, Γ) => s!"E\t{e}\t{showCtx p.names Γ}")
       ++ b.nodes.map fun n =>
         s!"N\t{n.name}\t{n.text}\t{" ".intercalate (n.next.flatMap fun (o, t) => [o, t])}"
@@ -193,7 +191,7 @@ def readQueues (names : Names) (l : List (String × String × Nat)) : Except Str
   let me := { names with queues := names.queues ++ [⟨name, .val .nat, most⟩] }
   let t ← (readTy me of).mapError (s!"queue {name}: " ++ ·)
   unless t.lies (names.states.map (·.base)) do
-    throw s!"queue {name}: '{of}' cannot be sent. Only values can, and what is open, can be closed and can go to another thread: connections, also with TLS, `file`, `data`, `input`, `output`, `udp`, `notices`, and states made of them"
+    throw s!"queue {name}: '{of}' cannot be sent. Only values can, and what is open, can be closed and can go to another thread: connections, also with TLS, `file`, `data`, `input`, `output`, `udp`, `notices`, `signals`, `terminal`, and states made of them"
   return { names with queues := names.queues ++ [⟨name, t, most⟩] }
 
 def readProg (text : String) : Except String RawProg := do
@@ -223,12 +221,11 @@ def readProg (text : String) : Except String RawProg := do
       let (op, args) ← readOp op
       nodes := ⟨name, op, args, ← readPairs (next.splitOn " ")⟩ :: nodes
     | ["E", e, Γ] => outs := (e, ← readCtx names Γ) :: outs
-    -- At the end is how many threads there are, if another thread does it.
-    | "P" :: name :: Γ :: entry :: apart =>
-      if let [n] := apart then
-        let some n := n.toNat? | throw s!"'{n}' is no number of threads"
-        threads := some n
-      bodies := ⟨name, ← readCtx names Γ, outs, entry, nodes, !apart.isEmpty⟩ :: bodies
+    | ["W", n] =>
+      let some n := n.toNat? | throw s!"'{n}' is no number of threads"
+      threads := some n
+    | ["P", name, Γ, entry] =>
+      bodies := ⟨name, ← readCtx names Γ, outs, entry, nodes⟩ :: bodies
       outs := []; nodes := []
     | ["T", _] | ["S", _, _, _] | ["D", _, _] | ["L", _, _, _] | ["Q", _, _, _] | [""] => pure ()
     | _ => throw s!"a line that makes no sense: {line}"

@@ -105,9 +105,6 @@ def dear():
     b = b * (8000000 // len(b)) + "1" + f(1, 2) + "0000000"; b += "0" * (-len(b) % 8)
     return zipped(b"")[:10] + int(b[::-1], 2).to_bytes(len(b) // 8, "little") + bytes(8)
 
-if sys.argv[1:] == ["apart"]:  # the same in other threads
-    for a, b in (("gzip.piece\n", "gzip.pieceApart\n"), ("gzip.pack data", "gzip.packApart data")): assert a in PROGRAM; PROGRAM = PROGRAM.replace(a, b)
-    assert "gzip.unpack most" in UNPACK; UNPACK = UNPACK.replace("gzip.unpack most", "gzip.unpackApart most")
 failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:900], flush=True)

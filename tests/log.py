@@ -38,7 +38,7 @@ tsu function mode (arguments : texts) -> many (total : nat, seconds : nat) | bur
   | "many" => many (n 1) (n 2) | "burst" => burst (n 1) | "alone" => alone (n 1) | "odd" => odd (arguments[1]?.getD "") | "levels" => levels (arguments[1]?.getD "") | "two" => two (n 1) | "names" => names | "actors" => actors (n 1) | "late" => late | _ => wait
 tsu function strange -> ok (order : Order, price : Decimal, why : reason, words : texts, below : Int, address : address) := ok ⟨7⟩ 12.50 .refused ["x", "y z"] (-5) ⟨.four 0x7f000001, 80⟩
 tsu function endOf (why : text) -> ok (text : text) := ok (why ++ "\n")
-tsu function third (id : nat, total : nat) -> ok (id : nat) apart := ok ((List.range (id % 50 * 1000)).foldl (fun a _ => a) id)
+tsu function third (id : nat, total : nat) -> ok (id : nat) := ok ((List.range (id % 50 * 1000)).foldl (fun a _ => a) id)
 tsu part actor (to : ends.to, who : nat, total : nat) -> never
   first
   repeat
@@ -50,7 +50,7 @@ tsu part actor (to : ends.to, who : nat, total : nat) -> never
     -- So that often nothing waits, and who writes goes to sleep just when the next line comes.
     pause
       | yes => afterMilliseconds milliseconds=1; sleepUntil
--- Logs one line while the first thread sleeps.
+-- Logs one line while `main` sleeps.
 tsu part lateOne (to : ends.to) -> never
   afterMilliseconds milliseconds=300
   sleepUntil
@@ -222,7 +222,7 @@ def actors(d):
     say(f"spoken_total {4 * n}\n".encode() in r.stderr, "and what they count is right", r.stderr[-300:])
     for _ in range(3):
         t = time.time(); p = subprocess.Popen([d + "/log", "late"], stdout=subprocess.PIPE); here, _, _ = select.select([p.stdout], [], [], 5); t = time.time() - t; p.kill(); p.wait(); p.stdout.close()
-        say(bool(here) and t < 2, "a line of an actor is written while the first thread sleeps", t)
+        say(bool(here) and t < 2, "a line of an actor is written while `main` sleeps", t)
 def lost(d):
     # Without `keep` nobody writes meanwhile, so all that is missing is missing at one place.
     n = 50000; c, _, out = piped(d, "alone", n, 0, "most = 100000"); l = out.decode().splitlines(); there = ids(out); gap = lambda x: re.fullmatch(STAMP + r" warn  log\.lost .* lines=(\d+)", x); at = [i for i, x in enumerate(l) if gap(x)]

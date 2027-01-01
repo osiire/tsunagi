@@ -13,9 +13,9 @@ tsu cell count : nat := 0
 tsu cell double : nat := 0
 /-- How often the two did not fit. -/
 tsu cell wrong : nat := 0
-/-- Only the first thread uses it. -/
+/-- Only `main` uses it. -/
 tsu cell alone : nat := 0
-/-- Only the first thread uses it, but in one function with `count`. So it lies where that does. -/
+/-- Only `main` uses it, but in one function with `count`. -/
 tsu cell linked : nat := 5
 abbrev Table := Array Nat
 tsu cell table : Table := Array.replicate 200000 0
@@ -55,7 +55,7 @@ tsu part adder (to : ends.to, most : nat) -> never
     add
     look
     compare
-/-- Below a part that is `apart`, but not `apart` itself. Nothing else shows that `table` is shared. -/
+/-- Below a part that is spawned. Nothing else shows that `table` is shared. -/
 tsu part deeper (n : nat) -> done
   mark
   return done
@@ -76,7 +76,7 @@ tsu part talker (to : ends.to, most : nat) -> never
     said
     letters n=long
 /-- The same as an ordinary call. -/
-tsu part once (n : nat) -> done apart
+tsu part once (n : nat) -> done
   deeper
   return done
 tsu part pay (much : nat) -> done
@@ -177,6 +177,6 @@ with tempfile.TemporaryDirectory() as d:
         c, out, _ = run("words", "300"); check("texts that several threads have", (c, out) == (0, "4800\n"), (c, out))
     # If the table were copied each time, that would be 1.6 MB for each change, so 320 GB in all.
     c, out, t = run("table", "50000"); check("a large table is changed in its place", (c, out) == (0, "200001\n") and t < 5, (c, out, t))
-    c, out, _ = run("here"); check("what only the first thread uses", (c, out) == (0, "1000\n"), (c, out))
+    c, out, _ = run("here"); check("what only `main` uses", (c, out) == (0, "1000\n"), (c, out))
     c, out, _ = run("limits"); check("a limit with three other outcomes, and nothing is changed when it is too long", (c, out) == (0, "60\ntoo long\n15\nshort\n5\nempty\n"), (c, out))
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

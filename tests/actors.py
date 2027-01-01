@@ -345,18 +345,15 @@ tsu part ended -> never
   asks.open
   counter.spawn total=0
   finish
--- `nameProcess` is only in the first thread, so these stay there.
 tsu part sleeper -> never
-  nameProcess name="here"
   repeat
     after seconds=60
     sleepUntil
 tsu part short (n : nat) -> done
-  nameProcess name="here"
   say
   print
   return done
--- What is left when `main` is over does not hold up the end, also if it is in the same thread.
+-- What is left when `main` is over does not hold up the end.
 tsu part left -> never
   sleeper.spawn
   sleeper.spawn
@@ -395,7 +392,7 @@ tsu part served (port : nat) -> never
   afterMilliseconds milliseconds=600
   sleepUntil
   finish
--- Two tasks of the first thread: what ends the program stays there.
+-- A spawned task ends the program.
 tsu part waiter -> never
   answers.open; keep; answers.receive; say n=data; print; answers.receive; say n=data; print; answers.close; exit status=0
 tsu part waits -> never
@@ -447,7 +444,7 @@ tsu main
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:3000])
 if sys.argv[2:] == ["functions"]: build.FUNCTIONS = True
-# Letters need no part that is `apart`.
+# Letters with one thread.
 ALONE = '''tsu queue words of text most 2
 tsu main
   words.open

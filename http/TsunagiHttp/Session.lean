@@ -209,7 +209,7 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
   clock seconds=today
   repeat
     answerIn
-      | pack => gzip.packApart; packedAnswer; continue
+      | pack => gzip.pack; packedAnswer; continue
       | leave =>
         net.sendAll
           | failed => broken; close it=conn; httpLog.answered; return over
@@ -387,7 +387,7 @@ tsu function streamHead (now : Exchange, answer : Answer, today : nat) -> ok (da
   if (out.toPack first).isSome then long head (out.adds head) first else
   let (after, data) := out.wrap first
   ok (head ++ data) (after.adds (head ++ data))
-/-- begins an answer whose length is not known yet. What `answer` has as its body is the first piece, `more` sends the others, and `last` ends it. If it goes out packed, hand over pieces of some kilobytes, since each is packed for itself. Another thread does that, unless they are shorter than 1000 bytes -/
+/-- begins an answer whose length is not known yet. What `answer` has as its body is the first piece, `more` sends the others, and `last` ends it. If it goes out packed, hand over pieces of some kilobytes, since each is packed for itself. Pieces shorter than 1000 bytes go as they are -/
 tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn : sending) | over (sent : Sent)
   owing.open it=conn
   clock seconds=today

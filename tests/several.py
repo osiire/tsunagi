@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""apart.py PORT: what other threads do while the first one goes on, and what a task asks of them at once. Uses PORT and PORT + 1."""
+"""several.py PORT: what several threads do at once, and what a task asks of others. Uses PORT and PORT + 1."""
 import build, os, re, signal, socket, subprocess, sys, tempfile, threading, time
 PORT = int(sys.argv[1]); failed = 0
 PROGRAM = '''/-- Takes about `n` tenths of a second. -/
 def spin (n : Nat) : Nat := n.fold (init := 1) fun _ _ a => (30000000 : Nat).fold (init := a) fun i _ a => (a * 31 + i) % 1000003
-/-- Makes and drops many values, some of which come from the first thread. -/
+/-- Makes and drops many values, some of which all threads use. -/
 def shuffle (n : Nat) (l : List String) : Nat := Id.run do
   let mut m : Std.HashMap String (List String) := {}
   for i in [0:n] do m := m.alter (toString (i % 97)) fun x => some ((toString i :: l ++ x.getD []).take 9)
@@ -19,9 +19,9 @@ tsu function command (data : bytes) -> fast | heavy | mix (n : nat) | save (n : 
   | ["fast"] => fast | ["heavy"] => heavy | ["mix", n] => mix (n.toNat?.getD 0) | ["child"] => child | ["ask"] => ask PORT
   | ["save", n] => save (n.toNat?.getD 0) | ["odd"] => odd | ["limited"] => limited | ["harden"] => harden | ["pair"] => pair | ["swap"] => swap | ["drop"] => drop | ["early"] => early | ["inside"] => inside | ["reads"] => reads | _ => bad
 tsu function here (port : nat) -> ok (address : address) := ok ⟨.here, port.toUInt16⟩
-tsu function heavy (tenths : nat) -> ok (n : nat) apart := ok (spin tenths)
-tsu function mix (n : nat, words : texts) -> even (n : nat) | odd (n : nat) apart := let r := shuffle (1000 + n) words; if n % 2 == 0 then even r else odd r
-tsu function limited -> ok apart steps 1000 := do
+tsu function heavy (tenths : nat) -> ok (n : nat) := ok (spin tenths)
+tsu function mix (n : nat, words : texts) -> even (n : nat) | odd (n : nat) := let r := shuffle (1000 + n) words; if n % 2 == 0 then even r else odd r
+tsu function limited -> ok steps 1000 := do
   for _ in List.range 100000 do Work.spend 1
   return ok
 tsu function numbers (n : nat, served : nat) -> ok (data : bytes) := ok s!"{n} {served}\\n".toUTF8
@@ -33,7 +33,7 @@ tsu function nothing -> ok (all : bytes) := ok .empty
 tsu function lost -> ok (why : reason) := ok .timeout
 tsu function fill (n : nat) -> ok (data : bytes) := ok ⟨Array.replicate 3000000 (UInt8.ofNat n)⟩
 /-- Waits for a disk, for which epoll cannot wait. -/
-tsu part store (n : nat) -> done | failed (why : reason) apart
+tsu part store (n : nat) -> done | failed (why : reason)
   -- Made here, so that the threads really save at the same time.
   fill
   saveFile name=".same"
@@ -42,7 +42,7 @@ tsu part store (n : nat) -> done | failed (why : reason) apart
     | missing => lost; return failed
     | err => return failed
   return done
-tsu part run (outside : outside) -> done (all : bytes) | failed apart
+tsu part run (outside : outside) -> done (all : bytes) | failed
   shell
   placeOf text=program path=program
     | bad => return failed
@@ -66,7 +66,7 @@ tsu part run (outside : outside) -> done (all : bytes) | failed apart
           | err => return failed
           | ended => return done
 /-- A thread can have connections of its own, also to this same server. -/
-tsu part ask (port : nat) -> done (data : bytes) | failed apart
+tsu part ask (port : nat) -> done (data : bytes) | failed
   here
   net.connectTo seconds=5
     | failed => return failed
@@ -77,8 +77,7 @@ tsu part ask (port : nat) -> done (data : bytes) | failed apart
     | eof | failed => close it=conn; return failed
   close it=conn
   return done
-/-- Calls others that are done apart. It is in another thread already, so that is an ordinary call. -/
-tsu part both -> ok (n : nat) apart
+tsu part both -> ok (n : nat)
   heavy tenths=1
   limited
     | ok => return ok
@@ -143,8 +142,8 @@ tsu part asking (port : nat, to : answers.to) -> done
     | done => answers.send
         | ok | full | gone => return done
 tsu function same (one : bytes, two : bytes) -> ok | no := if one == two && one == "now ".toUTF8 then ok else no
-/-- A part that another thread does begins tasks too, and waits for what they say. -/
-tsu part inside -> ok (n : nat) | no apart
+/-- Begins tasks, and waits for what they say. -/
+tsu part inside -> ok (n : nat) | no
   answers.open inbox=mine to=me
   asking.spawn port=PORT to=me
   asking.spawn port=PORT to=me
@@ -254,14 +253,14 @@ if __name__ == "__main__":
         try:
             time.sleep(.5); ask = lambda t, p=PORT: talk(p, t)
             alone = many([lambda: ask("heavy")])[0]; want = alone[0].split()[0]
-            say(want.isdigit(), f"a calculation in another thread: {alone[0].strip()}, {alone[1]:.2f} s")
-            r = many([lambda: ask("heavy")] * 4 + [lambda: (time.sleep(.1), ask("fast"))[1]] * 20)
-            slow, fast = max(x[1] for x in r[:4]), max(x[1] for x in r[4:]) - .1
-            say(all(x[0].split()[0] == want for x in r[:4]) and all(x[0] == "now " for x in r[4:]) and fast < alone[1] / 3, f"others are served meanwhile: {fast * 1000:.0f} ms at most, during {slow:.2f} s")
-            say(slow < 2.8 * alone[1] or os.cpu_count() < 8, f"four at the same time: {slow:.2f} s")
+            say(want.isdigit(), f"a calculation: {alone[0].strip()}, {alone[1]:.2f} s")
+            r = many([lambda: ask("heavy")] * 3 + [lambda: (time.sleep(.1), ask("fast"))[1]] * 20)
+            slow, fast = max(x[1] for x in r[:3]), max(x[1] for x in r[3:]) - .1
+            say(all(x[0].split()[0] == want for x in r[:3]) and all(x[0] == "now " for x in r[3:]) and fast < alone[1] / 3, f"others are served meanwhile: {fast * 1000:.0f} ms at most, during {slow:.2f} s")
+            slow = max(x[1] for x in many([lambda: ask("heavy")] * 4)); say(slow < 2.8 * alone[1] or len(os.sched_getaffinity(0)) < 4, f"four at the same time: {slow:.2f} s")
             r = many([lambda: ask("heavy", PORT + 1)] * 3 + [lambda: (time.sleep(.1), ask("fast", PORT + 1))[1]])
             t = sorted(x[1] for x in r[:3])
-            say(t[1] > 1.4 * t[0] and t[2] > 1.8 * t[0] and r[3][0] == "now " and r[3][1] - .1 < t[0] / 2, f"`tsu threads 1`: one after the other, {max(x[1] for x in r[:3]):.2f} s, and the first thread goes on")
+            say(t[1] > 1.4 * t[0] and t[2] > 1.8 * t[0] and r[3][0] == "now " and r[3][1] > t[0] / 2, f"`tsu threads 1`: one after the other, {max(x[1] for x in r[:3]):.2f} s, and who wants little waits too, {r[3][1]:.2f} s")
             tasks = f"/proc/{ps[0].pid}/task"; n4, n1 = len(os.listdir(tasks)), len(os.listdir(f"/proc/{ps[1].pid}/task"))
             say(n4 - n1 == 3, f"4 threads and 1: {n4} and {n1} in all")
             r = many([lambda i=i: ask(f"mix {i}") for i in range(300)]); again = many([lambda i=i: ask(f"mix {i}", PORT + 1) for i in range(300)])
@@ -274,7 +273,7 @@ if __name__ == "__main__":
             out = ask("child"); before = re.search(r"SigBlk:\s*(\w+)", out)
             say(bool(before) and int(before[1], 16) == 0, f"a program that a thread starts has its signals: {out.split()}")
             say("NoNewPrivs:\t0" in out and ask("harden") == "hard " and all("NoNewPrivs:\t1" in x[0] for x in many([lambda: ask("child")] * 8)), "`harden` holds for the other threads")
-            say(ask("odd").split()[0].isdigit() and ask("limited") == "too long ", "one apart within another, and one with a limit")
+            say(ask("odd").split()[0].isdigit() and ask("limited") == "too long ", "two in one part, and one with a limit")
             # The computer may have other things to do, and that changes. So the shortest times are compared, and it is tried again if these do not fit.
             def times(port, fits):
                 one, two = [], []
@@ -298,7 +297,7 @@ if __name__ == "__main__":
             for p in ps: p.kill()
         # Nobody waits for it, and it is done all the same.
         ok, text = build.build(d, "end", """tsu function fill -> ok (data : bytes) := ok ⟨Array.replicate 3000000 7⟩
-tsu part store -> done apart
+tsu part store -> done
   after seconds=1
   sleepUntil
   fill

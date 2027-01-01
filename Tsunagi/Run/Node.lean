@@ -17,9 +17,7 @@ variable (P : Prog T)
 /-- Who waits for a part to return, with what the part cannot see. -/
 inductive Stack : Sig → Type
   | bottom {needs : Ctx} : Stack ⟨needs, []⟩
-  /-- The first thread wants to know how it ends. The number says which of its tasks. -/
-  | job (id : Nat) (part : Fin P.world.sigs.size) (goes : P.world.sigs[part].goes P.world.bases = true) : Stack P.world.sigs[part]
-  /-- It goes on by itself, and nobody wants to know how it ends. -/
+  /-- It was spawned, and nobody wants to know how it ends. -/
   | alone (part : Fin P.world.sigs.size) (plain : P.world.sigs[part].outs.all (·.2.noRes) = true) : Stack P.world.sigs[part]
   | push {s : Sig} {Γ : Ctx} (part : Fin P.world.sigs.size)
       (block : Block P.world (P.world.homes part) (P.body part).ctxs P.world.sigs[part].outs Γ) (rest : Env T block.rest)
@@ -32,35 +30,12 @@ structure At where
   env : Env T (there (P.body part).ctxs P.world.sigs[part].outs target)
   stack : Stack P P.world.sigs[part]
 
-/-- What a thread is to do, and how it ended. What is open in them belongs to whoever has them. -/
-structure Job where
-  id : Nat
-  part : Fin P.world.sigs.size
-  goes : P.world.sigs[part].goes P.world.bases = true
-  env : Env T P.world.sigs[part].needs
-structure Report where
-  id : Nat
-  part : Fin P.world.sigs.size
-  goes : P.world.sigs[part].goes P.world.bases = true
-  did : Did T P.world.sigs[part]
-
 variable {P}
-
-def Job.start (j : Job P) : At P :=
-  let entry := (P.body j.part).entry
-  ⟨j.part, entry.target, entry.fits.run j.env, .job j.id j.part j.goes⟩
-
-/-- What is open in it, and how it is when it comes from another thread. -/
-instance : Carried (Job P) where opens j := j.env.opens P.world.bases
-instance : Carried (Report P) where opens r := r.did.env.opens P.world.bases
-def Job.arrived (j : Job P) : Job P := { j with env := j.env.arrived P.world.bases }
-def Report.arrived (r : Report P) : Report P := { r with did := ⟨r.did.outcome, r.did.env.arrived P.world.bases⟩ }
 
 /-! A task that rests goes on in any thread, if all that it has can go there. -/
 
 def Stack.goes : {s : Sig} → Stack P s → Bool
-  | _, .bottom => false
-  | _, .job .. | _, .alone .. => true
+  | _, .bottom | _, .alone .. => true
   | _, .push _ block _ _ _ below => block.rest.goes P.world.bases && below.goes
 def Stack.opens : {s : Sig} → Stack P s → List (UInt32 × Open)
   | _, .push _ _ rest _ _ below => rest.opens P.world.bases ++ below.opens
@@ -71,7 +46,6 @@ def Stack.handles : {s : Sig} → Stack P s → List Handle
 def Stack.arrived : {s : Sig} → Stack P s → Stack P s
   | _, .push part block rest same whole below => .push part block (rest.arrived P.world.bases) same whole below.arrived
   | _, .bottom => .bottom
-  | _, .job id part goes => .job id part goes
   | _, .alone part plain => .alone part plain
 
 def At.goes (a : At P) : Bool := (there (P.body a.part).ctxs P.world.sigs[a.part].outs a.target).goes P.world.bases && a.stack.goes
@@ -79,13 +53,19 @@ def At.opens (a : At P) : List (UInt32 × Open) := a.env.opens P.world.bases ++ 
 def At.handles (a : At P) : List Handle := a.env.handles ++ a.stack.handles
 def At.arrived (a : At P) : At P := { a with env := a.env.arrived P.world.bases, stack := a.stack.arrived }
 
-/-- What a thread gets to do: a new job, or a task that goes on. -/
-inductive Errand (P : Prog T)
-  | job (j : Job P)
-  | task (a : At P) (goes : a.goes = true)
-instance : Carried (Errand P) where opens | .job j => Carried.opens j | .task a _ => a.opens
+/-- Where a task comes from. The program ends with `main`, whatever the others do then. -/
+inductive Whose
+  | main
+  | spawned
+deriving BEq
+/-- What a thread gets to do: a new task, or one that goes on. -/
+structure Errand (P : Prog T) where
+  task : At P
+  goes : task.goes = true
+  whose : Whose
+instance : Carried (Errand P) where opens e := e.task.opens
 /-- Where it begins, for whoever gets it. -/
-def Errand.at : Errand P → At P | .job j => j.arrived.start | .task a _ => a.arrived
+def Errand.at (e : Errand P) : At P := e.task.arrived
 
 /-- What is sent. -/
 structure Letter (P : Prog T) where
@@ -118,11 +98,10 @@ def Did.goFast {part : Fin P.world.sigs.size} {Γ : Ctx}
   simp only [Did.go, Did.goFast, (block.next d.outcome).late.2]
 
 /-- Returns from a part. The main graph has no exits. `none`: nobody wants to know. -/
-def Stack.leave : {s : Sig} → Stack P s → Did T s → At P ⊕ Option (Report P)
+def Stack.leave : {s : Sig} → Stack P s → Did T s → Option (At P)
   | _, .bottom, d => d.outcome.elim0
-  | _, .job id part goes, d => .inr (some ⟨id, part, goes, d⟩)
-  | _, .alone .., _ => .inr none
-  | _, .push _ block rest same _ below, d => .inl ((same ▸ d : Did T block.sig).go block rest below)
+  | _, .alone .., _ => none
+  | _, .push _ block rest same _ below, d => some ((same ▸ d : Did T block.sig).go block rest below)
 
 /-- What all tasks share: values in cells. `common`: the cells that other threads use too are there, and what `cells` says of them means nothing. -/
 structure Shared (P : Prog T) where
@@ -171,10 +150,6 @@ inductive Turn (P : Prog T) (A : Type u)
   | wait (until_ : Nat) (ready timeout : A)
   /-- Only where there is no epoll. `self`: the same task at the node where it waits. Whoever goes on with it asks `At.resume` where. What is a function has none. -/
   | rest (fd : Option (UInt32 × UInt32)) (until_ : Nat) (self : Option A)
-  /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
-  `here`: without other threads. -/
-  | apart (job : Job P) (back : Did T P.world.sigs[job.part] → A) (here : A)
-  | report (r : Report P)
   | openBox (queue most : Nat) (back : Handle → To → A)
   | closeBox (box : Handle) (a : A)
   | post (to : Nat) (what : Letter P) (ok full gone : A)
@@ -186,15 +161,11 @@ inductive Turn (P : Prog T) (A : Type u)
   | finish
   | exit (status : UInt8)
 
-/-- For whom the answer is not, there is none. -/
-def Report.give {A : Type u} (part : Fin P.world.sigs.size) (back : Did T P.world.sigs[part] → A) (r : Report P) : Option A :=
-  if h : r.part = part then some (back (h ▸ r.did)) else none
-
 /-- Runs one node. -/
 def At.turn (all : Shared P) (epoll : Option UInt32) (id : Nat) (a : At P) :
     Talk (Shared P × Turn P (At P)) :=
   match a with
-  | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
+  | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | some a => .go a | none => .finish)
   | ⟨part, .node i, env, stack⟩ =>
     let block := (P.body part).block i
     let (needs, rest) := block.take.run env
@@ -225,11 +196,6 @@ where
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole h) stack⟩)
-    | _, .apart callee goes _, e, same, whole =>
-      let entry := (P.body callee).entry
-      .done (all, .apart ⟨id, callee, goes, e⟩
-        (fun d => (same ▸ (d : Did T P.world.sigs[callee]) : Did T block.sig).go block rest stack)
-        ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole h) stack⟩)
     | _, .make i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].make i e : Did T block.sig).go block rest stack))
     | _, .owe i _, e, same, _ =>
@@ -295,7 +261,7 @@ def At.resume (why : Why) (a : At P) : At P := match a with
 /-- The same with what was worked out when the program started. -/
 def At.turnFast (all : Shared P) (epoll : Option UInt32) (id : Nat) (a : At P) : Talk (Shared P × Turn P (At P)) :=
   match a with
-  | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
+  | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | some a => .go a | none => .finish)
   | ⟨part, .node i, env, stack⟩ =>
     let block := (P.body part).block i
     At.turn.node epoll id all a block (block.left.1.run () env) stack block.op (block.needs.1.run () env) rfl block.whole
@@ -404,11 +370,11 @@ theorem At.quick_eq (epoll : Option UInt32) (id : Nat) (all : Shared P) {part : 
 theorem Stack.quick_eq {β : Type} (all : Shared P) (go : (part : Fin P.world.sigs.size) → (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
       Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → Talk β) (other : Unit → Talk β)
     (f : Shared P × Turn P (At P) → Talk β) (goes : ∀ a, f (all, .go a) = go a.part a.target a.env a.stack) {s : Sig} (stack : Stack P s) (d : Did T s)
-    (others : ∀ r, stack.leave d = .inr r → other () = f (all, match r with | some r => .report r | none => .finish)) :
-    stack.quick go other d = f (all, match stack.leave d with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish) := by
+    (others : stack.leave d = none → other () = f (all, .finish)) :
+    stack.quick go other d = f (all, match stack.leave d with | some a => .go a | none => .finish) := by
   cases stack with
   | bottom => exact d.outcome.elim0
-  | job | alone => exact others _ rfl
+  | alone => exact others rfl
   | push => simp only [Stack.quick, Stack.leave, goes, Did.go, (Block.next _ _).late.2]
 theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (n : Nat) (all : Shared P) (part : Fin P.world.sigs.size)
     (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) (env : Env T (there (P.body part).ctxs P.world.sigs[part].outs target)) (stack : Stack P P.world.sigs[part]) :
@@ -422,7 +388,7 @@ theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (n : Nat) (all : Shared P)
     cases target with
     | exit e =>
       simp only [At.fast, ih]
-      exact Stack.quick_eq all _ _ f (fun _ => rfl) stack ⟨e, env⟩ fun r h => by simp only [At.turn, h]; cases r <;> rfl
+      exact Stack.quick_eq all _ _ f (fun _ => rfl) stack ⟨e, env⟩ fun h => by simp only [At.turn, h]; rfl
     | node i =>
       simp only [At.fast, ih]
       exact At.quick_eq epoll id all ((P.body part).block i) env stack ⟨part, .node i, env, stack⟩ _ _ f (fun _ _ => rfl) _ rfl _ rfl

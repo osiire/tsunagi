@@ -2,8 +2,7 @@ module
 public import Tsunagi.Net
 /-! Runs another program and collects what it writes. `import Tsunagi` does not bring this.
 
-`command.run` is `apart`: another thread waits for the program, and only the task that asks waits with it. There are four such threads if nothing is said,
-so four programs run at once, and the next one waits for its turn. `tsu threads 8` makes more. -/
+Only the task that asks waits for the program, and it has no thread meanwhile. So any number of programs can run at once: if that is too many, count them with `tsu updateWhen`. -/
 
 public section
 namespace Tsunagi.command
@@ -89,7 +88,7 @@ tsu part kill (child : child) -> done
 `ended`: it is over. **Look at `status`**: it is 0 if all went well, up to 255 if not, and 256 and the number of the signal if one ended it. `late`: it was not over after `seconds`, or something that it has started still held its output, and was ended. `tooMuch`: it wrote more than `most`, and was ended. `missing`: there is no such program.
 
 `variables` is all of the environment that it gets, each like `HOME=/root`. `command.keep` takes some of ours. `program` comes from `findProgram` or `placeOf` -/
-tsu part run (program : place, arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) -> ended (status : nat, output : bytes, errors : bytes) | late | tooMuch | missing | failed (why : reason) apart
+tsu part run (program : place, arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) -> ended (status : nat, output : bytes, errors : bytes) | late | tooMuch | missing | failed (why : reason)
   startWith
     | missing => return missing
     | err => return failed
