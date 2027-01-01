@@ -114,7 +114,7 @@ tsu part settle (act : Action, seconds : nat) -> ok (data : Outcome)
   keep
   isDone
   return ok
-tsu part keeper (inbox : wishes.inbox) -> never
+tsu part keeper (inbox : wishes) -> never
   repeat
     wishes.receive
     wished

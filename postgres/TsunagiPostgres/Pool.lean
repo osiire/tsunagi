@@ -99,7 +99,7 @@ tsu part poolLess -> done
     -- Who stands in the line keeps the inbox until the letter is there.
     | ok | full | gone => return done
 /-- has a connection until somebody wants it -/
-tsu part holder (conn : ready, inbox : wishes.inbox) -> done
+tsu part holder (conn : ready, inbox : wishes) -> done
   wishes.receive data=to
   wishes.close
   handed.send it=conn

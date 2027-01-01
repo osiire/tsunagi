@@ -12,7 +12,7 @@ tsu queue whens of nat most 2
 tsu queue conns of connection most 1
 tsu state asked of connection with to : conns.to
 tsu queue asks of asked most 2
-tsu part answering (inbox : asks.inbox) -> never
+tsu part answering (inbox : asks) -> never
   repeat
     asks.receive
     asked.open
@@ -39,7 +39,7 @@ tsu part counting (n : nat, to : counts.to) -> done
     | odd => return done
     | even => counts.send data=n
         | ok | full | gone => return done
-tsu part both (inbox : counts.inbox, other : whens.inbox) -> ok (inbox : counts.inbox, n : nat) | no
+tsu part both (inbox : counts, other : whens) -> ok (inbox : counts, n : nat) | no
   whens.receive inbox=other
   whens.close inbox=other
   after seconds=1
@@ -62,7 +62,7 @@ end work
 tsu use work as again
 
 tsu function start -> ok (n : nat) := ok 5
-tsu part first (n : nat) -> ok (job : work.counts.inbox, n : nat) | no
+tsu part first (n : nat) -> ok (job : work.counts, n : nat) | no
   work.counts.open inbox=job
   work.counting.spawn
   work.whens.open inbox=other to=when_

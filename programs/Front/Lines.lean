@@ -47,7 +47,7 @@ tsu part askOn (conn : connection, line : bytes, seconds : nat) -> ok (conn : co
       | eof | late | failed => return failed
 
 /-- has a connection until somebody wants it -/
-tsu part holder (conn : connection, inbox : wishes.inbox) -> done
+tsu part holder (conn : connection, inbox : wishes) -> done
   wishes.receive data=to
   wishes.close
   handed.send it=conn

@@ -216,7 +216,7 @@ def typeName (x : Ident) : CommandElabM String := do
   let l ← known; let env ← getEnv
   let all ← liftCoreM <| try realizeGlobalConst x catch _ => pure []
   let builtIn := (← meanings x.getId).find? fun n => (tyNames.lookup n).isSome
-  for n in ← meanings x.getId do if let some q := before ["inbox", "to"] n then
+  for n in ← meanings x.getId do if let some q := before ["to"] n then
     if l.any fun | .queue p .. => p == q | _ => false then return n
   -- A function called `text` does not hide the type `text`.
   let all := if builtIn.isSome then all.filter fun n => ((env.find? n).map (·.type.isSort)).getD false else all
@@ -228,7 +228,7 @@ def typeName (x : Ident) : CommandElabM String := do
     return full
   for n in ← wholeNames x.getId do
     let s := stored (n.toString (escape := false))
-    if l.any fun | .state t .. | .duty t .. => t == s | _ => false then return s
+    if l.any fun | .state t .. | .duty t .. | .queue t .. => t == s | _ => false then return s
     if let some full := all.find? (privateToUserName · == n) then return ← lean full
   if let a :: b :: _ := all then throwErrorAt x "'{short}' can be {privateToUserName a} or {privateToUserName b}. Take another name, or write all of it"
   if let some full := all.head? then return ← lean full
@@ -668,7 +668,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     | some (a, b) => b ++ (s.drop a.length).toString
     | none => s
   -- Also `lib.orders.to`, if `lib.orders` moves.
-  let move (s : String) := match before ["inbox", "to"] s with | some p => if own.contains p then s!"{move p}.{lastPart s}" else move s | none => move s
+  let move (s : String) := match before ["to"] s with | some p => if own.contains p then s!"{move p}.{lastPart s}" else move s | none => move s
   let types (s : String) := ", ".intercalate ((s.splitOn ", ").map fun v => match v.splitOn ": " with
     | [x, t] => s!"{x}: {if lean.contains t && !lean.contains (move t) then t else move t}"
     | _ => v)
@@ -775,7 +775,7 @@ def usedQueues (l : List Item) : List Item :=
     | .type _ | .threads _ => []
   let all := (l.filter fun i => !(i matches .queue ..)).flatMap said
   (l.foldr (init := (all, [])) fun i (all, out) => match i with
-    | .queue n .. => if all.any (·.startsWith (n ++ ".")) then (said i ++ all, i :: out) else (all, out)
+    | .queue n .. => if all.any fun s => s == n || s.startsWith (n ++ ".") then (said i ++ all, i :: out) else (all, out)
     | _ => (all, i :: out)).2
 /-- What `main` uses. The rest of the libraries stays outside. -/
 def reached (l : List Item) : List Item := Id.run do

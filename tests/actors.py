@@ -51,7 +51,7 @@ tsu function check (data : Note, nexts : texts) -> right (nexts : texts) | wrong
 tsu function line (n : nat) -> ok (data : bytes) := ok s!"{n}\\n".toUTF8
 
 /-- Adds up what comes, and tells the sum to whoever sends 0. -/
-tsu part counter (inbox : asks.inbox, total : nat) -> never
+tsu part counter (inbox : asks, total : nat) -> never
   repeat
     asks.receive
     asked
@@ -85,7 +85,7 @@ tsu part noter (to : notes.to, who : nat, most : nat) -> never
         | gone => finish
         | full => afterMilliseconds milliseconds=1; sleepUntil; continue
 /-- Receives from four senders. -/
-tsu part reader (inbox : notes.inbox, most : nat, reply : answers.to) -> never
+tsu part reader (inbox : notes, most : nat, reply : answers.to) -> never
   begins
   zero
   repeat
@@ -98,7 +98,7 @@ tsu part reader (inbox : notes.inbox, most : nat, reply : answers.to) -> never
       | wrong => notes.close; answers.send to=reply data=2
           | ok | full | gone => finish
 /-- Gives everything to the next one. -/
-tsu part link (inbox : answers.inbox, to : answers.to) -> never
+tsu part link (inbox : answers, to : answers.to) -> never
   repeat
     answers.receive
     add total=data n=1
@@ -109,7 +109,7 @@ tsu part hog (reply : answers.to) -> never
   answers.send to=reply data=1000000
     | ok | full | gone => finish
 /-- Ends after one. -/
-tsu part once (inbox : answers.inbox, reply : answers.to) -> never
+tsu part once (inbox : answers, reply : answers.to) -> never
   answers.receive
   answers.close
   answers.send to=reply
@@ -120,7 +120,7 @@ tsu part maker (reply : addresses.to) -> never
   addresses.send to=reply data=to
     | full | gone => asks.close; finish
     | ok => counter total=0
-tsu part patient (inbox : answers.inbox, reply : answers.to) -> never
+tsu part patient (inbox : answers, reply : answers.to) -> never
   repeat
     afterMilliseconds milliseconds=30
     answers.receiveBy
@@ -134,7 +134,7 @@ tsu part patient (inbox : answers.inbox, reply : answers.to) -> never
         answers.send to=reply
           | ok | full | gone => finish
 /-- Has a connection, and says there what it gets. -/
-tsu part session (inbox : answers.inbox, conn : connection) -> never
+tsu part session (inbox : answers, conn : connection) -> never
   repeat
     answers.receive
     line n=data data=text

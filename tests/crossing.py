@@ -133,7 +133,7 @@ tsu part unwrap (conn : asked) -> ok (conn : connection)
   return ok
 /-- Takes connections out of its inbox, and sends each back when it is done. -/
 tsu queue asks of asked most 2
-tsu part echoer (inbox : asks.inbox, most : nat) -> done
+tsu part echoer (inbox : asks, most : nat) -> done
   first
   repeat
     atMost number=n most=most

@@ -148,50 +148,53 @@ There is nothing to say about them. Tasks are light: a thousand that wait need n
 
 An actor is a task with an inbox. Others send it values, and it takes them out one after the other. What it knows, such as `total` here, is its own, so nothing is shared and there is nothing to lock.
 
-    tsu queue answers of nat most 10
-    /-- What a counter can be told: add something, or say to this address how much there is. -/
-    inductive Ask where | add (n : Nat) | total (to : To)
-    tsu queue asks of Ask most 1000
-    tsu function read (data : Ask) -> add (n : nat) | total (to : answers.to) := match data with
+    namespace counter
+    tsu queue reply of nat most 10
+    /-- What a counter can be told: add something, or say to this address how much there is. A type like any other, and its name is yours to choose. -/
+    inductive Message where | add (n : Nat) | total (to : To)
+    tsu queue inbox of Message most 1000
+    tsu function read (data : Message) -> add (n : nat) | total (to : reply.to) := match data with
       | .add n => add n
       | .total to => total to
     tsu function plus (total : nat, n : nat) -> ok (total : nat) := ok (total + n)
-    tsu function told (n : nat) -> ok (text : text) := ok s!"{n}\n"
-    tsu function adds -> ok (data : Ask) := ok (.add 3)
-    tsu function asksTotal (reply : answers.to) -> ok (data : Ask) := ok (.total reply)
+    tsu function adds -> ok (data : Message) := ok (.add 3)
+    tsu function asksTotal (back : reply.to) -> ok (data : Message) := ok (.total back)
 
     /-- An actor: it alone knows the total. -/
-    tsu part counter (inbox : asks.inbox, total : nat) -> never
+    tsu part run (inbox : inbox, total : nat) -> never
       repeat
-        asks.receive
+        inbox.receive
         read
           | add => plus
-          | total => answers.send data=total
+          | total => reply.send data=total
             | ok | full | gone =>
+    end counter
 
+    tsu function told (n : nat) -> ok (text : text) := ok s!"{n}\n"
     tsu main
-      asks.open
-      counter.spawn total=0
-      adds
-      asks.send
+      counter.inbox.open
+      counter.run.spawn total=0
+      counter.adds
+      counter.inbox.send
         | full | gone => exit status=1
-      answers.open to=reply
-      asksTotal
-      asks.send
-        | full | gone => answers.close; exit status=1
-      answers.receive data=n
-      answers.close
+      counter.reply.open inbox=mine to=back
+      counter.asksTotal
+      counter.inbox.send
+        | full | gone => counter.reply.close inbox=mine; exit status=1
+      counter.reply.receive inbox=mine data=n
+      counter.reply.close inbox=mine
       told
       print
       exit status=0
 
-- `tsu queue asks of Ask most 1000` declares a kind of inbox: what is sent, and for how much of it there is room. `asks.open` makes one. It gives `inbox`, for who receives, and `to`, the address, for who sends. Each actor has its own.
-- `asks.inbox` is something open, like a connection: one task has it, and on every way it is handed on or closed with `asks.close`. `asks.to` is a plain value. It can be copied, lie in a cell and be sent itself, so that somebody can answer. In a Lean type its name is `To`. Do not make one up: if something of another kind comes into an inbox, the program ends with an error.
-- `asks.send` never waits, and all three outcomes must be handled: `ok`, `full` if there is no room, and `gone` if the inbox was closed. `ok` says that it lies there, not that somebody has read it. What one task sends to one inbox arrives in that order.
-- `asks.receive` gives `data`. If there is nothing, the task sleeps and its thread does other work. It waits without a limit. `asks.receiveBy deadline=end` has the outcomes `got` and `late`.
+- Give each actor a `namespace` of its own. Then its inbox can simply be called `inbox`: inside it is `inbox.receive`, and for all others `counter.inbox.send`.
+- `tsu queue inbox of Message most 1000` declares a kind of inbox: what is sent, and for how much of it there is room. `inbox.open` makes one. It gives `inbox`, for who receives, and `to`, the address, for who sends. Each actor has its own.
+- The type `inbox` is something open, like a connection: one task has it, and on every way it is handed on or closed with `inbox.close`. `inbox.to` is a plain value. It can be copied, lie in a cell and be sent itself, so that somebody can answer. In a Lean type its name is `To`. Do not make one up: if something of another kind comes into an inbox, the program ends with an error.
+- `inbox.send` never waits, and all three outcomes must be handled: `ok`, `full` if there is no room, and `gone` if the inbox was closed. `ok` says that it lies there, not that somebody has read it. What one task sends to one inbox arrives in that order.
+- `inbox.receive` gives `data`. If there is nothing, the task sleeps and its thread does other work. It waits without a limit. `inbox.receiveBy deadline=end` has the outcomes `got` and `late`.
 - **What is open can be sent too**: `tsu queue clients of connection most 100`. Then it is called `it` and not `data`. Who has sent it does not have it any more after `ok`, and has it back after `full` and `gone`, where it must be closed or used. Who receives it must do something with it, as with everything open. What still lies in an inbox when it is closed is closed with it. These can be sent: connections of all kinds, also with TLS, `socket bound listener file data input output udp notices signals terminal`, and the states that libraries make of them. These cannot: `child`, `screen` and an inbox, since they cannot be closed just like that, and a `handle`. To send a value with it, make a state of both.
 - So something that is to be used again, such as a connection, can be kept by a task of its own, which waits until somebody asks for it and then sends it there. `programs/Front/Lines.lean` and the pool of `tsunagi-postgres` do that.
-- `counter.spawn` begins a part as a task of its own. Any part will do but `main`. What it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never` is the usual kind.
+- `counter.run.spawn` begins a part as a task of its own. Any part will do but `main`. What it has to say at its end is thrown away, so it must not be able to give back anything open. `-> never` is the usual kind.
 - **Which thread does it is not yours to choose**, and changes: whoever has waited, for a letter, a connection, a time or a cell, goes on in whichever thread has time. So a thousand that wait need no thread, and none of them is late because one thread calculates. A task changes only where it waits, never within a calculation. So with four threads, four long calculations hold up the others. The same holds for `main`. Nobody can wait with a `handle` open, see "Threads".
 - **Another task may come in between any two uses of a cell**, if they are in different threads. So look at a cell and change it in one `tsu update`, and not in two steps.
 - An actor can use cells, `metrics` and the log.
@@ -562,7 +565,7 @@ PDF needs none, as it is plain Lean. A library that you took once more with `tsu
 
 - `tsu state owing of connection` makes a state of something open, and `tsu state sending of connection with left : nat` one with a value that belongs to it. `owing.make it=conn` puts a connection into the state, and `sending.make it=conn left=size` takes the value too. `sending.open it=conn` gives both back. Only the parts of the same namespace can use these two.
 - `tsu state call of nothing with at : Ref` makes a state of nothing that is open. It is for what must be done just once and is not the business of Linux, such as an answer to one of many calls that come over the same connection. All else is as with other states: it must be handed on, on every way, until a part of its library opens it. `call.make at=ref` makes one, and `call.open` gives the value back. It cannot be sent to an inbox, but goes with a part that is spawned, and with its task into any thread. `nothing` is only this word if you have no type of that name.
-- `tsu queue asks of Ask most 1000` makes a kind of inbox, see "Actors". The room is from 1 to 1000000.
+- `tsu queue inbox of Message most 1000` makes a kind of inbox, see "Actors". The room is from 1 to 1000000.
 - A `cell` is a value that all tasks share, whichever thread they are in. Only functions that name it can see it. One declaration makes one cell for the whole program, and there can be as many as you like; none are made while it runs.
 - `tsu update` changes cells. After `->` come the outcomes, and after `of` the cells. Each outcome takes what it gives and then the new values of these cells. It can read them too, and others with `reads a, b` after that. **All of it is one step**: all cells after `of` and `reads` belong together, and nobody sees one changed and the other not, or comes in between. `tsu function .. writes count` means the same and is the older way to write it.
 - **Between two of them somebody else can come in.** If you look with one function, decide, and change with another, what you saw may be old. That is so always, also if the task does not wait in between, as others run at the same time in other threads. So decide within the update, and give what came of it as outcomes: `-> ok | none of free := if free > 0 then ok (free - 1) else none free`. If something has to happen between the two, such as to write a file, let one task alone do all such changes, one after the other, and send it what is wanted: `programs/Memo/File.lean` does so, and `programs/Shelf/Main.lean` has one that always writes the newest.

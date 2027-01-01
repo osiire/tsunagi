@@ -73,7 +73,7 @@ tsu part keep -> ok (data : Bool)
     | err => cannotKeep; bad_; return ok
   good
   return ok
-tsu part keeper (inbox : wishes.inbox) -> never
+tsu part keeper (inbox : wishes) -> never
   repeat
     wishes.receive data=reply
     keep

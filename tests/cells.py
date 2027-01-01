@@ -97,7 +97,7 @@ tsu part pay (much : nat) -> done
       print text="too long\\n"
       return done
 /-- Waits for four. -/
-tsu part all (inbox : ends.inbox) -> done
+tsu part all (inbox : ends) -> done
   zero
   repeat
     step most=4

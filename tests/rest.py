@@ -39,7 +39,7 @@ tsu part ticks (conn : connection) -> never
     net.sendAll seconds=5
       | failed => close it=conn; finish
 /-- Gives everything back, for ever. -/
-tsu part back (inbox : letters.inbox, to : letters.to) -> never
+tsu part back (inbox : letters, to : letters.to) -> never
   repeat
     letters.receive
     letters.send

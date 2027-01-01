@@ -82,7 +82,7 @@ def readTy (names : Names) (s : String) : Except String Ty :=
     | none, none => match names.duties.zipIdx.find? (·.1.name == s) with
     | some (duty, i) => .ok (.duty i (duty.field.map (·.2)))
     | none => match names.queues.zipIdx.findSome? fun (q, i) =>
-          if s == q.name ++ ".inbox" then some (.res (.base (.inbox i))) else if s == q.name ++ ".to" then some (.val (.to i)) else none with
+          if s == q.name then some (.res (.base (.inbox i))) else if s == q.name ++ ".to" then some (.val (.to i)) else none with
       | some t => .ok t
       | none => .error s!"there is no type '{s}'"
 
@@ -91,7 +91,7 @@ def showTy (names : Names) (t : Ty) : String :=
   | .val (.own i) => names.types.getD i "?"
   | .res (.own i _) => (names.states[i]?.map (·.name)).getD "?"
   | .duty i _ => (names.duties[i]?.map (·.name)).getD "?"
-  | .res (.base (.inbox i)) => (names.queues[i]?.map (·.name ++ ".inbox")).getD "?"
+  | .res (.base (.inbox i)) => (names.queues[i]?.map (·.name)).getD "?"
   | .val (.to i) => (names.queues[i]?.map (·.name ++ ".to")).getD "?"
   | t => ((tyNames.find? (·.2 == t)).map (·.1)).getD "?"
 
