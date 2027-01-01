@@ -500,6 +500,23 @@ tsu part both -> done | not
         # Would one be forgotten each time, then there would be none left by now.
         base.answer = lambda c, sql: time.sleep(.02) or good(sql); base.most = base.now
         with concurrent.futures.ThreadPoolExecutor(30) as many: l = list(many.map(say, "q" * 60)); check("none was forgotten", all(x == "rows SELECT 2" for x in l) and base.most == 3, (l, base.most))
+        # Three have the connections until just when the time of the others is over, who came in the same few milliseconds. So many are called in the moment in which they give up.
+        with concurrent.futures.ThreadPoolExecutor(60) as many:
+            got = []
+            for turn in range(8):
+                base.answer = lambda c, sql: good(sql); until = time.time() + 1.02 + .002 * turn
+                base.answer = lambda c, sql: time.sleep(max(0, until - time.time())) or good(sql); first = [many.submit(say, "q") for _ in range(3)]; time.sleep(.02)
+                got += many.map(say, "s" * 57); [f.result() for f in first]
+            n = sum(x.startswith("rows") for x in got); check("called just when they give up", 20 < n < len(got) - 20 and all(x.startswith("rows") or "in use" in x for x in got), (n, len(got), set(got)))
+            base.answer = lambda c, sql: time.sleep(.05) or good(sql); base.most = base.now; t = time.time(); l = list(many.map(say, "q" * 30)); t = time.time() - t
+            check("and no connection is lost by that", all(x == "rows SELECT 2" for x in l) and base.most == 3 and t < 1, (l, base.most, t))
+            # The connections break while others wait. Who waits makes new ones in their place.
+            old = set(base.all); base.answer = lambda c, sql: time.sleep(.3) if c in old else good(sql); t = time.time(); l = list(many.map(say, "q" * 12)); t = time.time() - t
+            check("three break while nine wait", sorted(x.split()[0] for x in l) == ["lost"] * 3 + ["rows"] * 9 and t < 1.5, (l, t))
+            # Nor can new ones be made. Then all hear why, and nobody waits until their time is over.
+            base.answer = lambda c, sql: time.sleep(.6); f = [many.submit(say, "q") for _ in range(12)]; time.sleep(.3); hang(base.l); base.l.close(); t = time.time(); l = [x.result() for x in f]; t = time.time() - t
+            check("three break while nine wait, and the database is gone", sorted(x.split()[0] for x in l) == ["lost"] * 3 + ["none"] * 9 and not any("in use" in x for x in l) and t < 1, (l, t))
+            base.stop(); base = Many(PORT)
         base.answer = lambda c, sql: good(sql)
         for n, words in [("closed while idle", b""), ("thrown out while idle", problem("57P01", "going away"))]:
             base.close_idle(words); l = [say(x) for x in "qtq"]; check(n + ": nobody notices", l == ["rows SELECT 2", "kept ", "rows SELECT 2"], l)

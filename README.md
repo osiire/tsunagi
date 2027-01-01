@@ -160,11 +160,12 @@ With PostgreSQL on three other cores, and the server on one:
 
 | A second | `tsu threads 1` | four threads |
 |---|---|---|
-| one row as JSON, 64 clients for the 10 connections of the pool | 7,500 | 4,800 |
-| one row added | 7,500 | 4,100 |
-| one row as JSON, 64 connections in the pool | 13,300 | 10,100 |
+| one row as JSON, 64 clients for the 10 connections of the pool | 12,800 | 10,500 |
+| one row added | 10,700 | 9,400 |
+| one row as JSON, 64 connections in the pool | 14,000 | 10,600 |
+| one row added | 13,400 | 10,000 |
 
-**To wait for a connection of the pool costs much**, as all who wait look again each time that one comes back. So let `most` be as large as PostgreSQL can bear. The last line was measured once.
+The first two lines are the middle of two runs, the others were measured once.
 
 [`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes a faster program of the same text, with a proof that it does the same. For now it cannot make servers.
 
