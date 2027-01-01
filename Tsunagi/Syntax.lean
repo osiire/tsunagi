@@ -818,6 +818,9 @@ def ctxText (Γ : Ctx) : String := "[" ++ ", ".intercalate (Γ.map fun (x, t) =>
 def Manner.own (m : Manner) (sig : Sig) : List String × Nat :=
   let by_ := m matches .waits true
   ((List.range (if by_ then sig.needs.length - 1 else sig.needs.length)).map (s!"a{·}"), if by_ then sig.outs.length - 1 else sig.outs.length)
+/-- Outcome `i` of `outs`, as the function gives it. With `steps` its own are together on the left, and `tooLong` is on the right. -/
+def Manner.inject (m : Manner) (outs i : Nat) (x : String) : String :=
+  if m matches .within _ then (if i + 1 < outs then s!"(_root_.Sum.inl {Tsunagi.Core.inject (outs - 1) i x})" else s!"(_root_.Sum.inr {x})") else Tsunagi.Core.inject outs i x
 /-- From what the function gives to what Tsunagi takes: `each` is the pattern of an outcome and its value. -/
 def Manner.arms (m : Manner) (outs : Nat) (each : Nat → String × String) (new after : String) : List String :=
   if m.waits? then (List.range outs).map (fun i => let (p, v) := each i; s!" | (_root_.Option.some {p}, {new}) => (_root_.Option.some {v}, {after})") ++ [s!" | (_root_.Option.none, {new}) => (_root_.Option.none, {after})"]
@@ -835,7 +838,7 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   let vars (p : String) (n : Nat) := (List.range n).map (s!"{p}{·}")
   let (a, outs) := manner.own sig; let r := vars "r" reads.length; let w := vars "w" writes.length
   let call := " ".intercalate (s!"_root_.{(underDot lean `run)}" :: a ++ r ++ w)
-  let arms := manner.arms outs (fun i => (inject outs i "g", s!"⟨{i}, g⟩")) (tuple' (vars "n" writes.length) ++ ", ()") (tuple' (r ++ vars "n" writes.length))
+  let arms := manner.arms outs (fun i => (manner.inject outs i "g", s!"⟨{i}, g⟩")) (tuple' (vars "n" writes.length) ++ ", ()") (tuple' (r ++ vars "n" writes.length))
   let arms := arms.map (·.replace ", ()) => " ", _) => ")
   s!"({quote name}, (⟨⟨{ctxText sig.needs}, [{", ".intercalate (sig.outs.map fun (o, Γ) => s!"({quote o}, {ctxText Γ})")}]⟩, {
     ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' (a ++ vars "_d" (sig.needs.length - a.length))} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl, {manner.more sig reads writes}⟩ : _root_.Tsunagi.Core.{manner.kind} tsuTypes))"

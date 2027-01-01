@@ -36,10 +36,15 @@ tsu function sums -> ok (text : text) reads count, double, wrong := ok s!"{count
 tsu update down -> more | last of alone := if alone = 0 then last alone else more (alone - 1)
 tsu function show_ (n : nat) -> ok (text : text) := ok s!"{n}\\n"
 tsu function letters (words : texts) -> ok (n : nat) := ok (words.foldl (fun n w => n + w.length) 0)
+tsu cell budget : nat := 100
+/-- Three outcomes of its own and a limit. -/
+tsu update spend (n : nat) -> left (n : nat) | empty | short (n : nat, text : text) of budget steps 50 := do
+  Work.spend n
+  return if n < budget then left (budget - n) (budget - n) else if n = budget then empty 0 else short (n - budget) "short\\n" budget
 tsu function zero -> ok (n : nat) := ok 0
 tsu function step (n : nat, most : nat) -> more (n : nat) | last := if n < most then more (n + 1) else last
-tsu function command (arguments : texts) -> sums (most : nat) | table (most : nat) | words (most : nat) | here (most : nat) := match arguments with
-  | ["sums", n] => sums (n.toNat?.getD 0) | ["table", n] => table (n.toNat?.getD 0) | ["words", n] => words (n.toNat?.getD 0) | _ => here 1000
+tsu function command (arguments : texts) -> sums (most : nat) | table (most : nat) | words (most : nat) | limits | here (most : nat) := match arguments with
+  | ["sums", n] => sums (n.toNat?.getD 0) | ["table", n] => table (n.toNat?.getD 0) | ["words", n] => words (n.toNat?.getD 0) | ["limits"] => limits | _ => here 1000
 
 tsu part adder (to : ends.to, most : nat) -> never apart
   zero
@@ -74,6 +79,23 @@ tsu part talker (to : ends.to, most : nat) -> never apart
 tsu part once (n : nat) -> done apart
   deeper
   return done
+tsu part pay (much : nat) -> done
+  spend n=much
+    | left =>
+      show_ n=much
+      print
+      return done
+    | empty =>
+      print text="empty\\n"
+      return done
+    | short =>
+      print
+      show_ n=much
+      print
+      return done
+    | tooLong =>
+      print text="too long\\n"
+      return done
 /-- Waits for four. -/
 tsu part all (inbox : ends.inbox) -> done
   zero
@@ -125,6 +147,13 @@ tsu main
       show_
       print
       exit status=0
+    | limits =>
+      pay much=40
+      pay much=51
+      pay much=45
+      pay much=20
+      pay much=15
+      exit status=0
     | here =>
       zero
       repeat
@@ -149,4 +178,5 @@ with tempfile.TemporaryDirectory() as d:
     # If the table were copied each time, that would be 1.6 MB for each change, so 320 GB in all.
     c, out, t = run("table", "50000"); check("a large table is changed in its place", (c, out) == (0, "200001\n") and t < 5, (c, out, t))
     c, out, _ = run("here"); check("what only the first thread uses", (c, out) == (0, "1000\n"), (c, out))
+    c, out, _ = run("limits"); check("a limit with three other outcomes, and nothing is changed when it is too long", (c, out) == (0, "60\ntoo long\n15\nshort\n5\nempty\n"), (c, out))
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

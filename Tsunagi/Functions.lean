@@ -401,7 +401,7 @@ def wrappedOnce (type : Nat → String) (cells : Ctx) (sig : Sig) (lean : String
   let arms := manner.arms outs (new := tuple' n ++ ", ()") (after := after) fun i =>
     let Γ := (sig.outs[i]?.map (·.2)).getD []
     let g := if Γ.any fun | (_, .val (.own _)) => true | _ => false then tupleS ((Γ.zip (fields "g" Γ)).map fun ((_, t), x) => cast "mpr" t x) else "g"
-    (inject outs i "g", s!"⟨{i}, {g}⟩")
+    (manner.inject outs i "g", s!"⟨{i}, {g}⟩")
   let arms := arms.map (·.replace ", ()) => " ", _) => ")
   s!"fun {tuple' (a ++ vars "_d" (sig.needs.length - a.length))} {tuple' (r ++ w)} => match {call} with{String.join arms}"
 
