@@ -54,9 +54,167 @@ INL void holdH(Task *t, H *h) { hold(t, &h->rest); hold(t, &h->val); }
 // After all that is needed was held: the rest goes.
 INL void letGo(Task *t) { Block **p = &t->own; while (*p) { Block *b = *p; if (b->live) { b->live = 0; p = &b->next; } else { *p = b->next; free(b); } } }
 
-/* Cells. The program owns what is in them. What was in one is free when the task that changed it is done with its turn. */
-static Block *dying;
-typedef struct { V v; Block *b; } Cell;
+/* Cells. What is in one lies in its place, or was there before all requests. A function changes it there, and only what is new has to move in.
+   Nothing in there moves afterwards. What is still of use gets a mark, a little after each task, and the places without a mark are taken again.
+   A value that comes into a cell, or is written somewhere in it, while marks are made gets one at once. So none can be missed. */
+#define PAGE 16384
+typedef struct { uint32_t size, len, next, epoch[2]; uint64_t bits[2][PAGE / 16 / 64]; } Page;  // size: of each place. 1: one thing of `len` pages begins here. 2: it goes on, and `len` says where it began
+enum { NONE = 0xFFFFFFFF, CLASSES = 24 };
+typedef struct { void *p; uint64_t i; } Todo;
+typedef struct { uint32_t at, len; } Run;
+typedef struct { uint32_t first, last, now, place; } Class;
+typedef struct { V v; uint8_t *base; Page *page; uint32_t top, cycle; int marking; Class k[CLASSES]; size_t live, marked, since, step; Todo *todo; size_t ntodo, mtodo; Run *run; size_t nrun, mrun, run0; } Cell;
+static Cell C[NCELLS + 1]; static uint64_t dirty, movedIn, cycles, maxPause;
+static uint16_t sizeOf[CLASSES]; static uint8_t classOf[2048 / 16 + 1];
+INL int inside1(Cell *c, const void *p) { return (size_t)((const uint8_t *)p - c->base) < SPACE; }
+// The first page of `n` free ones in a row.
+FNU uint32_t pages(Cell *c, uint32_t n) {
+  for (size_t i = c->run0; i < c->nrun; i++) { Run *r = &c->run[i]; if (r->len >= n) { uint32_t p = r->at; r->at += n; r->len -= n; while (c->run0 < c->nrun && !c->run[c->run0].len) c->run0++; return p; } }
+  if (c->top + (size_t)n > SPACE / PAGE) stop("a cell is too large");
+  uint32_t p = c->top; c->top += n; return p;
+}
+INL void setBit(Cell *c, Page *g, uint32_t i, uint32_t cycle) { int w = cycle & 1; if (g->epoch[w] != cycle) { g->epoch[w] = cycle; memset(g->bits[w], 0, sizeof g->bits[w]); } g->bits[w][i >> 6] |= 1ull << (i & 63); }
+FNU void *cellGet(Cell *c, size_t n) {
+  if (n > 2048) {
+    uint32_t k = (n + PAGE - 1) / PAGE, p = pages(c, k); Page *g = &c->page[p]; g->size = 1; g->len = k; for (uint32_t i = 1; i < k; i++) { g[i].size = 2; g[i].len = p; }
+    c->since += (size_t)k * PAGE; if (c->marking) { setBit(c, g, 0, c->cycle + 1); c->marked += (size_t)k * PAGE; } return c->base + (size_t)p * PAGE;
+  }
+  int q = classOf[(n + 15) / 16]; Class *k = &c->k[q]; uint32_t size = sizeOf[q], most = PAGE / size;
+  for (;;) {
+    if (k->now == NONE) {
+      uint32_t p = pages(c, 1); Page *g = &c->page[p]; g->size = size; g->next = NONE; g->epoch[0] = g->epoch[1] = 0;
+      if (k->last == NONE) k->first = p; else c->page[k->last].next = p;
+      k->last = k->now = p; k->place = 0;
+    }
+    Page *g = &c->page[k->now]; uint32_t i = k->place; int w = c->cycle & 1;
+    if (g->epoch[w] == c->cycle) while (i < most) { uint64_t f = ~g->bits[w][i >> 6] >> (i & 63); if (f) { i += __builtin_ctzll(f); break; } i = (i | 63) + 1; }
+    if (i >= most) { k->now = g->next; k->place = 0; continue; }
+    k->place = i + 1; c->since += size; if (c->marking) { setBit(c, g, i, c->cycle + 1); c->marked += size; }
+    return c->base + (size_t)k->now * PAGE + (size_t)i * size;
+  }
+}
+// Gives the thing a mark. Whether it had none yet.
+FNU int mark(Cell *c, const void *p) {
+  size_t o = (const uint8_t *)p - c->base; Page *g = &c->page[o / PAGE]; uint32_t i = 0; size_t s;
+  if (g->size >= 16) { i = o % PAGE / g->size; s = g->size; } else { if (g->size == 2) g = &c->page[g->len]; if (g->size != 1) stop("a cell points to nothing"); s = (size_t)g->len * PAGE; }
+  uint32_t n = c->cycle + 1; if (g->epoch[n & 1] == n && g->bits[n & 1][i >> 6] >> (i & 63) & 1) return 0;
+  setBit(c, g, i, n); c->marked += s; return 1;
+}
+FNU void later1(Cell *c, void *p, uint64_t i) { if (c->ntodo == c->mtodo) { c->mtodo = c->mtodo ? 2 * c->mtodo : 1024; c->todo = realloc(c->todo, c->mtodo * sizeof *c->todo); if (!c->todo) stop("no memory"); } c->todo[c->ntodo++] = (Todo){ p, i }; }
+enum { THING = -1 };
+INL void shade(Cell *c, V x) { if (!(x & 1) && inside1(c, (void *)x) && mark(c, (void *)x)) later1(c, (void *)x, THING); }
+INL void shadeText(Cell *c, Bytes *t) { if (t->b && inside1(c, t->b)) mark(c, t->b); else if (t->size && inside1(c, t->d)) mark(c, t->d); }
+// All places up to `used` count, also those behind the end of the array that one sees. What is written there later is marked when it is written.
+INL void shadePlaces(Cell *c, VBuf *b) { if (b && inside1(c, b) && mark(c, b)) later1(c, b, 0); }
+FNU void markSome(Cell *c, size_t n) {
+  while (n && c->ntodo) {
+    Todo t = c->todo[--c->ntodo]; n--;
+    if (t.i != (uint64_t)THING) { VBuf *b = t.p; uint64_t e = b->used - t.i > 256 ? t.i + 256 : b->used; if (e < b->used) later1(c, b, e); for (uint64_t i = t.i; i < e; i++) shade(c, b->d[i]); n -= n < 16 ? n : 16; continue; }
+    Obj *o = t.p;
+    switch (o->tag) {
+      case TEXT: shadeText(c, (Bytes *)o); break;
+      case LIST: shadePlaces(c, ((Arr *)o)->b); break;
+      case FUN: for (uint32_t i = 0; i < ((Clo *)o)->have; i++) shade(c, ((Clo *)o)->a[i]); break;
+      case WORD: case 0xF5: break;
+      default: for (uint32_t i = 0; i < o->n; i++) shade(c, o->f[i]);
+    }
+  }
+}
+#ifdef CHECK
+// Everything without a mark is made unreadable, so that whoever still looks there is found out.
+FNU void spoil(Cell *c) {
+  uint32_t n = c->cycle; for (uint32_t p = 0; p < c->top; p++) { Page *g = &c->page[p]; uint8_t *d = c->base + (size_t)p * PAGE; int on = g->epoch[n & 1] == n;
+    if (g->size == 1) { if (!on) memset(d, 0xAB, (size_t)g->len * PAGE); } else if (g->size >= 16) for (uint32_t i = 0; i < PAGE / g->size; i++) if (!on || !(g->bits[n & 1][i >> 6] >> (i & 63) & 1)) memset(d + i * g->size, 0xAB, g->size); }
+}
+#endif
+FNU void freeRun(Cell *c, uint32_t p, uint32_t n) {
+  if (c->nrun && c->run[c->nrun - 1].at + c->run[c->nrun - 1].len == p) { c->run[c->nrun - 1].len += n; return; }
+  if (c->nrun == c->mrun) { c->mrun = c->mrun ? 2 * c->mrun : 64; c->run = realloc(c->run, c->mrun * sizeof *c->run); if (!c->run) stop("no memory"); } c->run[c->nrun++] = (Run){ p, n };
+}
+// All marks are made: pages without one are free, and the others are gone through again from the first.
+FNU void cycleDone(Cell *c) {
+  uint32_t n = ++c->cycle; c->marking = 0; c->live = c->marked; c->since = 0; cycles++;
+#ifdef CHECK
+  spoil(c);
+#endif
+  c->nrun = c->run0 = 0; for (int i = 0; i < CLASSES; i++) c->k[i] = (Class){ NONE, NONE, NONE, 0 };
+  for (uint32_t p = 0; p < c->top;) {
+    Page *g = &c->page[p]; uint32_t k = g->size == 1 ? g->len : 1;
+    if (g->size == 0 || g->epoch[n & 1] != n) { for (uint32_t i = 0; i < k; i++) { g[i].size = 0; g[i].epoch[0] = g[i].epoch[1] = 0; } freeRun(c, p, k); }
+    else if (g->size >= 16) { Class *q = &c->k[classOf[g->size / 16]]; g->next = NONE; if (q->last == NONE) q->first = q->now = p; else c->page[q->last].next = p; q->last = p; }
+    p += k;
+  }
+}
+// The bytes and the places of an array keep the room behind them, so that adding one at a time stays cheap.
+INL uint64_t room(uint64_t size, uint64_t cap, int tail) { return tail && cap > size ? (cap < 2 * size + 16 ? cap : 2 * size + 16) : size; }
+FNU void textIn(Cell *c, Bytes *n, const Bytes *o) {
+  if (!o->size) { n->d = (uint8_t *)""; n->b = 0; return; }
+  uint64_t k = room(o->size, o->b ? o->b->cap : 0, o->b && o->d == o->b->d && o->b->used == o->size);
+  Buf *b = cellGet(c, sizeof *b + k); b->cap = k; b->used = o->size; memcpy(b->d, o->d, o->size); n->d = b->d; n->b = b;
+}
+INL int alwaysAt(const void *p) { return always((V)p); }
+// Brings in what is not there yet.
+FNU V bring(Cell *c, V x) {
+  V first = 0, *to = &first;
+  for (;;) {
+    if (x & 1 || always(x)) { *to = x; return first; }
+    if (inside1(c, (void *)x)) { if (c->marking) shade(c, x); *to = x; return first; }
+    Obj *o = (Obj *)x;
+    switch (o->tag) {
+      case TEXT: { Bytes *n = cellGet(c, sizeof *n); *n = *B(x); *to = (V)n; movedIn += sizeof *n; if (alwaysAt(n->d)) n->b = 0; else if (!inside1(c, n->d)) { textIn(c, n, B(x)); movedIn += n->size; } else if (c->marking) shadeText(c, n); return first; }
+      case LIST: { Arr *a = (Arr *)x, *n = cellGet(c, sizeof *n); *n = *a; *to = (V)n; movedIn += sizeof *n; if (inside1(c, n->d)) { if (c->marking) shadePlaces(c, n->b); return first; }
+        uint64_t k = room(a->size, a->b ? a->b->cap : 0, a->b && a->d == a->b->d && a->b->used == a->size);
+        VBuf *b = cellGet(c, sizeof *b + 8 * k); b->cap = k; b->used = a->size; n->d = b->d; n->b = b; movedIn += 8 * a->size;
+        for (uint64_t i = 0; i < a->size; i++) b->d[i] = bring(c, a->d[i]); return first; }
+      case FUN: { Clo *f = (Clo *)x, *n = cellGet(c, sizeof *n + 8 * f->have); *n = *f; *to = (V)n; movedIn += sizeof *n; for (uint32_t i = 0; i < f->have; i++) n->a[i] = bring(c, f->a[i]); return first; }
+      case 0xF5: stop("an array was used after it was handed over");
+      default: { size_t s = 8 + 8 * o->n + UP(o->extra); Obj *n = cellGet(c, s); memcpy(n, o, s); *to = (V)n; movedIn += s; if (!n->n) return first;
+        for (uint32_t i = 0; i + 1 < n->n; i++) n->f[i] = bring(c, n->f[i]); x = n->f[n->n - 1]; to = &n->f[n->n - 1]; continue; }
+    }
+  }
+}
+INL uint64_t setCell(int i, V v) { Cell *c = &C[i]; if (c->v == v && !(touched >> (i & 63) & 1)) return 0; c->v = bring(c, v); dirty |= 1ull << (i & 63); return 1ull << (i & 63); }
+// After each function: what was written into arrays of cells moves in too.
+INL void settle(void) { if (nslots) { for (size_t i = 0; i < nslots; i++) { Cell *c = &C[WHOSE(slots[i])]; *slots[i] = bring(c, *slots[i]); dirty |= 1ull << (WHOSE(slots[i]) & 63); } nslots = 0; } touched = 0; }
+// A function has given out something of a cell in which arrays change in their place. If there is such an array in it, who got it gets a copy.
+FNU V apart(V x) {
+  if (x & 1 || always(x)) return x;
+  Obj *o = (Obj *)x; uint32_t k; size_t s; V *f;
+  switch (o->tag) {
+    case TEXT: case WORD: return x;
+    case LIST: return inCells(A(x)->d) ? copied(x) : x;
+    case FUN: k = ((Clo *)x)->have; f = ((Clo *)x)->a; s = sizeof(Clo) + 8 * k; break;
+    default: k = o->n; f = o->f; s = 8 + 8 * k + UP(o->extra);
+  }
+  Obj *n = 0;
+  for (uint32_t i = 0; i < k; i++) { V y = apart(f[i]); if (y != f[i]) { if (!n) { n = get(s); memcpy(n, o, s); } *(V *)((uint8_t *)n + ((uint8_t *)&f[i] - (uint8_t *)o)) = y; } }
+  return n ? (V)n : x;
+}
+#ifndef SLACK
+#define SLACK (c->live > 1 << 18 ? c->live : 1 << 18)  // how much comes in before marks are made again
+#define MARKS (500 + c->step / 32)                     // how many are made after a task: always enough to be done before as much again has come in
+#endif
+// Between two tasks nobody looks into a cell.
+FNU void tidy(void) {
+  uint64_t more = 0;
+  for (int i = 0; i < NCELLS; i++) if (dirty >> (i & 63) & 1) {
+    Cell *c = &C[i]; if (!c->marking && c->since <= SLACK) continue;
+    struct timespec s, e; clock_gettime(CLOCK_MONOTONIC, &s);
+    if (!c->marking) { c->marking = 1; c->marked = 0; c->step = c->since; shade(c, c->v); }
+    size_t n = c->since; c->step = n - c->step; markSome(c, MARKS); c->step = n;
+    if (c->ntodo) more |= 1ull << (i & 63); else cycleDone(c);
+    clock_gettime(CLOCK_MONOTONIC, &e); uint64_t t = (e.tv_sec - s.tv_sec) * 1000000000ull + e.tv_nsec - s.tv_nsec; if (t > maxPause) maxPause = t;
+  }
+  dirty = more;
+}
+FNU void *space(size_t n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) stop("no memory"); return p; }
+FNU void cellsBegin(void) {
+  if (!NCELLS) return;
+  int k = 0; for (int s = 16; k < CLASSES; k++) { sizeOf[k] = s; s += s < 128 ? 16 : s < 256 ? 32 : s < 512 ? 64 : s < 1024 ? 128 : 256; }
+  for (int i = 0, q = 0; i <= 2048 / 16; i++) { while (sizeOf[q] < 16 * i) q++; classOf[i] = q; }
+  cellsSize = SPACE * NCELLS; cells0 = space(cellsSize);
+  for (int i = 0; i < NCELLS; i++) { Cell *c = &C[i]; c->base = cells0 + i * SPACE; c->page = space(SPACE / PAGE * sizeof(Page)); c->cycle = 1; for (int j = 0; j < CLASSES; j++) c->k[j] = (Class){ NONE, NONE, NONE, 0 }; }
+}
 
 /* What is open. Epoll is asked once for each, and only tells changes. So we know what is ready without asking Linux again. */
 typedef struct { Task *who; uint8_t want, on, r, w, hup; } Fd;
@@ -98,7 +256,6 @@ INL void parkFd(Task *t, int fd, int want) { t->fd = fd; fds[fd].who = t; fds[fd
 INL void parkCells(Task *t, uint64_t mask) { t->mask = mask; for (uint64_t m = mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++; }
 // Who waits for one of these cells looks again.
 FNU void news(uint64_t bits) { int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= watchers[__builtin_ctzll(m)]; if (!any) return; for (Task *t = all; t; t = t->behind) if (t->mask & bits && !t->queued) later(t, NEWS); }
-FNU void setCell(Cell *c, V v) { if (c->v == v) return; if (c->b) { c->b->next = dying; dying = c->b; c->b = 0; } if (!(v & 1) && !always(v)) { c->b = block(v); v = c->b->root; } c->v = v; }
 static uint32_t rounds;
 INL int tired(void) { return ++rounds > 64 || here.now != here.first; }
 static void run(Task *t, int why);
@@ -107,12 +264,12 @@ INL void resume(Task *t, int why) {
   if (t->mask) { for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]--; t->mask = 0; }
   t->deadline = NEVER; t->queued = 0; rounds = 0; turns_all++;
   run(t, why);
-  while (dying) { Block *b = dying; dying = b->next; free(b); }
+  if (dirty) tidy();
   again();
 }
 #ifdef COUNT
 #include <signal.h>
-static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, tasks, loops); }
+static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, moved into cells %lu, gone through %lu times (at most %lu us), tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, movedIn, cycles, maxPause / 1000, tasks, loops); }
 #endif
 FNU void loop(void) {
 #ifdef COUNT

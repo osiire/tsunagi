@@ -68,6 +68,10 @@ structure World where
   fns : List (String × FnOf)
   cells : List (String × String)
   strings : Array String
+  /-- What copies cell number `j` of a function on its way in. -/
+  into : Name → Nat → String
+  /-- Whether arrays change in their place in this cell. -/
+  inPlace : Nat → Bool
   slots : List (Nat × String × Bool) := []
   out : String := ""
   /-- Who calls a part: the part and the node. The number is what the task remembers. -/
@@ -127,10 +131,10 @@ def bits (l : List Nat) : Nat := (l.map fun i => 2 ^ (i % 64)).foldl (· ||| ·)
 def setCells (f : FnOf) (from_ : String) : M Unit := do
   if f.writes.isEmpty then return
   let mut e := from_
-  for c in f.writes do w s!"\{ V n = FIELD({e}, 0); if (n != c{c}.v) \{ setCell(&c{c}, n); changed |= {2 ^ (c % 64)}ull; } } "; e := s!"FIELD({e}, 1)"
+  for (c, j) in f.writes.zipIdx do w s!"changed |= setCell({c}, {(← get).into f.lean j}(FIELD({e}, 0))); "; e := s!"FIELD({e}, 1)"
   w "if (changed) news(changed); "
 def callFn (f : FnOf) (needs : List String) : String :=
-  let l := needs.map (s!"a_{·}") ++ (f.reads ++ f.writes).map (s!"c{·}.v")
+  let l := needs.map (s!"a_{·}") ++ (f.reads ++ f.writes).map (s!"C[{·}].v")
   if l.isEmpty then s!"{fnName f.lean}()" else s!"w{fnName f.lean}((V[])\{{", ".intercalate l}})"
 
 def err : List (String × String) := [("why", "f_Own_reason(e)")]
@@ -163,12 +167,13 @@ def op (n : Node) : M Unit := do
     let fneeds := f.sig.needs.map (·.1)
     let outs := f.sig.outs.map (·.1)
     w "{ uint64_t changed = 0; (void)changed; "
+    let out := if (f.reads ++ f.writes).any st.inPlace then "apart" else ""
     match f.manner with
-    | .plain => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V x = FIELD(r, 0); "; results n outs "x"
-    | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V y = FIELD(r, 0); if (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
+    | .plain => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(r, 0)); "; results n outs "x"
+    | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V y = {out}(FIELD(r, 0)); if"; w " (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
     | .waits by_ =>
       let fneeds := fneeds.filter (· != "deadline")
-      w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V x = FIELD(y, 0); "; results n (outs.filter (· != "late")) "x"; w "}\n"
+      w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); "; results n (outs.filter (· != "late")) "x"; w "}\n"
       if reads then w "if (isReady(a_conn.fd, 1)) { "; go n "ready"; w "} "
       if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
       if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
@@ -271,12 +276,12 @@ def write' (bodies : Array Body) (fns : List (String × FnOf)) (cells : List (St
   let .node e := bodies[m]!.entry | throw "an empty main"
   return s!"\n/* The steps. */\ntypedef struct \{ int fd; uint32_t _; V rest, val; uint64_t from; } H0;\ntypedef struct Block Block; typedef struct Task Task;\ntypedef struct \{ int fd; uint64_t from; V rest, val; } H;
 struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, mask; int pc, why, fd; uint8_t queued;
-{String.join (bodies.zipIdx.toList.map fun (_, p) => s!"  int ret{p};\n")}{fields}};\n#include \"tasks.h\"
-{String.join (cells.zipIdx.map fun (_, i) => s!"static Cell c{i};\n")}{keeps}
+{String.join (bodies.zipIdx.toList.map fun (_, p) => s!"  int ret{p};\n")}{fields}};\n#define NCELLS {cells.length}\n#include \"tasks.h\"
+{String.join (cells.zipIdx.map fun (_, i) => "")}{keeps}
 static void run(Task *t, int why) \{\n  switch (t->pc) \{\n  case 0: goto {label (.node e) m};\n{s.resumes}  default: __builtin_unreachable(); }
 {code}
 over: if (!t->behind) exit(0); // `main` is the oldest.\n  gone(t);\n}
-int main(void) \{ begin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := fnName (l.toName ++ `init); s!"\{ void *o = stay(); c{i}.v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); } ")}later(fresh(), GO); loop(); }\n"
+int main(void) \{ begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later(fresh(), GO); loop(); }\n"
 
 def steps (file : System.FilePath) : CoreM Unit := do
   let l := reached (items.getState (← getEnv)).toList
@@ -295,8 +300,9 @@ def steps (file : System.FilePath) : CoreM Unit := do
     return ({ b, nodes, entry := goalOf b b.entry } : Body).flow
   let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six]
   let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
-  writeAll roots file worded fun strings => do
-    match (write' bodies fns cells).run { bodies, fns, cells, strings } with
+  let owners : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length + f.reads.length; (f.lean, f.writes.zipIdx.map fun (c, j) => (k + j, c))
+  writeAll roots file worded (cells := owners) fun strings into inPlace => do
+    match (write' bodies fns cells).run { bodies, fns, cells, strings, into, inPlace } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"
 end Own

@@ -45,6 +45,15 @@ FNU void *stay(void) { if (!forever0) { size_t n = (size_t)1 << 32; Chunk *c = m
   if (!staying++) { kept = here; here = forever; } return 0; }
 FNU void leave(void *o) { if (!--staying) { forever = here; here = kept; } }
 
+/* What the cells own. Each has a place of its own, and all of them lie side by side, so that one look at an address says whose it is. */
+#define SPACE ((size_t)1 << 36)
+static uint8_t *cells0; static size_t cellsSize; static uint64_t touched; static V **slots; static size_t nslots, mslots;
+INL int inCells(const void *p) { return (size_t)((const uint8_t *)p - cells0) < cellsSize; }
+#define WHOSE(p) ((size_t)((const uint8_t *)(p) - cells0) / SPACE)
+// Something was written in there. What it points to may lie in the region, and has to move when the function is done.
+FNU __attribute__((noinline)) void wroteCell(V *s) { touched |= 1ull << (WHOSE(s) & 63); if (*s & 1) return; if (nslots == mslots) { mslots = mslots ? 2 * mslots : 64; slots = realloc(slots, mslots * sizeof *slots); if (!slots) stop("no memory"); } slots[nslots++] = s; }
+INL void wrote(V *s) { if (__builtin_expect(inCells(s), 0)) wroteCell(s); }
+
 INL V ctor(uint32_t tag, uint32_t n, uint32_t extra, const V *a) { Obj *o = get(8 + 8 * n + extra); o->tag = tag; o->n = n; o->extra = extra; for (uint32_t i = 0; i < n; i++) o->f[i] = a[i]; return (V)o; }
 INL V box64(uint64_t x) { Obj *o = get(16); o->tag = WORD; o->n = 0; o->extra = 8; o->f[0] = x; return (V)o; }
 INL uint64_t unbox64(V x) { return ((Obj *)x)->f[0]; }
@@ -195,7 +204,7 @@ INL V p_Array_size(V t, V a) { return N(A(a)->size); }
 INL V p_Array_getInternal(V t, V a, V i, V h) { return A(a)->d[U(i)]; }
 INL V p_Array_push(V t, V a, V x) {
   Arr *o = A(a); VBuf *b = o->b; uint64_t s = o->size;
-  if (b && o->d + s == b->d + b->used && b->used < b->cap) { b->d[b->used++] = x; return arr(o->d, s + 1, b); }
+  if (b && o->d + s == b->d + b->used && b->used < b->cap) { b->d[b->used] = x; wrote(&b->d[b->used++]); return arr(o->d, s + 1, b); }
   b = vbuffer(s < 4 ? 8 : 2 * s + 2); memcpy(b->d, o->d, 8 * s); b->d[s] = x; b->used = s + 1; return arr(b->d, s + 1, b);
 }
 INL V p_Array_pop(V t, V a) { return A(a)->size ? arr(A(a)->d, A(a)->size - 1, A(a)->b) : a; }
@@ -253,10 +262,10 @@ FNU V handed(V old) { Arr *a = A(old); V x = arr(a->d, a->size, a->b); a->tag = 
 #else
 #define handed(a) (a)
 #endif
-INL V p_Array_set_own(V t, V a, V i, V x, V h) { a = handed(a); A(a)->d[U(i)] = x; return a; }
-INL V p_Array_set_b_own(V t, V a, V i, V x) { a = handed(a); if (U(i) < A(a)->size) A(a)->d[U(i)] = x; else fprintf(stderr, "a place outside of an array\n"); return a; }
-INL V p_Array_uset_own(V t, V a, size_t i, V x, V h) { a = handed(a); A(a)->d[i] = x; return a; }
-INL V p_Array_swap_own(V t, V a, V i, V j, V h, V k) { a = handed(a); V *d = A(a)->d, x = d[U(i)]; d[U(i)] = d[U(j)]; d[U(j)] = x; return a; }
+INL V p_Array_set_own(V t, V a, V i, V x, V h) { a = handed(a); V *s = &A(a)->d[U(i)]; *s = x; wrote(s); return a; }
+INL V p_Array_set_b_own(V t, V a, V i, V x) { a = handed(a); if (U(i) < A(a)->size) { V *s = &A(a)->d[U(i)]; *s = x; wrote(s); } else fprintf(stderr, "a place outside of an array\n"); return a; }
+INL V p_Array_uset_own(V t, V a, size_t i, V x, V h) { a = handed(a); V *s = &A(a)->d[i]; *s = x; wrote(s); return a; }
+INL V p_Array_swap_own(V t, V a, V i, V j, V h, V k) { a = handed(a); V *d = A(a)->d, x = d[U(i)]; d[U(i)] = d[U(j)]; d[U(j)] = x; wrote(&d[U(i)]); wrote(&d[U(j)]); return a; }
 
 /* For tables. The hash is the one of Lean, so that the order in a table is the same. */
 INL uint64_t p_String_hash(V s) {

@@ -43,3 +43,8 @@ root = "GzSideMany"
 [[lean_exe]]
 name = "tryside"
 root = "TrySide"
+[[lean_lib]]
+name = "CellProg"
+[[lean_exe]]
+name = "celltoday"
+root = "CellProg"

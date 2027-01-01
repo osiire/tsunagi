@@ -45,6 +45,8 @@ structure St where
   /-- The function that is written, for calls of itself at the end. -/
   self : Name := .anonymous
   choices : Std.HashMap FVarId Give.Choice := {}
+  ends : Std.HashMap (Name × Nat) (List (Nat × Give.Path)) := {}
+  at_ : Nat := 0
   /-- The ways in which something is copied. -/
   copiers : Array (List Give.Path) := #[]
   ps : Array (Param .impure) := #[]
@@ -101,6 +103,10 @@ def value (d : LetDecl .impure) : W String := do match d.value with
   | .unbox x _ => match cType d.type with | "V" => nm x | "uint64_t" | "size_t" => return s!"unbox64({← nm x})" | _ => return s!"(({cType d.type})({← nm x} >> 1))"
   | _ => throwError "a value of counting"
 
+/-- What goes along at the end of a way, with what must be copied before. The ends have numbers, in the same order as in `Give.go`. -/
+def atEnd (l : List String) : W (List String) := do
+  let t ← get; let c := (t.ends[(t.self, t.at_)]?).getD []; set { t with at_ := t.at_ + 1 }
+  l.zipIdx.mapM fun (a, i) => fresh (c.filterMap fun (j, p) => if i == j then some p else none) a
 partial def code (c : Code .impure) : W Unit := do match c with
   | .let d k =>
     -- A call of itself at the end is a jump.
@@ -109,6 +115,7 @@ partial def code (c : Code .impure) : W Unit := do match c with
       w "{ "
       for (p, a) in ps.toList.zip (← given d l) do w s!"{cType p.type} t{← nm p.fvarId} = {a}; "
       for p in ps do w s!"{← nm p.fvarId} = t{← nm p.fvarId}; "
+      discard <| atEnd []
       w "goto start; }\n"; return
     w s!"{cType d.type} {← nm d.fvarId} = {← value d};\n"; code k
   | .jp d k =>
@@ -119,7 +126,7 @@ partial def code (c : Code .impure) : W Unit := do match c with
   | .jmp f l =>
     let ps := (← get).jps.getD f #[]
     w "{ "
-    for (p, a) in ps.zip l do w s!"{cType p.type} t{← nm p.fvarId} = {← arg a}; "
+    for (p, a) in ps.toList.zip (← atEnd (← l.toList.mapM arg)) do w s!"{cType p.type} t{← nm p.fvarId} = {a}; "
     for p in ps do w s!"{← nm p.fvarId} = t{← nm p.fvarId}; "
     w s!"goto j{← nm f}; }\n"
   | .cases c =>
@@ -132,7 +139,7 @@ partial def code (c : Code .impure) : W Unit := do match c with
       | .default k => w "default: {\n"; code k
       w "}\n"
     w "}\n"
-  | .return f => w s!"return {← nm f};\n"
+  | .return f => w s!"return {(← atEnd [← nm f]).head!};\n"
   | .unreach _ => w "__builtin_unreachable();\n"
   | .uset x i y k _ => w s!"FIELD({← nm x}, {i}) = {← nm y};\n"; code k
   | .sset x i o y t k _ => w s!"SCALAR({cType t}, {← nm x}, {i}, {o}) = {← nm y};\n"; code k
@@ -144,7 +151,7 @@ def protoOf (s : Signature .impure) : W String := do
   return s!"static {cType s.type} {fnName s.name}({if ps.isEmpty then "void" else ", ".intercalate ps})"
 
 def writeOne (d : Decl .impure) (c : Code .impure) : W Unit := do
-  modify fun (t : St) => { t with out := "", used := #[], self := d.name, ps := d.params }
+  modify fun (t : St) => { t with out := "", used := #[], at_ := 0, self := d.name, ps := d.params }
   let p ← protoOf d.toSignature
   if d.params.isEmpty then
     -- A value is worked out once, and stays.
@@ -160,7 +167,7 @@ partial def calls (c : Code .impure) (l : Array Name := #[]) : Array Name := mat
   | .sset (k := k) .. | .uset (k := k) .. | .oset (k := k) .. => calls k l
   | _ => l
 /-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
-def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → CoreM (Array String × String) := fun s => return (s, "")) (own : Bool := true) : CoreM Unit := do
+def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) : CoreM Unit := do
   let mut todo := roots; let mut seen : NameSet := {}; let mut decls : Array (Decl .impure) := #[]; let mut prims : Array Name := #[]
   let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   while !todo.isEmpty do
@@ -176,11 +183,11 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
       let .code c := d.value | prims := prims.push d.name; continue
       todo := (calls c).toList ++ todo
   let t0 ← IO.monoMsNow
-  let (g, n) := if own then Give.solve decls else ({}, 0)
+  let (g, n) := if own then Give.solve decls cells else ({}, 0)
   if own then
-    IO.println s!"who owns what: {n} rounds, {(← IO.monoMsNow) - t0} ms. {g.inPlace} changes of arrays in place, {g.copying.length} copy, {(g.choices.toList.filter fun (_, c) => c matches .copies _).length} calls copy before"
+    IO.println s!"who owns what: {n} rounds, {(← IO.monoMsNow) - t0} ms. {g.inPlace} changes of arrays in place, {g.copying.length} copy, {(g.choices.toList.filter fun (_, c) => c matches .copies _).length} calls and {g.ends.size} ends of ways copy before"
     for (f, n) in g.copying do IO.println s!"  copies: {n} in {f}"
-  st := { st with choices := g.choices }
+  st := { st with choices := g.choices, ends := g.ends }
   for d in decls do
     let .code c := d.value | continue
     let (_, s) ← (writeOne d c).run st
@@ -188,7 +195,15 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     let (p, s) ← (protoOf d.toSignature).run st
     st := s; protos := protos ++ p ++ ";\n"
   st := { st with papped := worded.foldl (·.insert ·) st.papped }
-  let (all, rest) ← rest st.strings
+  -- What must be copied on its way into a cell, as others may have it too. And the same for what is in the cells at first.
+  let mut into : Std.HashMap (Name × Nat) String := {}
+  for (f, l) in cells do for ((_, c), j) in l.zipIdx do
+    let out := ((g.info[f]?).getD {}).out
+    let ps := ((g.cells[c]?).getD []).filter fun q => out.follow (Give.cellAt j ++ q) == .sh
+    let (x, s) ← (fresh ps "").run st; st := s; into := into.insert (f, j) (x.takeWhile (· != '(')).toString
+    if !ps.isEmpty then IO.println s!"  copies on the way into cell {c}: {f} {ps}"
+  for (c, ps) in g.cells.toList do let (x, s) ← (fresh ps "").run st; st := s; into := into.insert (.anonymous, c) (x.takeWhile (· != '(')).toString
+  let (all, rest) ← rest st.strings (fun n j => (into[(n, j)]?).getD "") (fun c => !((g.cells[c]?).getD []).isEmpty)
   st := { st with strings := all }
   let mut wraps := ""
   for n in st.papped do
@@ -199,7 +214,7 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     let mut un : List String := []
     for (p, i) in d.params.zipIdx do
       let x ← match cType p.type with
-        | "V" => let (x, s) ← (fresh (wants.filterMap fun (j, q) => if i == j then some q else none) s!"a[{i}]").run st; st := s; pure x
+        | "V" => let (x, s) ← (fresh (wants.filterMap fun (j, q) => if i == j && !((cells.lookup n).getD []).any (·.1 == i) then some q else none) s!"a[{i}]").run st; st := s; pure x
         | "uint64_t" | "size_t" => pure s!"unbox64(a[{i}])" | t => pure s!"({t})(a[{i}] >> 1)"
       un := un ++ [x]
     let call := s!"{fnName n}({", ".intercalate un})"
