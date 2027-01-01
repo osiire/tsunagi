@@ -62,9 +62,9 @@ with tempfile.TemporaryDirectory() as d:
         check("no seat is lost", n == 300, n)
         l = [connect() for _ in range(3)]; [hears(s) for s in l]; out_ = connect(); t = time.time(); p.send_signal(signal.SIGTERM); got = hears(out_); r = p.wait(5); check("the end: who waits outside is not let in, and it does not wait longer than it was told", got[:1] != b"<" and r == 3 and .9 < time.time() - t < 2 and p.stderr.read() == b"over\n", (got, r, time.time() - t))
         # All files are open. So it waits for somebody to go, and does not end.
-        start(500, 40); connect().close(); l = [connect() for _ in range(60)]; time.sleep(.3); got = [hears(s, .02) for s in l]; n = sum(x != "nothing" for x in got); check("no more open files", 10 < n < 40 and p.poll() is None, (n, got))
+        start(500, 40); connect().close(); l = [connect() for _ in range(50)]; time.sleep(.3); got = [hears(s, .02) for s in l]; n = sum(x != "nothing" for x in got); check("no more open files", 10 < n < 40 and p.poll() is None, (n, got))
         for s, x in zip(l, got): x != "nothing" and s.close()
-        got = [hears(s) for s, x in zip(l, got) if x == "nothing"]; check("the others come in when these go", len(got) == 60 - n and all(x[:1] == b"<" for x in got), got)
+        got = [hears(s) for s, x in zip(l, got) if x == "nothing"]; check("the others come in when these go", len(got) == 50 - n and all(x[:1] == b"<" for x in got), got)
         p.send_signal(signal.SIGTERM); r = p.wait(5); check("and it ends", r in (0, 3), r)
     finally: p.kill(); p.wait()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

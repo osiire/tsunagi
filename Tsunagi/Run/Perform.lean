@@ -17,6 +17,8 @@ inductive Step (T : Types) (s : Sig)
   | did (d : Did T s)
   /-- Epoll will tell. -/
   | wait (until_ : Nat) (ready timeout : Did T s)
+  /-- There is no epoll here. So the whole task rests until `fd` is ready or the time is over, and then any thread goes on with it. With `fd` is what epoll looks for. -/
+  | rest (fd : Option (UInt32 × UInt32)) (until_ : Nat)
   | serve (listener : Handle) (most : Nat) (connection : Handle → Did T s) (after_ : Reason → Did T s)
   /-- Wants to know how many tasks began with a connection. -/
   | count (d : Nat → Did T s)
@@ -56,9 +58,14 @@ def tls {α : Type} (c : Call α) : Talk (Except Reason α) := do
   | .error e => return .error (.of e)
 def Handle.sent (h : Handle) : Handle := { h with rest := .empty, from_ := 0 }
 
+/-- What epoll looks for, once. -/
+def _root_.Tsunagi.Core.Direction.events (d : Direction) : UInt32 := 0x40000000 ||| match d with | .readable => 1 | .writable => 4 | .either => 5
+/-- Once, until it is ready. -/
+def _root_.Tsunagi.Core.Handle.watch (h : Handle) (epoll : UInt32) (id : Nat) (direction : Direction) : Talk (Except UInt32 UInt32) :=
+  (Call.epollCtl epoll (if h.known then .change else .add) h.fd direction.events (.ofNat id)).ask
 /-- `id` is the number that epoll will tell when the wait of this task is over. `busy`: the program
 serves a port already. -/
-def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → Env T s.needs → Talk (Step T s)
+def perform (epoll : Option UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → Env T s.needs → Talk (Step T s)
   | _, .socket, _ => do
     match ← (Call.socket false false).ask with
     | .ok fd => return .did ⟨0, { fd }, ()⟩
@@ -84,6 +91,7 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .error e => return .did (if acceptAgain.contains e then ⟨1, h, ()⟩ else ⟨2, h, .of e, ()⟩)
   | _, .serve, (h, most, _) => do
     if busy then return .did ⟨1, h, .impossible, ()⟩ else
+    let some epoll := epoll | return .did ⟨1, h, .impossible, ()⟩
     match ← (Call.epollCtl epoll (if h.known then .change else .add) h.fd 1 0).ask with
     | .ok _ => return .serve { h with known := true } (max 1 most) (fun c => ⟨0, c, ()⟩) fun why => ⟨1, { h with known := true }, why, ()⟩
     | .error e => return .did ⟨1, h, .of e, ()⟩
@@ -249,11 +257,12 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
           | .ok none => return .did ⟨1, h, ()⟩
           | .ok (some data) => return .did (if data.isEmpty then ⟨3, h, ()⟩ else ⟨0, h, data, ()⟩)
   | _, .wait direction _ _, (h, t, _) => do
-    match ← watch h direction with
+    let some epoll := epoll | return .rest (some (h.fd, direction.events)) t.ms
+    match ← h.watch epoll id direction with
     | .ok _ => return .wait t.ms ⟨0, { h with known := true }, ()⟩ ⟨1, { h with known := true }, ()⟩
     -- EPERM: a file. It is always ready.
     | .error e => return .did (if e == 1 then ⟨0, h, ()⟩ else ⟨2, h, .of e, ()⟩)
-  | _, .sleepUntil, (t, _) => return .wait t.ms ⟨0, ()⟩ ⟨0, ()⟩
+  | _, .sleepUntil, (t, _) => return if epoll.isSome then .wait t.ms ⟨0, ()⟩ ⟨0, ()⟩ else .rest none t.ms
   | _, .after, (seconds, _) => do
     match ← Call.now.ask with
     | .ok now => return .did ⟨0, ⟨now + 1000 * seconds⟩, ()⟩
@@ -592,11 +601,6 @@ def perform (epoll : UInt32) (id : Nat) (busy : Bool) : {s : Sig} → Act s → 
     | .error e => return .did (if nameErrors.contains e then ⟨1, ()⟩ else ⟨2, .of e, ()⟩)
   | _, .finish, _ => return .finish
   | _, .exit, (status, _) => return .exit (.ofNat (min status 255))
-where
-  /-- Once, until it is ready. -/
-  watch (h : Handle) (direction : Direction) : Talk (Except UInt32 UInt32) :=
-    (Call.epollCtl epoll (if h.known then .change else .add) h.fd
-      (0x40000000 ||| match direction with | .readable => 1 | .writable => 4 | .either => 5) (.ofNat id)).ask
 
 /-! ## What the types say about the kernel -/
 
@@ -667,6 +671,7 @@ def Did.good {s : Sig} (bases : List Res) (k : Kernel) (old : List UInt32) (k' :
 def Step.good {s : Sig} (a : Act s) (bases : List Res) (busy : Bool) (k : Kernel) (old : List UInt32) (k' : Kernel) : Step T s → Prop
   | .did d => d.good bases k old k'
   | .wait _ ready timeout => ready.good bases k old k' ∧ timeout.good bases k old k'
+  | .rest fd _ => k' = k ∧ ∀ x, fd = some x → x.1 ∈ old ∧ k.is x.1 (·.phase.watchable) = true
   | .count d => ∀ n, (d n).good bases k old k'
   | .serve listener _ connection err => (a.forks = true ∧ a.wholeTask = true) ∧ busy = false ∧ listener.known = true ∧ (∀ why, (err why).good bases k old k' ∧ (err why).env.fds = [listener.fd]) ∧
       Holds bases k' .listener listener ∧
@@ -781,7 +786,7 @@ theorem Holds.closable {h : Handle} (all : Holds bases k (.base .unsent) h) : Ho
 
 /- `.eq_def` in the proofs: with only the name, Lean makes a function of all the cases for the proof, and
 compiles it (40 seconds of C). `tests/all.sh` looks for such functions. -/
-theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o.phase = .epoll) (id : Nat) (busy : Bool)
+theorem perform_safe {epoll : Option UInt32} (kind : ∀ fd, epoll = some fd → ∃ o, k fd = some o ∧ o.phase = .epoll) (id : Nat) (busy : Bool)
     {s : Sig} (a : Act s) (e : Env T s.needs) (all : e.all (Holds bases k)) (once : e.fds.Nodup) :
     (perform epoll id busy a e).safe k fun st k' => st.good a bases busy k e.fds k' := by
   cases a
@@ -899,6 +904,10 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
     simp only [perform.eq_def]; split
     · exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
     next free =>
+    split
+    case h_2 => exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
+    next epoll =>
+    obtain ⟨_, eo, ep⟩ := kind epoll rfl
     simp only [Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
     refine ⟨watchable eo ep ho w.1 (by simp [Res.true, Thing.holds] at tr; simp [tr, Phase.watchable, Phase.isSocket]), fun _ _ x => ?_,
       fun _ => good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩⟩
@@ -1263,13 +1272,21 @@ theorem perform_safe {epoll : UInt32} {o : Open} (eo : k epoll = some o) (ep : o
   case wait direction kind can =>
     obtain ⟨h, t, _⟩ := e; obtain ⟨⟨o', ho, tr, w⟩, _⟩ := all
     simp only [Res.thing] at ho w
-    simp only [perform.eq_def, perform.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
-    refine ⟨watchable eo ep ho w.1 (Thing.watchable_of can tr), fun _ _ x => ?_, fun _ => ?_⟩
+    have can := Thing.watchable_of can tr
+    simp only [perform.eq_def]; split
+    case h_2 => exact ⟨rfl, fun _ q => by cases q; exact ⟨.head _, by show k.is h.fd _ = true; simp only [Kernel.is, ho]; exact can⟩⟩
+    next epoll =>
+    obtain ⟨_, eo, ep⟩ := kind epoll rfl
+    simp only [Handle.watch, Talk.safe_bind', Call.safe_ask, after.eq_def, failed, change_at ho, watches]
+    refine ⟨watchable eo ep ho w.1 can, fun _ _ x => ?_, fun _ => ?_⟩
     · cases x
       exact ⟨good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩,
         good_one _ rfl rfl ⟨⟨_, Kernel.set_same .., (tr_watched tr :), rfl, w.2⟩, trivial⟩⟩
     · split <;> exact good_same once rfl ⟨⟨_, ho, tr, w⟩, trivial⟩
-  case sleepUntil => exact ⟨good_same once rfl trivial, good_same once rfl trivial⟩
+  case sleepUntil =>
+    simp only [perform.eq_def]; split
+    · exact ⟨good_same once rfl trivial, good_same once rfl trivial⟩
+    · exact ⟨rfl, fun _ q => by cases q⟩
   case nameSettings =>
     simp only [perform.eq_def, Talk.safe_bind']
     refine Talk.safe_mono (readAll_safe _ _) fun _ k' h => ?_

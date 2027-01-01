@@ -70,7 +70,7 @@ def Phase.watchable (p : Phase) : Bool := p.isSocket || p == .pipeIn || p == .pi
 /-- Whether nothing is forgotten when it is closed. -/
 def Phase.closable (p : Phase) : Bool := p != .child && p != .rawTerminal && p != .bell && p != .inbox
 /-- What one thread can hand to another. The rest belongs to the thread that began it, or to the whole program. -/
-def Phase.portable (p : Phase) : Bool := p == .connecting || p == .connected || p == .receiving || p == .file || p == .data
+def Phase.portable (p : Phase) : Bool := p == .fresh || p == .bound || p == .listening || p == .connecting || p == .connected || p == .receiving || p == .file || p == .data
   || p == .pipeIn || p == .pipeOut || p == .child || p == .udp || p == .notices || p == .inbox
 
 /-- What the kernel knows of an open file descriptor. -/
@@ -93,7 +93,7 @@ def Kernel.empty : Kernel := fun _ => none
 /-- Whether something open is what `c` says. That it returns at once may be left out: then nobody counts on it any more. The epoll of
 the thread must not know it, since the next thread has another one. -/
 def Open.fits (o c : Open) : Bool :=
-  o.phase == c.phase && c.phase.portable && (!c.nonblocking || o.nonblocking) && !o.watched && !c.watched && decide (o.pending = c.pending)
+  o.phase == c.phase && c.phase.portable && (!c.nonblocking || o.nonblocking) && !o.watched && !c.watched && decide (o.pending = c.pending) && (c.phase != .fresh || o.six == c.six)
 def Kernel.set (k : Kernel) (fd : UInt32) (o : Option Open) : Kernel := fun x => if x = fd then o else k x
 
 inductive Watch | add | change | remove deriving DecidableEq, Repr
@@ -201,6 +201,7 @@ def isHost (s : String) : Bool :=
 gets it reads the same out of it as whoever gave it. -/
 class Carried (α : Type) where
   opens : α → List (UInt32 × Open)
+instance {α β : Type} [Carried α] : Carried (α × β) where opens a := Carried.opens a.1
 instance {α : Type} [Carried α] : Carried (Option α) where opens | some a => Carried.opens a | none => []
 /-- Where jobs lie until a thread has time, and answers until somebody fetches them, and what is sent to an inbox. All threads have the same one. -/
 opaque CrewPointed (job answer letter : Type) : NonemptyType
@@ -349,10 +350,9 @@ inductive Call : Type → Type 1
   | thread (duty : Duty) : Call UInt32
   /-- What is open in it belongs to nobody from then on, until somebody gets it. -/
   | hand {job answer letter : Type} [Carried job] (crew : Crew job answer letter) (what : job) : Call UInt32
-  /-- A bell for one more thread that does jobs. -/
-  | enlist {job answer letter : Type} (crew : Crew job answer letter) : Call UInt32
-  /-- The next job, if there is one. It does not wait. With `rest`, the thread has nothing to do if there is none: then its bell may ring for the next. -/
-  | nextJob {job answer letter : Type} [Carried job] (crew : Crew job answer letter) (bell : UInt32) (rest : Bool) : Call (Option job)
+  /-- The next job, if there is one, and why it goes on, if it has rested: 0: what it waited for is ready. 1: it is late. 2: look again, or it is new. From 3 on: epoll has refused, with the error 3 less. Nobody may rely on that being true.
+  With `wait` it sleeps until there is a job, so this is for a thread that has nothing else. -/
+  | nextJob {job answer letter : Type} [Carried job] (crew : Crew job answer letter) (wait : Bool) : Call (Option (job × UInt32))
   | report {job answer letter : Type} [Carried answer] (crew : Crew job answer letter) (what : answer) : Call UInt32
   /-- All answers that are there. It does not wait. -/
   | reports {job answer letter : Type} [Carried answer] (crew : Crew job answer letter) (bell : UInt32) : Call (List answer)
@@ -371,8 +371,9 @@ inductive Call : Type → Type 1
   | expect {job answer letter : Type} (crew : Crew job answer letter) (box bell : UInt32) : Call Bool
   /-- In which inboxes something came for which this bell should ring. 0 is no inbox: what is shared has changed. -/
   | news {job answer letter : Type} (crew : Crew job answer letter) (bell : UInt32) : Call (List UInt32)
-  /-- Like `hand`, but `what` is a job for somebody only when there is a letter in the inbox. The inbox itself goes with it. -/
-  | park {job answer letter : Type} [Carried job] (crew : Crew job answer letter) (box : UInt32) (what : job) : Call UInt32
+  /-- Like `hand`, but `what` is a job for somebody only when the first of these has happened, which may be so already: epoll says one of these events of something that is open in it, the clock of `now` says `until_`,
+  there is a letter in an inbox that is open in it, or one of `uses` of something shared has changed since `seen`. -/
+  | rest {α job answer letter : Type} [Carried job] (crew : Crew job answer letter) (fd : Option (UInt32 × UInt32)) (until_ : Option Nat) (box : Option UInt32) (cells : Option (Common α × UInt64 × UInt64)) (what : job) : Call UInt32
   -- What is shared. This is memory with a lock. `writes` and `uses` say which parts of the value it is about, with a bit for each. Two parts may have the
   -- same one: then somebody looks once more than they must. Nothing else depends on them.
   | common {α : Type} (first : α) : Call (Common α)
@@ -380,8 +381,6 @@ inductive Call : Type → Type 1
   | update {α β : Type} (common : Common α) (writes : UInt64) (f : α → β × α) : Call β
   /-- The same, but `f` may say that it is too early: `none`, and then it gives the value as it was. The number says when that was, for the next two calls. -/
   | attempt {α β : Type} (common : Common α) (writes : UInt64) (f : α → Option β × α) : Call (Option β × UInt64)
-  /-- Like `hand`, but `what` is a job for somebody only when one of `uses` has changed since `seen`. That may have happened already. -/
-  | parkAt {α job answer letter : Type} [Carried job] (crew : Crew job answer letter) (common : Common α) (uses seen : UInt64) (what : job) : Call UInt32
   /-- The bell rings when one of `uses` changes, once, and `news` says 0. `true`: one has changed since `seen` already. -/
   | watch {α job answer letter : Type} (crew : Crew job answer letter) (common : Common α) (uses seen : UInt64) (bell : UInt32) : Call Bool
   -- TLS. This is OpenSSL and not Linux: it changes a session, but touches nothing that is open. So what it says about
@@ -439,12 +438,14 @@ stop the whole program (a read that waits), or touch what belongs to someone els
 whose number is in use again). A third kind would mix up what the other side gets: to begin with new bytes
 while old ones are pending, or to go on with others than those. -/
 def may (k : Kernel) : {α : Type} → Call α → Bool
-  | _, .crew .. | _, .thread _ | _, .enlist _ | _, .openBox .. | _, .common _ | _, .update .. | _, .attempt ..
+  | _, .crew .. | _, .thread _ | _, @Call.nextJob .. | _, .openBox .. | _, .common _ | _, .update .. | _, .attempt ..
   | _, .socket .. | _, .epollCreate | _, .now | _, .clock | _, .print _ | _, .output .. | _, .arguments | _, .environment _
   | _, .openInput | _, .pipe | _, .signals
   | _, .udp _ | _, .localSocket | _, .openTerminal | _, .setLimit .. | _, .confine | _, .system | _, .usage | _, .notices
   | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => true
-  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => k.fitsAll (Carried.opens what)
+  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => k.fitsAll (Carried.opens what)
+  | _, @Call.rest _ _ _ _ _ _ fd _ box _ what => k.fitsAll (Carried.opens what) && (fd.all fun (fd, _) => k.is fd (·.phase.watchable) && (Carried.opens what).any (·.1 == fd)) &&
+      box.all fun box => k.is box (·.phase == .inbox) && (Carried.opens what).any (·.1 == box)
   | _, .random size => size ≤ 256
   | _, .tlsBegin _ host => isHost host
   | _, .runnable name => isName name
@@ -492,7 +493,7 @@ def may (k : Kernel) : {α : Type} → Call α → Bool
   | _, .rawOff fd => k.is fd (·.phase == .rawTerminal)
   | _, .setProcess (.name name) => isName name
   | _, .setProcess _ => true
-  | _, @Call.reports _ _ _ _ _ bell | _, @Call.nextJob _ _ _ _ _ bell _ | _, .news _ bell | _, .watch _ _ _ _ bell => k.is bell (·.phase == .bell)
+  | _, @Call.reports _ _ _ _ _ bell | _, .news _ bell | _, .watch _ _ _ _ bell => k.is bell (·.phase == .bell)
   | _, .closeBox _ box | _, @Call.poll _ _ _ _ _ box | _, @Call.endBox _ _ _ _ _ box => k.is box (·.phase == .inbox)
   | _, .expect _ box bell => k.is box (·.phase == .inbox) && k.is bell (·.phase == .bell)
   | _, .space dir => k.is dir (·.phase == .dir)
@@ -525,7 +526,7 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .localSocket, fd => k.give fd { phase := .freshLocal, nonblocking := true }
   | _, .openTerminal, fd => k.give fd { phase := .terminal, nonblocking := true }
   | _, .notices, fd => k.give fd { phase := .notices, nonblocking := true }
-  | _, .crew .., (_, bell) | _, .enlist _, bell => k.give bell { phase := .bell, nonblocking := true }
+  | _, .crew .., (_, bell) => k.give bell { phase := .bell, nonblocking := true }
   | _, .openBox .., (box, _) => k.give box { phase := .inbox, nonblocking := true }
   | _, .closeBox _ box, _ => some (k.set box none)
   | _, .connectLocal fd _, _ => some (k.change fd ({ · with phase := .connected }))
@@ -544,8 +545,9 @@ def after (k : Kernel) : {α : Type} → Call α → α → Option Kernel
   | _, .peer fd, _ => some (k.change fd ({ · with phase := .connected }))
   | _, .endSending fd, _ => some (k.change fd ({ · with phase := .receiving }))
   | _, .epollCtl _ what fd _ _, _ => some (k.change fd ({ · with watched := what != .remove }))
-  | _, @Call.hand _ _ _ _ _ what, _ | _, @Call.report _ _ _ _ _ what, _ | _, @Call.park _ _ _ _ _ _ what, _ | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what, _ => some (k.without (Carried.opens what))
-  | _, @Call.nextJob _ _ _ _ _ _ _, job => k.giveAll (Carried.opens job)
+  | _, @Call.hand _ _ _ _ _ what, _ | _, @Call.report _ _ _ _ _ what, _ => some (k.without (Carried.opens what))
+  | _, @Call.rest _ _ _ _ _ _ _ _ _ _ what, _ => some (k.without (Carried.opens what))
+  | _, @Call.nextJob _ _ _ _ _ _, job => k.giveAll (Carried.opens job)
   | _, @Call.reports .., l | _, @Call.endBox .., l => k.giveAll (l.flatMap Carried.opens)
   | _, @Call.poll .., letter => k.giveAll (Carried.opens letter)
   | _, @Call.post _ _ _ _ _ _ what, n => some (if n == 0 then k.without (Carried.opens what) else k)
@@ -651,10 +653,10 @@ def errors : {α : Type} → Call α → List UInt32
   | _, .peerAddress _ => [ENOTCONN]
   | _, .peerUser _ => []
   | _, .udp six => (if six then [97] else []) ++ scarce
-  | _, .localSocket | _, .notices | _, .crew .. | _, .enlist _ => scarce
+  | _, .localSocket | _, .notices | _, .crew .. => scarce
   | _, .thread _ => [EAGAIN, 12]  -- EAGAIN: too many
   | _, @Call.hand .. | _, @Call.nextJob .. | _, @Call.report .. | _, @Call.reports ..
-  | _, .openBox .. | _, .closeBox .. | _, @Call.endBox .. | _, @Call.post .. | _, @Call.poll .. | _, .expect .. | _, .news .. | _, @Call.park .. | _, .common _ | _, .update .. | _, .attempt .. | _, @Call.parkAt .. | _, .watch .. => []
+  | _, .openBox .. | _, .closeBox .. | _, @Call.endBox .. | _, @Call.post .. | _, @Call.poll .. | _, .expect .. | _, .news ..| _, .common _ | _, .update .. | _, .attempt .. | _, @Call.rest .. | _, .watch .. => []
   | _, .bindUdp .. => [13, 19, 22, 97, 98, 99]  -- EINVAL: it has a port already
   | _, .sendTo .. => [EAGAIN, EINTR, 1, 12, 13, 19, 22, 90, 97, 99, 105] ++ broken  -- EMSGSIZE; EINVAL: port 0; ENODEV: a wrong zone
   | _, .receiveFrom .. => [EAGAIN, EINTR, 12, 111]

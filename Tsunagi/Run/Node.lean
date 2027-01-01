@@ -56,7 +56,7 @@ instance : Carried (Report P) where opens r := r.did.env.opens P.world.bases
 def Job.arrived (j : Job P) : Job P := { j with env := j.env.arrived P.world.bases }
 def Report.arrived (r : Report P) : Report P := { r with did := ⟨r.did.outcome, r.did.env.arrived P.world.bases⟩ }
 
-/-! A task that waits for a letter can go on in any thread, if all that it has can go there, and if nobody waits for it in the thread where it is. -/
+/-! A task that rests goes on in any thread, if all that it has can go there. -/
 
 def Stack.goes : {s : Sig} → Stack P s → Bool
   | _, .bottom => false
@@ -169,6 +169,8 @@ structure Tries (P : Prog T) where
 inductive Turn (P : Prog T) (A : Type u)
   | go (a : A)
   | wait (until_ : Nat) (ready timeout : A)
+  /-- Only where there is no epoll. `self`: the same task at the node where it waits. Whoever goes on with it asks `At.resume` where. What is a function has none. -/
+  | rest (fd : Option (UInt32 × UInt32)) (until_ : Nat) (self : Option A)
   | serve (listener : Handle) (most : Nat) (connection : Handle → A) (after_ : Reason → A)
   | count (a : Nat → A)
   /-- Another thread does `job`, and `back` says how the task goes on. Until then it has only what the job does not have.
@@ -178,10 +180,10 @@ inductive Turn (P : Prog T) (A : Type u)
   | openBox (queue most : Nat) (back : Handle → To → A)
   | closeBox (box : Handle) (a : A)
   | post (to : Nat) (what : Letter P) (ok full gone : A)
-  /-- `late`: how long it waits, and what then. `self`: the same task before it has looked into the inbox. So it can go on in another thread. What is a function has none. -/
+  /-- `late`: how long it waits, and what then. `self`: as for `rest`. -/
   | receive (box : Handle) (queue : Fin P.world.queues.length) (got : Env T P.world.queues[queue].gives → A) (late : Option (Nat × A)) (self : Option A)
-  /-- `ready`: epoll says under the number of the task when something open can be read, and then it goes on here. `self`: as for `receive`. It is used if there is no deadline. -/
-  | when_ (t : Tries P) (got : Did T t.f.sig → A) (ready : Option A) (self : Option A)
+  /-- `ready`: epoll says under the number of the task when something open can be read, and then it goes on here. `reads`: where there is no epoll, this is what it waits for besides the cells. `self`: as for `rest`. -/
+  | when_ (t : Tries P) (got : Did T t.f.sig → A) (ready : Option A) (reads : Option UInt32) (self : Option A)
   | spawn (new : At P) (here : A)
   | finish
   | exit (status : UInt8)
@@ -191,7 +193,7 @@ def Report.give {A : Type u} (part : Fin P.world.sigs.size) (back : Did T P.worl
   if h : r.part = part then some (back (h ▸ r.did)) else none
 
 /-- Runs one node. -/
-def At.turn (all : Shared P) (epoll : UInt32) (id : Nat) (busy : Bool) (a : At P) :
+def At.turn (all : Shared P) (epoll : Option UInt32) (id : Nat) (busy : Bool) (a : At P) :
     Talk (Shared P × Turn P (At P)) :=
   match a with
   | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
@@ -209,6 +211,7 @@ where
       | .did d => .go ((same ▸ d : Did T block.sig).go block rest stack)
       | .wait until_ ready timeout => .wait until_ ((same ▸ ready : Did T block.sig).go block rest stack)
           ((same ▸ timeout : Did T block.sig).go block rest stack)
+      | .rest fd until_ => .rest fd until_ (some self)
       | .count d => .count fun n => (same ▸ d n : Did T block.sig).go block rest stack
       | .serve listener most connection err => .serve listener most
           (fun c => (same ▸ connection c : Did T block.sig).go block rest stack) (fun why => (same ▸ err why : Did T block.sig).go block rest stack)
@@ -216,12 +219,14 @@ where
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>
       (all.run f slots e).bind fun (d, all) => .done (all, .go ((same ▸ d : Did T block.sig).go block rest stack))
-    | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) none (some self))
-    | _, .whenRead f slots r _, (a, e), same, _ => (perform.watch epoll id (r.thing a) .readable).bind fun
-      -- First epoll and then the cells: so nothing is missed in between.
-      | .ok _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did r (r.known a) d : Did T block.sig).go block rest stack)
-          (some ((same ▸ f.ready r (r.known a) : Did T block.sig).go block rest stack)) none)
-      | .error why => .done (all, .go ((same ▸ f.failed r a (.of why) : Did T block.sig).go block rest stack))
+    | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) none none (some self))
+    | _, .whenRead f slots r _, (a, e), same, _ => match epoll with
+      | none => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did r a d : Did T block.sig).go block rest stack) none (some (r.thing a).fd) (some self))
+      | some epoll => ((r.thing a).watch epoll id .readable).bind fun
+        -- First epoll and then the cells: so nothing is missed in between.
+        | .ok _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did r (r.known a) d : Did T block.sig).go block rest stack)
+            (some ((same ▸ f.ready r (r.known a) : Did T block.sig).go block rest stack)) none none)
+        | .error why => .done (all, .go ((same ▸ f.failed r a (.of why) : Did T block.sig).go block rest stack))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
@@ -251,14 +256,49 @@ where
       .done (all, .receive box i (fun it => (same ▸ (⟨(0 : Fin 1), box, it⟩ : Did T (P.world.queues[i].receiving i)) : Did T block.sig).go block rest stack) none (some self))
     | _, .receiveBy i, (box, deadline, _), same, _ =>
       .done (all, .receive box i (fun it => (same ▸ (⟨(0 : Fin 2), box, it⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)
-        (some (deadline.ms, (same ▸ (⟨(1 : Fin 2), box, ()⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)) none)
+        (some (deadline.ms, (same ▸ (⟨(1 : Fin 2), box, ()⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)) (some self))
     | _, .spawn callee plain, e, same, _ =>
       let entry := (P.body callee).entry
       .done (all, .spawn ⟨callee, entry.target, entry.fits.run e, .alone callee plain⟩
         ((same ▸ (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[callee].spawning)) : Did T block.sig).go block rest stack))
 
+/-! ## After a rest -/
+
+/-- Why a task goes on. `told`: a letter has come, or a cell has changed, or it has not rested at all. `failed`: epoll does not look at that, and this is the error. -/
+inductive Why | ready | late | told | failed (why : UInt32)
+/-- As `Call.nextJob` says it. -/
+def Why.of (n : UInt32) : Why := match n with | 0 => .ready | 1 => .late | 2 => .told | n => .failed (n - 3)
+
+/-- The outcome of a node where a task has rested. `none`: it does the node again. That is so for a letter and for cells, since others may have been there first, and for a reason that
+does not fit. So nobody has to rely on the reason: with a wrong one, a task has at most waited too short. -/
+def _root_.Tsunagi.Core.Op.rested {W : World T} {home : String} : {s : Sig} → Op W home s → Env T s.needs → Why → Option (Did T s)
+  | _, .act (.wait ..), (h, _, _), why => match why with
+    | .ready => some ⟨0, h, ()⟩
+    | .late => some ⟨1, h, ()⟩
+    -- EPERM: a file, as in `perform`.
+    | .failed e => some (if e == 1 then ⟨0, h, ()⟩ else ⟨2, h, .of e, ()⟩)
+    | .told => none
+  | _, .act .sleepUntil, _, why => match why with | .late => some ⟨0, ()⟩ | _ => none
+  | _, .receiveBy i, (box, _, _), why => match why with | .late => some (⟨(1 : Fin 2), box, ()⟩ : Did T (W.queues[i].receivingBy i)) | _ => none
+  | _, .when_ f _, e, why => match why with | .late => (f.late e).map (·.2) | _ => none
+  | _, .whenRead f _ r _, (a, e), why => match why with
+    | .ready => some (f.ready r a)
+    | .late => (f.late e).map fun x => f.did r a x.2
+    | .failed e => some (f.failed r a (.of e))
+    | .told => none
+  | _, _, _, _ => none
+/-- Where a task goes on that has rested. -/
+def At.resume (why : Why) (a : At P) : At P := match a with
+  | ⟨_, .exit _, _, _⟩ => a
+  | ⟨part, .node i, env, stack⟩ =>
+    let block := (P.body part).block i
+    let (needs, rest) := block.take.run env
+    match block.op.rested needs why with
+    | some d => d.go block rest stack
+    | none => a
+
 /-- The same with what was worked out when the program started. -/
-def At.turnFast (all : Shared P) (epoll : UInt32) (id : Nat) (busy : Bool) (a : At P) : Talk (Shared P × Turn P (At P)) :=
+def At.turnFast (all : Shared P) (epoll : Option UInt32) (id : Nat) (busy : Bool) (a : At P) : Talk (Shared P × Turn P (At P)) :=
   match a with
   | ⟨_, .exit e, env, stack⟩ => .done (all, match stack.leave ⟨e, env⟩ with | .inl a => .go a | .inr (some r) => .report r | .inr none => .finish)
   | ⟨part, .node i, env, stack⟩ =>
@@ -273,7 +313,7 @@ def At.turnFast (all : Shared P) (epoll : UInt32) (id : Nat) (busy : Bool) (a : 
     exact (congr (congrArg (fun rest needs => At.turn.node epoll id busy all ⟨part, .node i, env, stack⟩ block rest stack block.op needs rfl block.whole) (block.left.2 env)) (block.needs.2 env)).symm
 
 /-- Goes on until the task waits or ends, or for `n` more nodes. So the machine need not be put together again after each node. -/
-def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At P → Talk (Shared P × Turn P (At P))
+def At.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At P → Talk (Shared P × Turn P (At P))
   | 0, all, a => a.turn all epoll id busy
   | n + 1, all, a => (a.turn all epoll id busy).bind fun
     | (all, .go a) => At.turns epoll id busy n all a
@@ -316,7 +356,7 @@ def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At
   | _, _, _ => other ()
 
 /-- `At.turns`, but it makes no `At` for what is done at once. -/
-def At.fast (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → (part : Fin P.world.sigs.size) →
+def At.fast (epoll : Option UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → (part : Fin P.world.sigs.size) →
     (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
     Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → Talk (Shared P × Turn P (At P))
   | 0, all, part, target, env, stack => At.turn all epoll id busy ⟨part, target, env, stack⟩
@@ -328,10 +368,10 @@ def At.fast (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → (pa
       (fun _ => (At.turn all epoll id busy ⟨part, .node i, env, stack⟩).bind fun
         | (all, .go a) => At.fast epoll id busy n all a.part a.target a.env a.stack
         | out => .done out) block.op rfl block.whole
-def At.turnsFast (epoll : UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (a : At P) : Talk (Shared P × Turn P (At P)) :=
+def At.turnsFast (epoll : Option UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (a : At P) : Talk (Shared P × Turn P (At P)) :=
   At.fast epoll id busy n all a.part a.target a.env a.stack
 
-theorem At.quick_eq (epoll : UInt32) (id : Nat) (busy : Bool) (all : Shared P) {part : Fin P.world.sigs.size} {Γ : Ctx} {β : Type}
+theorem At.quick_eq (epoll : Option UInt32) (id : Nat) (busy : Bool) (all : Shared P) {part : Fin P.world.sigs.size} {Γ : Ctx} {β : Type}
     (block : Block P.world (P.world.homes part) (P.body part).ctxs P.world.sigs[part].outs Γ) (env : Env T Γ) (stack : Stack P P.world.sigs[part]) (self : At P)
     (go : Shared P → (part : Fin P.world.sigs.size) → (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
       Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → Talk β) (other : Unit → Talk β)
@@ -375,7 +415,7 @@ theorem Stack.quick_eq {β : Type} (all : Shared P) (go : (part : Fin P.world.si
   | bottom => exact d.outcome.elim0
   | job | alone => exact others _ rfl
   | push => simp only [Stack.quick, Stack.leave, goes, Did.go, (Block.next _ _).late.2]
-theorem At.fast_eq (epoll : UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (part : Fin P.world.sigs.size)
+theorem At.fast_eq (epoll : Option UInt32) (id : Nat) (busy : Bool) (n : Nat) (all : Shared P) (part : Fin P.world.sigs.size)
     (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) (env : Env T (there (P.body part).ctxs P.world.sigs[part].outs target)) (stack : Stack P P.world.sigs[part]) :
     At.fast epoll id busy n all part target env stack = At.turns epoll id busy n all ⟨part, target, env, stack⟩ := by
   induction n generalizing all part target env stack with

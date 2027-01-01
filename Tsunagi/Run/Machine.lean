@@ -56,7 +56,7 @@ def onEvent (ready timeout : Live P) : How → Option (Live P)
   | .told => none
 /-- What waits for a letter or for cells goes on without one only when it is late, or when something else that it waits for is ready. -/
 def onLate (late : Option (Live P)) (ready : Option (Live P) := none) : How → Option (Live P) | .late => late | .ready => ready | .told => none
-/-- If it can go on in another thread. What is a function cannot: nobody but itself knows what is open in it. -/
+/-- If it can go on in any thread. What is a function cannot: nobody but itself knows what is open in it. -/
 def Live.free : Live P → Option { a : At P // a.goes = true }
   | .graph a => if h : a.goes = true then some ⟨a, h⟩ else none
   | .fn .. => none
@@ -83,20 +83,19 @@ structure Server (P : Prog T) where
   /-- Whether epoll looks at the listener. -/
   listens : Bool := true
 
-/-- The threads of a program: one that has everything, and others that only do jobs. Each has a `Machine` of its own. -/
+/-- The threads of a program: one that has everything, and others that take jobs and go on with each until it rests. Each has a `Machine` of its own. -/
 inductive Role (P : Prog T)
   | alone
   /-- The first thread, if there are others. The bell rings when there is a report. -/
   | first (crew : Post P) (bell : UInt32)
-  /-- Its bell rings when it has nothing to do and there is a job, or when a letter has come for one of its tasks. `took`: it has had a job since it has looked at epoll. -/
-  | other (crew : Post P) (bell : UInt32) (took : Bool := false)
-def Role.bell : Role P → Option UInt32 | .first _ bell | .other _ bell _ => some bell | _ => none
-def Role.post : Role P → Option (Post P × UInt32) | .first crew bell | .other crew bell _ => some (crew, bell) | .alone => none
-/-- Whether its tasks can go on elsewhere. -/
-def Role.shares : Role P → Bool | .other .. => true | _ => false
+  /-- It has no loop: whoever waits there rests with the others, and so nothing belongs to this thread but the task that runs. -/
+  | other (crew : Post P)
+def Role.bell : Role P → Option UInt32 | .first _ bell => some bell | _ => none
+def Role.post : Role P → Option (Post P) | .first crew _ | .other crew => some crew | .alone => none
 
 structure Machine (P : Prog T) where
-  epoll : UInt32
+  /-- `none` in all threads but the first one. -/
+  epoll : Option UInt32
   role : Role P
   all : Shared P
   loop : Loop (Parked P) := .empty
@@ -123,19 +122,25 @@ inductive Next (P : Prog T) | go (m : Machine P) | over | exit (status : UInt8)
 def broken (what : String) : Talk (Next P) := .call (.print s!"Tsunagi: {what}. This is a mistake in Tsunagi.\n".toUTF8) fun _ => .done (.exit 1)
 
 /-- This is done with the others, so there must be some. -/
-def Role.with (role : Role P) (f : Post P → UInt32 → Talk (Next P)) : Talk (Next P) := match role.post with
-  | some (crew, bell) => f crew bell
+def Role.with (role : Role P) (f : Post P → Talk (Next P)) : Talk (Next P) := match role.post with
+  | some crew => f crew
   | none => broken "there is no post"
 
 
 /-- The epoll of this thread forgets all that is open there, and then the call is made that gives it away. That may not be taken, and then it stays here. -/
-def offer (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Except UInt32 UInt32 → Talk (Next P)) : Talk (Next P) :=
+def offer (epoll : Option UInt32) (l : List Handle) (c : Call UInt32) (next : Except UInt32 UInt32 → Talk (Next P)) : Talk (Next P) :=
   (unwatch epoll l).bind fun
     | true => .call c next
     | false => broken "epoll cannot forget something"
 /-- The same for who always takes it. -/
-def giveAway (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Next P) : Talk (Next P) :=
+def giveAway (epoll : Option UInt32) (l : List Handle) (c : Call UInt32) (next : Next P) : Talk (Next P) :=
   offer epoll l c fun | .ok _ => .done next | .error _ => broken "a thread cannot take something"
+
+/-- The whole task rests until the first of some things happens, and all threads can go on with it then. That it can go there is checked before the program runs, see `RawProg.wrongRests`. -/
+def restNow {α : Type} (self : Option (Live P)) (crew : Post P) (fd : Option (UInt32 × UInt32)) (until_ : Option Nat) (box : Option UInt32) (cells : Option (Common α × UInt64 × UInt64)) (next : Next P) : Talk (Next P) :=
+  match self.bind Live.free with
+  | some ⟨a, goes⟩ => giveAway none a.handles (.rest crew fd until_ box cells (.task a goes)) next
+  | none => broken "a task waits with something that only its thread can have"
 
 /-- What nobody has taken out of an inbox. -/
 def closeAll : List UInt32 → Talk (Next P) → Talk (Next P)
@@ -154,13 +159,18 @@ def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
     | .first crew _, .apart job back _ =>
       giveAway epoll job.env.handles (.hand crew (.job job))
         (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give job.part back, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, answers, came⟩)
-    | .other crew _ _, .report r =>
+    | .other crew, .report r =>
       giveAway epoll r.did.env.handles (.report crew r)
         (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
+    | .other crew, .rest fd until_ self =>
+      restNow (α := Unit) self crew fd (some until_) none none (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
+    -- Without epoll, `perform` does none of these.
+    | .other _, .wait .. | .other _, .serve .. => broken "a thread has no epoll"
     | _, turn => match turn with
       | .go a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩
       | .wait until_ ready timeout => .done <|
         .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout, fun _ => none, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, answers, came⟩
+      | .rest .. => broken "a task rests in the first thread"
       -- All others wait now, so they are all there.
       | .count a => .done <|
         .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.whose == .client then n + 1 else n) 0), whose), todo, knock, ears, told, answers, came⟩
@@ -169,45 +179,42 @@ def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
       | .apart _ _ here => .done <| .go ⟨epoll, role, all, loop, id, server, some (here, whose), todo, knock, ears, told, answers, came⟩
       -- Jobs are for the other threads.
       | .report _ => broken "nobody has asked for an answer"
-      | .openBox queue most back => role.with fun crew _ => .call (.openBox crew most.toUInt32) fun
+      | .openBox queue most back => role.with fun crew => .call (.openBox crew most.toUInt32) fun
         | .ok (box, to) => .done (.go ⟨epoll, role, all, loop, id, server, some (back { fd := box } ⟨queue, to⟩, whose), todo, knock, ears, told, answers, came⟩)
         | .error _ => broken "there is no inbox"
-      | .closeBox box a => role.with fun crew _ => .call (.endBox crew box.fd) fun
+      | .closeBox box a => role.with fun crew => .call (.endBox crew box.fd) fun
         | .ok l => closeAll ((l.flatMap Carried.opens).map (·.1)) <| .call (.closeBox crew box.fd) fun _ =>
           .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
         | .error _ => broken "there is no inbox"
-      | .post to what ok full gone => role.with fun crew _ => offer epoll what.what.handles (.post crew to what) fun n =>
+      | .post to what ok full gone => role.with fun crew => offer epoll what.what.handles (.post crew to what) fun n =>
         .done (.go ⟨epoll, role, all, loop, id, server, some (match n with | .ok 0 => ok | .ok 1 => full | _ => gone, whose), todo, knock, ears, told, answers, came⟩)
-      | .receive box queue got late self => role.with fun crew bell => .call (.poll crew box.fd) fun
+      | .receive box queue got late self => role.with fun crew => .call (.poll crew box.fd) fun
         | .error _ => broken "there is no inbox"
         | .ok (some letter) => match letter.give queue got with
           | some a => .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
           | none => broken "a letter is for somebody else"
-        | .ok none => match self.bind Live.free, role.shares && whose != .client with
-          -- It goes on in whichever thread has time when there is a letter.
-          | some ⟨a, goes⟩, true => giveAway epoll a.handles (.park crew box.fd (.task a goes))
-            (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
-          | _, _ => .call (.expect crew box.fd bell) fun there =>
+        | .ok none => match role.bell with
+          | none => restNow (α := Unit) self crew none (late.map (·.1)) (some box.fd) none (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
+          | some bell => .call (.expect crew box.fd bell) fun there =>
             .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), whose, some (.letter box.fd queue got)⟩, id + 1, server, none, todo, knock,
               ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, answers, came⟩)
-      | .when_ t got ready self => match Shared.place all.common t.slots with
+      | .when_ t got ready reads self => match Shared.place all.common t.slots with
         | none => broken "a cell is not where others can change it"
-        | some c => role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
+        | some c => role.with fun crew => .call (.attempt c t.f.writes t.once) fun
           | .error _ => broken "nobody can look into a cell"
           -- Another number: epoll may still say under this one that something can be read.
           | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id + 1, server, some (got d, whose), todo, knock, ears, told, answers, came⟩)
-          | .ok (none, seen) => match (t.f.late t.needs), self.bind Live.free, role.shares && whose != .client with
-            -- As for a letter.
-            | none, some ⟨a, goes⟩, true => giveAway epoll a.handles (.parkAt crew c t.f.uses seen (.task a goes))
+          | .ok (none, seen) => match role.bell with
+            | none => restNow self crew (reads.map (·, Direction.readable.events)) ((t.f.late t.needs).map (·.1)) none (some (c, t.f.uses, seen))
               (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
-            | late, _, _ => .call (.watch crew c t.f.uses seen bell) fun there =>
-              .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)) ready, fun _ => none, some cellsKey, whose, some (.cells t got)⟩, id + 1, server, none, todo, knock,
+            | some bell => .call (.watch crew c t.f.uses seen bell) fun there =>
+              .done (.go ⟨epoll, role, all, loop.park id (((t.f.late t.needs).map (·.1)).getD never) ⟨onLate ((t.f.late t.needs).map (got ·.2)) ready, fun _ => none, some cellsKey, whose, some (.cells t got)⟩, id + 1, server, none, todo, knock,
                 ears.add cellsKey id, if there matches .ok false then told else id :: told, answers, came⟩)
       | .spawn new a => match if P.stays.getD new.part false then none else role.post, Live.free (.graph new) with
-        | some (crew, _), some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))
+        | some crew, some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))
           (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
         -- Without other threads, or if it uses what only the first one has, it is a task of its own here.
-        | _, _ => .done <|
+        | _, _ => if role matches .other _ then broken "a thread cannot begin what only the first one can do" else .done <|
           .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new), fun _ => none, none, .spawned, none⟩, id + 1, server, some (a, whose), todo, knock, ears, told, answers, came⟩
       | .finish =>
         -- The program is over with `main`. Linux closes what the others have.
@@ -222,10 +229,13 @@ def Machine.run : Machine P → Live P × Whose → Talk (Next P)
     (Live.turns epoll id server.isSome all a).bind fun (all, turn) =>
       Machine.take ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩ whose turn
 
+/-- Epoll looks at the listener for these events. -/
+def Machine.listen {α : Type 1} (m : Machine P) (s : Server P) (events : UInt32) (next : Talk α) : Talk α := match m.epoll with
+  | some epoll => .call (.epollCtl epoll .change s.listener.fd events 0) fun _ => next
+  | none => next
 /-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
 def Machine.stop (m : Machine P) (s : Server P) (why : Reason) : Talk (Next P) :=
-  .call (.epollCtl m.epoll .change s.listener.fd 0 0) fun _ =>
-    .done (.go { m with knock := 0, server := none, current := some (s.after_ why, s.whose) })
+  m.listen s 0 (.done (.go { m with knock := 0, server := none, current := some (s.after_ why, s.whose) }))
 
 /-- The listener is ready. -/
 def Machine.welcome (m : Machine P) (s : Server P) : Talk (Next P) :=
@@ -244,8 +254,7 @@ def Machine.look (m : Machine P) : Talk (Machine P) :=
   | some s =>
     let listens := !s.paused && s.live < s.most
     if listens == s.listens then .done m else
-    .call (.epollCtl m.epoll .change s.listener.fd (if listens then 1 else 0) 0) fun _ =>
-      .done { m with server := some { s with listens } }
+    m.listen s (if listens then 1 else 0) (.done { m with server := some { s with listens } })
 
 def orElse {α} (a : α) : Except UInt32 α → α | .ok a => a | .error _ => a
 
@@ -259,10 +268,10 @@ def Machine.heed (m : Machine P) (boxes : List UInt32) : Machine P := boxes.fold
 def Machine.hearNews (m : Machine P) (crew : Post P) (bell : UInt32) : Talk (Next P) := .call (.news crew bell) fun
   | .ok boxes => .done (.go (m.heed boxes))
   | .error _ => .done (.go m)
-/-- The next job, or `none_` if there is none. -/
-def Machine.nextJob (m : Machine P) (crew : Post P) (bell : UInt32) (rest : Bool) (none_ : Talk (Next P)) : Talk (Next P) := .call (.nextJob crew bell rest) fun
-  | .ok (some e) => .done (.go { m with role := .other crew bell true, current := some (.graph e.at, .spawned) })
-  | .ok none => none_
+/-- The next job. It sleeps until there is one. -/
+def Machine.nextJob (m : Machine P) (crew : Post P) : Talk (Next P) := .call (.nextJob crew true) fun
+  | .ok (some (e, why)) => .done (.go { m with current := some (.graph (e.at.resume (.of why)), .spawned) })
+  | .ok none => .done (.go m)
   | .error _ => broken "a thread cannot have jobs"
 /-- What other threads have done, if the bell has rung. -/
 def Machine.fetch (m : Machine P) (rung : Bool) : Talk (Next P) :=
@@ -272,13 +281,12 @@ def Machine.fetch (m : Machine P) (rung : Bool) : Talk (Next P) :=
       | some m => m.hearNews crew bell
       | none => broken "there is an answer that nobody has asked for"
     | .error _ => m.hearNews crew bell
-  -- It has something to do now, so it takes a job at once, or says that the next one is not for it. A bell for news rings on until somebody fetches them.
-  | _, .other crew bell _ => m.nextJob crew bell false (if rung then m.hearNews crew bell else .done (.go m))
   | _, _ => .done (.go m)
 
-/-- `rest`: there is nothing that it could do in place of this. -/
-def Machine.sleep (m : Machine P) (rest : Bool := true) : Talk (Next P) :=
-  .call .now fun before => .call (.epollWait m.epoll (.ofNat (if m.told.isEmpty && rest then m.loop.sleep (orElse 0 before) else 0))) fun ids => .call .now fun now =>
+def Machine.sleep (m : Machine P) : Talk (Next P) := match m.epoll with
+ | none => broken "a thread has no epoll"
+ | some epoll =>
+  .call .now fun before => .call (.epollWait epoll (.ofNat (if m.told.isEmpty then m.loop.sleep (orElse 0 before) else 0))) fun ids => .call .now fun now =>
     let ids := (orElse #[] ids).toList
     let (late, loop) := m.loop.late (orElse 0 now)
     Machine.fetch { m with
@@ -287,20 +295,22 @@ def Machine.sleep (m : Machine P) (rest : Bool := true) : Talk (Next P) :=
 
 /-- The task `n` waits for a letter or for cells, and it may be there now. -/
 def Machine.search (m : Machine P) (n : Nat) (key : Option Nat) (whose : Whose) : Wanted P → Talk (Next P)
- | .cells t got => match Shared.place m.all.common t.slots with
-  | none => broken "a cell is not where others can change it"
-  | some c => m.role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
+ | .cells t got => match Shared.place m.all.common t.slots, m.role with
+  | some c, .first crew bell => .call (.attempt c t.f.writes t.once) fun
     | .error _ => broken "nobody can look into a cell"
     | .ok (some d, _) => .done (.go { m with loop := (m.loop.wake n).2, current := some (got d, whose), ears := match key with | some key => m.ears.drop key n | none => m.ears })
     | .ok (none, seen) => .call (.watch crew c t.f.uses seen bell) fun there =>
       .done (.go { m with ears := m.ears.add cellsKey n, told := if there matches .ok false then m.told else n :: m.told })
- | .letter box queue got => m.role.with fun crew bell => .call (.poll crew box) fun
+  | _, _ => broken "a cell is not where others can change it"
+ | .letter box queue got => match m.role with
+ | .first crew bell => .call (.poll crew box) fun
   | .error _ => broken "there is no inbox"
   | .ok (some letter) => match letter.give queue got with
     | some a => .done (.go { m with loop := (m.loop.wake n).2, current := some (a, whose), ears := match key with | some key => m.ears.drop key n | none => m.ears })
     | none => broken "a letter is for somebody else"
   | .ok none => .call (.expect crew box bell) fun there =>
     .done (.go { m with ears := m.ears.add (boxKey box) n, told := if there matches .ok false then m.told else n :: m.told })
+ | _ => broken "there is no inbox"
 
 def Machine.step (m : Machine P) : Talk (Next P) :=
   match m with
@@ -323,13 +333,8 @@ def Machine.step (m : Machine P) : Talk (Next P) :=
   | m => match m.server with
     | some s => if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
     | none => match m.role with
-      | .other crew bell took => work m crew bell took
+      | .other crew => m.nextJob crew
       | _ => if m.loop.tasks.isEmpty && m.answers.isEmpty then .done .over else m.look.bind Machine.sleep
-where
-  /-- A thread that does jobs takes the next one. If it has tasks that wait for something, epoll has its turn after each job. -/
-  work (m : Machine P) (crew : Post P) (bell : UInt32) (took : Bool) : Talk (Next P) :=
-    if took && !m.loop.tasks.isEmpty then Machine.sleep { m with role := .other crew bell false } false else
-    m.nextJob crew bell m.told.isEmpty m.sleep
 
 /-- The first node of the program. -/
 def Prog.start (P : Prog T) : At P :=
@@ -347,7 +352,7 @@ def Prog.boot (P : Prog T) (start : Live P) (cells : Cells P) (duty : Post P →
   .call .epollCreate fun
     | .error _ => .done none
     | .ok epoll =>
-      let m (role : Role P) : Machine P := { epoll, role, all := cells.start, current := some (start, .main) }
+      let m (role : Role P) : Machine P := { epoll := some epoll, role, all := cells.start, current := some (start, .main) }
       if P.threads = 0 then .done (some (m .alone)) else
       .call (.crew (Errand P) (Report P) (Letter P)) fun
         | .error _ => .done none
@@ -355,15 +360,8 @@ def Prog.boot (P : Prog T) (start : Live P) (cells : Cells P) (duty : Post P →
           | .error _ => .done none
           | .ok _ => hire (duty crew) (m (.first crew bell)) P.threads
 
-/-- Another thread begins with nothing to do. It uses only the cells that are `common`: `RawProg.common` looks after that. -/
-def Prog.other (P : Prog T) (cells : Cells P) (crew : Post P) : Talk (Option (Machine P)) :=
-  .call .epollCreate fun
-    | .error _ => .done none
-    | .ok epoll => .call (.enlist crew) fun
-      | .error _ => .done none
-      | .ok bell => .call (.epollCtl epoll .add bell 1 1) fun
-        | .error _ => .done none
-        | .ok _ => .done (some { epoll, role := .other crew bell, all := cells.start })
+/-- Another thread begins with nothing to do, and nothing that is open. It uses only the cells that are `common`: `RawProg.common` looks after that. -/
+def Prog.other (P : Prog T) (cells : Cells P) (crew : Post P) : Talk (Option (Machine P)) := .done (some { epoll := none, role := .other crew, all := cells.start })
 
 /-! What is not proved: this, `Tsunagi/Linux/Sys.lean` and `Tsunagi/Linux/sys.c`. -/
 
@@ -387,9 +385,7 @@ def Prog.run (P : Prog T) (cells : Env T P.world.cells) (start : Live P := .grap
   keep P
   let common ← if P.common.contains true then match ← (Call.common cells).run with | .ok c => pure (some c) | .error _ => throw (.userError "there is no memory") else pure none
   let cells : Cells P := ⟨cells, common⟩
-  let duty (crew : Post P) : Duty := ⟨discard (driveAll
-    -- Its jobs would never be done.
-    (discard (IO.eprintln "Linux gives no epoll for a thread" *> IO.Process.exit 1 : IO Unit).toBaseIO) (P.other cells crew)).toBaseIO⟩
+  let duty (crew : Post P) : Duty := ⟨discard (driveAll (pure ()) (P.other cells crew)).toBaseIO⟩
   driveAll (throw (.userError "Linux gives no epoll, or no threads")) (P.boot start cells duty)
 
 end Tsunagi.Core

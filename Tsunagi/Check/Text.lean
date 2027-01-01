@@ -60,6 +60,8 @@ structure RawProg where
   bodies : List RawBody := []
   /-- How many threads there are for that. -/
   threads : Nat := 4
+  /-- The functions that may wait for their cells. -/
+  whens : List String := []
   deriving BEq, Repr, Inhabited
 
 def isName (s : String) : Bool := !s.isEmpty && s.front.isAlpha && s.all fun c => c.isAlphanum || c == '_'

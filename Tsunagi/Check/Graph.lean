@@ -14,10 +14,10 @@ structure Sig where
 def Sig.plain (s : Sig) : Bool := s.needs.noRes && s.outs.all (·.2.noRes)
 
 /-! What can go to another thread and come back: all values, and what is open if its type says all that one has to know of it. A `handle`
-can be anything, and what is left belongs to the first thread or is not in use yet. -/
+can be anything, and what is left belongs to the first thread. -/
 
 def Thing.goes : Thing → Bool
-  | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .file | .data | .input | .output
+  | .socket | .bound | .listener | .connecting | .connection | .receiving | .unsent | .securing _ | .secure _ | .unsentSecure _ | .file | .data | .input | .output
   | .unsentOutput | .child | .udp | .notices | .inbox _ => true
   | _ => false
 /-- What it is in the kernel. `bases` are what the states of libraries are made of. -/
@@ -27,7 +27,7 @@ def Res.core (bases : List Res) : Res → Option Thing
 def Ty.goes (bases : List Res) : Ty → Bool
   | .val _ => true
   | .res r => match r.core bases with | some t => t.goes | none => false
-  | .duty .. => false
+  | .duty .. => true
 /-- Whether it can lie in an inbox. If the inbox is closed while it lies there, somebody has to close it too. -/
 def Ty.lies (bases : List Res) : Ty → Bool
   | .val _ => true

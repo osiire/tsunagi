@@ -1,17 +1,16 @@
 /-! Hands jobs to some threads and takes their answers, and what they send beside that, as fast as it can. `races.sh` runs it under a tool that sees when two threads
 use the same memory without a lock. It names the functions of `sys.c` itself, as `Tsunagi/Linux/Sys.lean` does, so that nothing else is needed. -/
 
-opaque P : NonemptyType
+opaque P : NonemptyType.{0}
 def Crew := P.type
 instance : Nonempty Crew := P.property
 abbrev Out (α : Type) := BaseIO (Except UInt32 α)
 instance {α} : Inhabited (Out α) := ⟨(pure (Except.error 0) : BaseIO (Except UInt32 α))⟩
 abbrev What := Nat × List String
 @[extern "tsunagi_linux_crew"] opaque crew : Out (Crew × UInt32)
-@[extern "tsunagi_linux_enlist"] opaque enlist (crew : @& Crew) : Out UInt32
 @[extern "tsunagi_linux_thread"] opaque thread (work : BaseIO Unit) : Out UInt32
 @[extern "tsunagi_linux_hand"] opaque hand (crew : @& Crew) (what : What) : Out UInt32
-@[extern "tsunagi_linux_next_job"] opaque nextJob (crew : @& Crew) (bell : UInt32) (rest : Bool) : Out (Option What)
+@[extern "tsunagi_linux_next_job"] opaque nextJob (crew : @& Crew) (wait : Bool) : Out (Option (What × UInt32))
 @[extern "tsunagi_linux_report"] opaque report (crew : @& Crew) (what : What) : Out UInt32
 @[extern "tsunagi_linux_reports"] opaque reports (crew : @& Crew) (bell : UInt32) : Out (List What)
 @[extern "tsunagi_linux_open_box"] opaque openBox (crew : @& Crew) (most : UInt32) : Out (UInt32 × Nat)
@@ -21,19 +20,20 @@ abbrev What := Nat × List String
 @[extern "tsunagi_linux_poll"] opaque poll (crew : @& Crew) (box : UInt32) : Out (Option What)
 @[extern "tsunagi_linux_expect"] opaque expect (crew : @& Crew) (box bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_news"] opaque news (crew : @& Crew) (bell : UInt32) : Out (List UInt32)
-@[extern "tsunagi_linux_park"] opaque park (crew : @& Crew) (box : UInt32) (what : What) : Out UInt32
+@[extern "tsunagi_linux_rest"] opaque rest (crew : @& Crew) (fd events : UInt32) (until_ : UInt64) (box : UInt32) (common : @& Option Crew) (uses seen : UInt64) (what : What) : Out UInt32
 @[extern "tsunagi_linux_common"] opaque common (first : What) : Out Crew
 @[extern "tsunagi_linux_update"] opaque update (common : @& Crew) (writes : UInt64) (f : What → What × What) : Out What
 @[extern "tsunagi_linux_attempt"] opaque attempt (common : @& Crew) (writes : UInt64) (f : What → Option What × What) : Out (Option What × UInt64)
-@[extern "tsunagi_linux_park_at"] opaque parkAt (crew common : @& Crew) (uses seen : UInt64) (what : What) : Out UInt32
 @[extern "tsunagi_linux_watch"] opaque watch (crew common : @& Crew) (uses seen : UInt64) (bell : UInt32) : Out Bool
 /-- Whether Lean counts with atomic instructions who uses this. It is in `races.sh`. -/
 @[extern "counted_for_all"] opaque counted (what : @& What) : Bool
 
+/-- Half of them rest for 1 ms at most, and then look again. -/
+def soon (n : Nat) : BaseIO UInt64 := do if n % 2 == 0 then return 0 - 1 else return .ofNat ((← IO.monoMsNow) + 1)
 /-- Jobs from 1000000 on are actors: they take a letter out of their inbox, count it in the next job, and lie there again. All of them have the same number of letters to get.
 Those from 500 on do the same with `gate`: each job before puts one more there, and they take it out, or lie there until there is one. -/
 partial def work (c shared gate : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine : UInt32 × Nat) (each : Nat) : BaseIO Unit := do
-  if let .ok (some job) ← nextJob c bell true then
+  if let .ok (some (job, _)) ← nextJob c true then
     -- All of them change it, and each keeps a part of what lies there.
     let good := match ← update shared 1 fun (n, l) => ((n, l), (n + 1, (toString job.1 :: l ++ job.2).take 9)) with | .ok x => counted x && x.2.length ≤ 9 | _ => false
     let good := good && counted job
@@ -44,7 +44,7 @@ partial def work (c shared gate : Crew) (bell : UInt32) (own : List (UInt32 × N
         match ← attempt gate 1 fun (n, l) => if n = 0 then (none, (n, l)) else (some (n, l), (n - 1, (toString n :: l).take 9)) with
         | .ok (some x, _) =>
           if !counted x then discard (report c (1, [])) else if got == each then discard (report c (0, [])) else discard (hand c (n + 1000000, l))
-        | .ok (none, seen) => discard (parkAt c gate 1 seen job)
+        | .ok (none, seen) => discard (rest c 0 0 (← soon n) 0 (some gate) 1 seen job)
         | _ => discard (report c (1, []))
         return (← work c shared gate bell own mine each)
       let (box, to) := own.getD i (0, 0)
@@ -58,7 +58,7 @@ partial def work (c shared gate : Crew) (bell : UInt32) (own : List (UInt32 × N
           discard (closeBox c box)
           if let .ok 2 ← post c to x then discard (report c (if good then 0 else 1, [])) else discard (report c (1, []))
         else discard (hand c (if counted x then n + 1000000 else 1000000 + i, (toString n :: l).take 5))
-      | _ => discard (park c box job)
+      | _ => discard (rest c 0 0 (← soon n) box none 0 0 job)
     else
       let (_, to) := own.getD (n % own.length) (0, 0)
       -- If there is no room, somebody does this job later. To wait here could take the last thread from those who receive.
@@ -85,7 +85,6 @@ def main (arguments : List String) : IO UInt32 := do
   let mut own := []
   for _ in [0:actors] do if let .ok b ← openBox c 5 then own := own ++ [b]
   for _ in [0:6] do
-    let .ok bell ← enlist c | return 1
     let .ok mine ← openBox c 1 | return 1
     discard (thread (work c shared gate bell own mine (most / actors)))
   -- Not a constant: Lean does not count who uses one, and then there is nothing to see.

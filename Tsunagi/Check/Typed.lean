@@ -1,4 +1,5 @@
 module
+public import Std.Data.HashSet
 public import Tsunagi.Check.Infer
 /-! Builds the typed program. What comes out here is right by its type, whatever `Tsunagi/Check/Infer.lean` did. -/
 
@@ -227,9 +228,14 @@ def onlyFirst : List String :=
 /-- Why a value cannot leave its thread, or `none` if it can. -/
 def RawProg.bound (p : RawProg) (t : Ty) : Option String :=
   if t.goes (p.names.states.map (·.base)) then none else some <| match t with
-    | .duty .. => "It belongs to the tasks of the first thread"
     | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
-    | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
+    | _ => "Only values can, and what belongs to one task: sockets, listeners, connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
+
+/-- The same for what a part begins with in another thread, or gives back from there. A state of nothing, such as a seat of `door`, can rest and go on wherever it was made, but what the first thread has made belongs to its tasks: they may rely on it
+that nobody comes in between two uses of a cell. -/
+def RawProg.crosses (p : RawProg) (t : Ty) : Option String := match t with
+  | .duty .. => some "It belongs to the tasks of the first thread"
+  | _ => p.bound t
 
 /-- The first thing below these operations that only the first thread has, however deep: also in what is spawned there. `seen`: what was looked at already. -/
 partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (seen : List String) : List String → Option String × List String
@@ -238,7 +244,7 @@ partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (s
     let spawned := if op.endsWith ".spawn" then bodies[(op.dropEnd ".spawn".length).toString]? else none
     let bad : Option String :=
       if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
-      else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.bound t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
+      else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.crosses t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
     match bad with
     | some e => (some e, seen)
     | none => p.first bodies (op :: seen) (((spawned <|> bodies[op]?).map (·.nodes.map (·.op))).getD [] ++ rest)
@@ -249,11 +255,41 @@ def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.run do
   let bodies := p.byName
   let label := s!"part {b.name}: "
   let mut out := []
-  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do if let some why := p.bound t then
+  for (x, t) in b.needs ++ b.outs.flatMap (·.2) do if let some why := p.crosses t then
     out := s!"{label}'{x}' ({showTy p.names t}) cannot go to another thread or come back from it. {why}" :: out
   for n in b.nodes do if let (some e, _) := p.first bodies [] [n.op] then
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
   return out.reverse
+
+/-- The operations, functions and parts where a task may rest, that is, wait for something without a thread. -/
+partial def RawProg.resting (p : RawProg) : Std.HashSet String :=
+  let first := (acts.filterMap fun (n, ⟨_, a⟩) => match a with | Act.wait .. | Act.sleepUntil => some n | _ => none) ++ p.whens ++ p.whens.map (· ++ ".orRead") ++ (p.queueOps.map (·.1)).filter fun n => n.endsWith ".receive" || n.endsWith ".receiveBy"
+  let rec more (found : Std.HashSet String) : Std.HashSet String :=
+    let new := p.bodies.filter fun b => !found.contains b.name && b.nodes.any fun n => found.contains n.op
+    if new.isEmpty then found else more (new.foldl (·.insert ·.name) found)
+  more (.ofList first)
+/-- **Where a task would rest in another thread and has something that cannot go on to the next one.** `b` is a part that somebody has written, and looked at is what it spawns, and it itself if another thread does it: also in all parts that
+they use. What these spawn is looked at where they do so. -/
+partial def RawProg.wrongRests (p : RawProg) (sigs : Sigs) (b : RawBody) : List String := Id.run do
+  let bodies := p.byName
+  let begins := (b.nodes.filterMap fun n => if n.op.endsWith ".spawn" && (p.first bodies [] [n.op]).1.isNone then some (n.name, (n.op.dropEnd ".spawn".length).toString) else none) ++ if b.apart then [("", b.name)] else []
+  if begins.isEmpty then return []
+  let resting := p.resting
+  let rec below (seen : List String) : List String → List String
+    | [] => seen
+    | n :: rest => match bodies[n]? with
+      | some c => if seen.contains n || !resting.contains n then below seen rest else below (n :: seen) (c.nodes.map (·.op) ++ rest)
+      | none => below seen rest
+  let mut out := []
+  for (node, part) in begins do
+    for name in (below [] [part]).reverse do if let some c := bodies[name]? then
+      let found := c.infer sigs (showTy p.names)
+      for n in c.nodes do if resting.contains n.op then
+        let given := n.args.filterMap fun | (_, Arg.var x) => some x | _ => none
+        for (x, t) in found.ctxs.getD n.name [] do if let (some why, false) := (p.bound t, given.contains x) then
+          let place := if node.isEmpty then s!"{n.name}: another thread does this part, and it" else s!"{node}: '{part}' goes on in any thread, and {if name == part then "it" else s!"'{name}' in it"}"
+          out := s!"part {b.name}: {place} waits at '{n.op}' with '{x}' ({showTy p.names t}) still open, and another thread may go on then. {why}" :: out
+  return out.reverse.eraseDups
 
 /-- The parts that somebody spawns, and whether they stay in the first thread, since they use what only that has. All others go on wherever there is time. -/
 def RawProg.spawned (p : RawProg) : List (String × Bool) :=
@@ -292,7 +328,7 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String ×
     ++ (match p.bodies.find? (·.name == "main") with
       | some m => if m.sig == mainSig false || m.sig == mainSig true then [] else ["the main graph can only need `outside : outside`, and has no exits"]
       | none => ["there is no main graph"])
-    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap p.wrongApart ++ found.flatMap (·.2.problems), found)
+    ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap p.wrongApart ++ p.bodies.flatMap (p.wrongRests sigs) ++ found.flatMap (·.2.problems), found)
 
 /-- Letters lie where jobs do, and who waits for a cell is woken from there, so if nothing is done elsewhere there is one more thread all the same. -/
 def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if !p.elsewhere.isEmpty then p.threads else if p.names.queues.isEmpty && !waits then 0 else 1
@@ -301,6 +337,7 @@ def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if !p.elsewhere.isEmpty 
 def RawProg.stays (p : RawProg) : Array Bool := let l := p.spawned; (p.bodies.map fun b => (l.lookup b.name).getD false).toArray
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (whens : List (String × When T) := []) : Except (List String) (Prog T) := do
+  let p : RawProg := { p with whens := whens.map (·.1) }
   let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.flatMap fun (n, f) => (n, f.sig) :: f.sig.orReads p.names.kept n)
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray

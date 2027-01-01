@@ -87,7 +87,7 @@ def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.f
 def progOf (names : Names) (l : List Item) : Except String RawProg := do
   let bodies ← bodies names l
   let threads := if bodies.any (·.apart) then l.findSome? fun | .threads n => some n | _ => none else none
-  return { names, bodies, threads := threads.getD 4 }
+  return { names, bodies, threads := threads.getD 4, whens := l.filterMap fun | .fn n _ _ _ _ _ m => if m.waits? then some n else none | _ => none }
 def cellsOf (names : Names) (l : List Item) : Except String Ctx := l.filterMapM fun
   | .cell n _ t => return some (n, ← readTy names t)
   | _ => pure none
@@ -655,7 +655,9 @@ where whole (half : CommandElabM Unit) : CommandElabM Unit := do
     logInfoAt s (match found.ctxs[n]? with
       | some Γ => if Γ.isEmpty then "nothing" else unmarked (showCtx names Γ)
       | none => if n.startsWith "exit." then s!"it goes to `return {n.drop 5}`" else "nothing comes here")
-  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ if apart then prog.wrongApart body else []
+  -- It is not among the parts that are known yet.
+  let with_ := { prog with bodies := body :: prog.bodies.filter (·.name != name) }
+  let problems := found.problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) ++ if found.problems.isEmpty then with_.wrongRests sigs body else []
   for p in problems do
     -- The first node that the message names is where it is.
     let place := (made.places.filterMap fun (n, s) => match p.splitOn n with | a :: _ :: _ => some (a.length, s) | _ => none)
@@ -718,7 +720,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
       let prog ← say new (progOf names l)
       let sigs := prog.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ (← say new (fnSigs names l)))
       let some body := (← say new (bodies names [.part n needs exits entry nodes apart])).head? | continue
-      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) do throwErrorAt new "with that, it does not fit: {readable p}"
+      for p in (body.infer sigs (showTy names)).problems ++ RawProg.strangers { names, bodies := [body] } ++ (if apart then prog.wrongApart body else []) ++ { prog with bodies := body :: prog.bodies.filter (·.name != n) }.wrongRests sigs body do throwErrorAt new "with that, it does not fit: {readable p}"
     add i
 
 @[command_elab tsuPart] def elabPart : CommandElab := fun stx => do
@@ -869,7 +871,7 @@ def withoutLibuv : CommandElabM Unit := do
   let (problems, _) := p.problems ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ fns)
   for e in problems do logErrorAt x (readable e)
   unless problems.isEmpty do return
-  unless (readProg p.text).toOption == some p do throwErrorAt x "the graph would not come back from its text"
+  unless (readProg p.text).toOption == some { p with whens := [] } do throwErrorAt x "the graph would not come back from its text"
   let types ← term s!"[{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
   let wraps (waits : Bool) := return (← l.filterMapM fun
     | .fn n l _ _ reads writes m => if m.waits? == waits then return some (← term (wrapped cells ((fns.lookup n).getD ⟨[], []⟩) n l reads writes m)) else pure none

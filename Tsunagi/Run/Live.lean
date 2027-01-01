@@ -16,7 +16,7 @@ def Ghost.of {α : Type u} (a : α) : Ghost α := ⟨(· = a), a, fun _ => .rfl�
 noncomputable def Ghost.out {α : Type u} (g : Ghost α) : α := Classical.choose g.one
 @[simp] theorem Ghost.out_of {α : Type u} (a : α) : (Ghost.of a).out = a := (((Classical.choose_spec (Ghost.of a).one) a).1 rfl).symm
 
-/-- How a wait ended. `told`: a letter has come, or a cell has changed, so it looks again. -/
+/-- How a wait ended in the first thread. `told`: a letter has come, or a cell has changed, so it looks again. -/
 inductive How | ready | late | told
 
 /-- What a task can want of the machine, and what it hears when it goes on. -/
@@ -53,14 +53,15 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
   | _, .post to what, g => .post to what (g 0) (g 1) (g 2)
   | _, .receive box q, g => .receive box q g none none
   | _, .receiveBy box q until_, g => .receive box q (fun a => g (some a)) (some (until_, g none)) none
-  | _, .when_ t, g => .when_ t g none none
-  | _, .whenRead t, g => .when_ t (fun d => g (some d)) (some (g none)) none
+  | _, .when_ t, g => .when_ t g none none none
+  | _, .whenRead t, g => .when_ t (fun d => g (some d)) (some (g none)) none none
   | _, .spawn new, g => .spawn new (g ())
   | _, .finish, _ => .finish
   | _, .exit status, _ => .exit status
 def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A → Turn P B
   | .go a => .go (f a)
   | .wait u a b => .wait u (f a) (f b)
+  | .rest fd u self => .rest fd u (self.map f)
   | .serve listener most c e => .serve listener most (fun x => f (c x)) (fun x => f (e x))
   | .count a => .count fun n => f (a n)
   | .apart job back here => .apart job (fun d => f (back d)) (f here)
@@ -71,7 +72,7 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .closeBox box a => .closeBox box (f a)
   | .post to what a b c => .post to what (f a) (f b) (f c)
   | .receive box q got late self => .receive box q (fun a => f (got a)) (late.map fun x => (x.1, f x.2)) (self.map f)
-  | .when_ t got ready self => .when_ t (fun d => f (got d)) (ready.map f) (self.map f)
+  | .when_ t got ready reads self => .when_ t (fun d => f (got d)) (ready.map f) reads (self.map f)
   | .spawn new a => .spawn new (f a)
   | .finish => .finish
   | .exit status => .exit status
@@ -81,12 +82,12 @@ theorem Ask.map_turn {P : Prog T} {A : Type u} {B : Type v} (f : A → B) {ι : 
 /-- What a function knows of it. -/
 def Turn.stays {P : Prog T} {A : Type u} : Turn P A → Turn P A
   | .receive box q got late _ => .receive box q got late none
-  | .when_ t got ready _ => .when_ t got ready none
+  | .when_ t got ready _ _ => .when_ t got ready none none
   | t => t
 
 /-- What there is around a task that runs. `id` is the number under which it would wait. -/
 structure Around (P : Prog T) where
-  epoll : UInt32
+  epoll : Option UInt32
   all : Shared P
   id : Nat
   busy : Bool
@@ -160,7 +161,7 @@ def speak : (t : Whole P) → {w : Around P} → (u : Ghost (Talk (Shared P × T
   | .stop q left f, _, _, h => .done (left.all, q.turn fun i => .fn (f i) ⟨(· = h.of_stop.choose i), _, fun _ => .rfl⟩ (by change ∀ w, Follows w (w.turn (Ghost.of (h.of_stop.choose i)).out) _; rw [Ghost.out_of]; exact h.of_stop.choose_spec.2 i))
 
 /-- Goes on until the task waits or ends, or, in the graph, for 1000 nodes. -/
-def Live.turns (epoll : UInt32) (id : Nat) (busy : Bool) (all : Shared P) : Live P → Talk (Shared P × Turn P (Live P))
+def Live.turns (epoll : Option UInt32) (id : Nat) (busy : Bool) (all : Shared P) : Live P → Talk (Shared P × Turn P (Live P))
   | .graph a => (At.turns epoll id busy 1000 all a).bind fun (all, turn) => .done (all, turn.map .graph)
   | .fn run at_ ok => speak (run ⟨epoll, all, id, busy⟩) (w := ⟨epoll, all, id, busy⟩) ⟨(· = At.turn all epoll id busy at_.out), _, fun _ => .rfl⟩ (by change Follows _ (Ghost.of (At.turn all epoll id busy at_.out)).out _; rw [Ghost.out_of]; exact ok ⟨epoll, all, id, busy⟩)
 

@@ -28,6 +28,7 @@
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -543,29 +544,50 @@ void lean_finalize_thread(void);
 struct line { // the first that came goes first
   lean_object *first, *last; // cons cells of Lean, where nobody else sees them yet
 };
-// One for each thread that waits for something from others. All of this is only touched with the lock of the crew.
-struct thread_ {
+// The first thread has an event loop of its own, and this is how others call it. All of this is only touched with the lock of the crew.
+struct first_ {
   int bell;
-  bool rests, rung; // it has nothing to do; its bell has rung and nobody has looked yet
+  bool rung; // and nobody has looked yet
   uint32_t *news;
   size_t many, room;
+};
+// A task that rests until the first of some things happens. Whoever sees that makes a job of it (`wake_`), and all else that it waited for is called off.
+struct rest {
+  lean_object *what;    // NULL: this place is free
+  uint32_t place, age;  // `age` grows each time, so what epoll says late is about nobody
+  uint32_t free;        // the next free place, and 1 more
+  uint32_t box;         // an inbox, or 0
+  uint64_t until;
+  size_t heap;          // where it is among those with a deadline, and 1 more, or 0
+  struct common *common;
+  uint64_t uses;
+  struct rest *before, *after; // these three are touched with the lock of the waiting ones of `common`
+  bool linked;
 };
 struct box {
   uint32_t most, first, count, age; // `age` grows when it is closed, so an address of the one before does not fit
   bool open, sealed;
   lean_object **all;    // a ring with room for `most`
-  lean_object *parked;  // who goes on when there is a letter
-  struct thread_ *waits; // or whose bell rings then
+  struct rest *rest;    // who goes on when there is a letter
+  bool waits;           // or the bell of the first thread rings then
 };
 struct crew {
   pthread_mutex_t lock;
   struct line jobs, answers;
-  struct thread_ *threads[1024]; // the first one is that which has the answers
-  size_t many;
+  struct first_ first;
   struct box *boxes; // the number of one is its place, and the highest bit
   uint32_t used, room, *closed, closings;
+  // All other threads sleep in this epoll, and it knows all that the resting tasks wait for. What it has told once it forgets, and it wakes one thread for one event.
+  int epoll, call, timer;
+  uint32_t idle, turns; // how many threads sleep there
+  bool called;
+  struct rest **rests, **heap;
+  uint32_t places, free;
+  size_t room_, late, lates;
 };
 #define BOX 0x80000000u
+#define CALL UINT64_MAX // for epoll, in place of a resting task
+#define TIMER (UINT64_MAX - 1)
 static struct crew *crew(b_lean_obj_arg o) { return lean_get_external_data(o); }
 static void add(struct line *l, lean_obj_arg what) {
   lean_object *cell = lean_alloc_ctor(1, 2, 0);
@@ -584,64 +606,60 @@ static void *more(void *p, size_t bytes) {
   if (!(p = realloc(p, bytes))) lean_internal_panic_out_of_memory();
   return p;
 }
-static struct thread_ *enlist(struct crew *c) {
-  if (c->many == sizeof c->threads / sizeof *c->threads) return errno = ENFILE, NULL;
-  int bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (bell < 0) return NULL;
-  struct thread_ *t = calloc(1, sizeof *t);
-  if (!t) lean_internal_panic_out_of_memory();
-  t->bell = bell;
-  return c->threads[c->many++] = t;
+static struct first_ *whose(struct crew *c, uint32_t bell) {
+  if ((uint32_t)c->first.bell != bell) lean_internal_panic("Tsunagi: a bell that belongs to no thread");
+  return &c->first;
 }
-static struct thread_ *whose(struct crew *c, uint32_t bell) {
-  for (size_t i = 0; i < c->many; i++) if ((uint32_t)c->threads[i]->bell == bell) return c->threads[i];
-  lean_internal_panic("Tsunagi: a bell that belongs to no thread");
-}
-static void ring(struct thread_ *t) {
+static void ring(struct first_ *t) {
   uint64_t one = 1;
   if (t->rung) return;
   t->rung = true;
   while (write(t->bell, &one, sizeof one) < 0 && errno == EINTR) {}
 }
-static void quiet(struct thread_ *t) {
+static void quiet(struct first_ *t) {
   uint64_t times;
   if (!t->rung) return;
   while (read(t->bell, &times, sizeof times) < 0 && errno == EINTR) {}
   t->rung = false;
 }
-// One thread that has nothing to do gets the job. If all have something to do, the next one that is ready takes it.
-static void job(struct crew *c, lean_obj_arg what) {
-  add(&c->jobs, what);
-  for (size_t i = 1; i < c->many; i++) if (c->threads[i]->rests) {
-    c->threads[i]->rests = false;
-    ring(c->threads[i]);
-    return;
-  }
+// If there is a job and a thread that sleeps, one wakes. It calls the next one if there is more, so one call at a time is enough.
+static void call(struct crew *c) {
+  uint64_t one = 1;
+  if (!c->jobs.first || !c->idle || c->called) return;
+  c->called = true;
+  while (write(c->call, &one, sizeof one) < 0 && errno == EINTR) {}
+}
+enum { READY, LATE, TOLD, FAILED }; // why it goes on. With FAILED the error number is added
+// Who puts something in from outside has to `call`.
+static void job(struct crew *c, lean_obj_arg what, uint32_t why) {
+  add(&c->jobs, pair(what, lean_box_uint32(why)));
+}
+static void none_left(struct crew *c) {
+  int e = errno;
+  if (c->first.bell >= 0) close(c->first.bell);
+  if (c->epoll >= 0) close(c->epoll);
+  if (c->call >= 0) close(c->call);
+  if (c->timer >= 0) close(c->timer);
+  free(c);
+  errno = e;
 }
 lean_obj_res tsunagi_linux_crew(void) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
   pthread_once(&once, crews_once);
   struct crew *c = calloc(1, sizeof *c);
   if (!c) lean_internal_panic_out_of_memory();
-  struct thread_ *t = enlist(c);
-  if (!t) {
-    int e = errno;
-    free(c);
-    errno = e;
+  c->call = c->timer = c->first.bell = -1;
+  // These two are never read. Each new write, and each time that is over, is a new event.
+  struct epoll_event calls = {.events = EPOLLIN | EPOLLET, .data.u64 = CALL}, times = {.events = EPOLLIN | EPOLLET, .data.u64 = TIMER};
+  if ((c->epoll = epoll_create1(EPOLL_CLOEXEC)) < 0 || (c->call = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
+      (c->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)) < 0 || (c->first.bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0 ||
+      epoll_ctl(c->epoll, EPOLL_CTL_ADD, c->call, &calls) < 0 || epoll_ctl(c->epoll, EPOLL_CTL_ADD, c->timer, &times) < 0) {
+    none_left(c);
     return failed();
   }
   pthread_mutex_init(&c->lock, NULL);
   lean_object *o = lean_alloc_external(crews, c);
-  return wrap(1, pair(o, lean_box_uint32(t->bell)));
-}
-lean_obj_res tsunagi_linux_enlist(b_lean_obj_arg o) {
-  struct crew *c = crew(o);
-  pthread_mutex_lock(&c->lock);
-  struct thread_ *t = enlist(c);
-  int e = errno;
-  pthread_mutex_unlock(&c->lock);
-  errno = e;
-  return number(t ? t->bell : -1);
+  return wrap(1, pair(o, lean_box_uint32(c->first.bell)));
 }
 static sigset_t first_mask;
 static void *work(void *f) {
@@ -672,43 +690,24 @@ lean_obj_res tsunagi_linux_thread(lean_obj_arg f) {
 lean_obj_res tsunagi_linux_hand(b_lean_obj_arg o, lean_obj_arg what) {
   struct crew *c = crew(o);
   pthread_mutex_lock(&c->lock);
-  job(c, what);
+  job(c, what, TOLD);
+  call(c);
   pthread_mutex_unlock(&c->lock);
   return number(0);
 }
 static lean_obj_res option(lean_object *what) { return wrap(1, what ? wrap(1, what) : lean_box(0)); }
-lean_obj_res tsunagi_linux_next_job(b_lean_obj_arg o, uint32_t bell, uint8_t rest) {
-  struct crew *c = crew(o);
-  lean_object *cell, *what = NULL;
-  pthread_mutex_lock(&c->lock);
-  struct thread_ *t = whose(c, bell);
-  // What is in `news` is still to be fetched, so then it rings on.
-  if (!t->many) quiet(t);
-  if ((cell = c->jobs.first)) {
-    lean_object *next = lean_ctor_get(cell, 1);
-    what = lean_ctor_get(cell, 0);
-    c->jobs.first = lean_is_scalar(next) ? NULL : next;
-    if (!lean_is_scalar(next)) lean_inc(next);
-    lean_inc(what);
-  }
-  t->rests = rest && !what;
-  pthread_mutex_unlock(&c->lock);
-  if (cell) lean_dec(cell);
-  if (__atomic_load_n(&strict, __ATOMIC_ACQUIRE)) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-  return option(what);
-}
 lean_obj_res tsunagi_linux_report(b_lean_obj_arg o, lean_obj_arg what) {
   struct crew *c = crew(o);
   pthread_mutex_lock(&c->lock);
   add(&c->answers, what);
-  ring(c->threads[0]);
+  ring(&c->first);
   pthread_mutex_unlock(&c->lock);
   return number(0);
 }
 lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
   struct crew *c = crew(o);
   pthread_mutex_lock(&c->lock);
-  struct thread_ *t = whose(c, bell);
+  struct first_ *t = whose(c, bell);
   if (!t->many) quiet(t);
   lean_object *all = c->answers.first ? c->answers.first : lean_box(0);
   c->answers.first = NULL;
@@ -720,19 +719,15 @@ lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
 // whoever has the lock is the only one that touches it. What goes in and what comes out is marked, with all below it, since others have that too.
 // For each of 64 bits it knows when a part with that bit was last changed. Who waits says which bits it is about, and when it has looked. So a change between
 // the look and the wait is not missed.
-struct waiter { // the first that came goes on first
-  struct waiter *next;
-  uint64_t uses;
-  struct crew *crew;
-  lean_object *parked; // who goes on then
-  struct thread_ *t;   // or whose bell rings. There is only one of these for each thread, as all of its tasks look again
-};
 struct common {
   pthread_mutex_t lock;
   lean_object *value;
+  // This lock is for what follows. It is only held for a moment, also by who has the lock of the crew, and never while `f` calculates.
+  pthread_mutex_t waiting;
   uint64_t stamp, changed[64];
-  struct waiter *first, **last; // the parked ones
-  struct waiter *bells;
+  struct rest *first, *last; // the resting ones. The first that came goes on first
+  struct crew *crew; // the first thread has looked, and its bell is to ring if one of `uses` changes
+  uint64_t uses;
 };
 static void mark(lean_object *o) {
   if (lean_is_scalar(o)) return;
@@ -744,29 +739,83 @@ lean_obj_res tsunagi_linux_common(lean_obj_arg first) {
   struct common *c = calloc(1, sizeof *c);
   if (!c) lean_internal_panic_out_of_memory();
   pthread_mutex_init(&c->lock, NULL);
-  c->last = &c->first;
+  pthread_mutex_init(&c->waiting, NULL);
   mark(first);
   c->value = first;
   return wrap(1, lean_alloc_external(crews, c));
 }
-static void tell(struct thread_ *t, uint32_t what) {
+static void tell(struct first_ *t, uint32_t what) {
   if (t->many == t->room) t->news = more(t->news, (t->room = t->room ? 2 * t->room : 16) * sizeof *t->news);
   t->news[t->many++] = what;
   ring(t);
 }
-// Takes those out of a list whom it concerns, and puts them behind `end`. It gives the new end of the list.
-static struct waiter **wake(struct waiter **p, uint64_t writes, struct waiter ***end) {
-  for (struct waiter *w; (w = *p);) {
-    if (!(w->uses & writes)) {
-      p = &w->next;
-      continue;
-    }
-    *p = w->next;
-    w->next = NULL;
-    **end = w;
-    *end = &w->next;
+static void unlink_(struct common *c, struct rest *r) {
+  if (!r->linked) return;
+  if (r->before) r->before->after = r->after; else c->first = r->after;
+  if (r->after) r->after->before = r->before; else c->last = r->before;
+  r->linked = false;
+}
+// Those with a deadline are a heap: none is earlier than the one at half its place.
+static void put(struct crew *c, size_t i, struct rest *r) { c->heap[i - 1] = r, r->heap = i; }
+static void settle(struct crew *c, size_t i, struct rest *r) {
+  for (; i > 1 && c->heap[i / 2 - 1]->until > r->until; i /= 2) put(c, i, c->heap[i / 2 - 1]);
+  for (size_t k; (k = 2 * i) <= c->late; i = k) {
+    if (k < c->late && c->heap[k]->until < c->heap[k - 1]->until) k++;
+    if (c->heap[k - 1]->until >= r->until) break;
+    put(c, i, c->heap[k - 1]);
   }
-  return p;
+  put(c, i, r);
+}
+static uint64_t now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void set_timer(struct crew *c) {
+  if (!c->late) return;
+  // More than the clock will ever say is no time for Linux.
+  uint64_t t = c->heap[0]->until < (1ull << 50) ? c->heap[0]->until : 1ull << 50;
+  struct itimerspec at = {.it_value = {.tv_sec = t / 1000, .tv_nsec = t % 1000 * 1000000 + !t}};
+  timerfd_settime(c->timer, TFD_TIMER_ABSTIME, &at, NULL);
+}
+// It goes on. All of this is done with the lock of the crew.
+static void wake_(struct crew *c, struct rest *r, uint32_t why) {
+  if (r->common) {
+    pthread_mutex_lock(&r->common->waiting);
+    unlink_(r->common, r);
+    pthread_mutex_unlock(&r->common->waiting);
+  }
+  if (r->box) c->boxes[r->box & ~BOX].rest = NULL;
+  if (r->heap) {
+    size_t i = r->heap;
+    struct rest *last = c->heap[--c->late];
+    r->heap = 0;
+    if (last != r) settle(c, i, last);
+  }
+  lean_object *what = r->what;
+  r->what = NULL;
+  r->age++;
+  r->free = c->free;
+  c->free = r->place + 1;
+  job(c, what, why);
+}
+static void wake_at(struct crew *c, uint64_t id, uint32_t why) {
+  struct rest *r = c->rests[(uint32_t)id];
+  if (r->what && r->age == id >> 32) wake_(c, r, why);
+}
+static uint64_t id(struct rest *r) { return (uint64_t)r->age << 32 | r->place; }
+static struct rest *place(struct crew *c) {
+  if (c->free) {
+    struct rest *r = c->rests[c->free - 1];
+    c->free = r->free;
+    return r;
+  }
+  // The highest places are `CALL` and `TIMER`.
+  if (c->places >= UINT32_MAX / 2) lean_internal_panic_out_of_memory();
+  if (c->places == c->room_) c->rests = more(c->rests, (c->room_ = c->room_ ? 2 * c->room_ : 16) * sizeof *c->rests);
+  struct rest *r = more(NULL, sizeof *r);
+  *r = (struct rest){.place = c->places};
+  return c->rests[c->places++] = r;
 }
 // What it gives is marked, and nobody has the lock any more. `early`: `f` may say that it is too early.
 static lean_object *change(struct common *c, uint64_t writes, lean_obj_arg f, bool early, uint64_t *seen) {
@@ -778,33 +827,44 @@ static lean_object *change(struct common *c, uint64_t writes, lean_obj_arg f, bo
   lean_inc(c->value);
   lean_dec(both);
   mark(out);
-  struct waiter *woken = NULL, **end = &woken;
+  struct crew *w = NULL, *bell = NULL;
+  uint64_t few[16], *woken = few;
+  size_t many = 0, room = sizeof few / sizeof *few;
+  pthread_mutex_lock(&c->waiting);
   if (writes && !(early && lean_is_scalar(out))) {
     c->stamp++;
-    for (uint64_t w = writes; w; w &= w - 1) c->changed[__builtin_ctzll(w)] = c->stamp;
-    c->last = wake(&c->first, writes, &end);
-    wake(&c->bells, writes, &end);
+    for (uint64_t b = writes; b; b &= b - 1) c->changed[__builtin_ctzll(b)] = c->stamp;
+    for (struct rest *r = c->first, *after; r; r = after) {
+      after = r->after;
+      if (!(r->uses & writes)) continue;
+      unlink_(c, r);
+      if (many == room) {
+        uint64_t *old = woken;
+        woken = more(old == few ? NULL : old, (room *= 2) * sizeof *woken);
+        if (old == few) memcpy(woken, few, sizeof few);
+      }
+      woken[many++] = id(r);
+    }
+    w = c->crew;
+    if (c->uses & writes) bell = w, c->uses = 0;
   }
   if (seen) *seen = c->stamp;
+  pthread_mutex_unlock(&c->waiting);
   pthread_mutex_unlock(&c->lock);
-  for (struct waiter *w = woken, *next; w; w = next) {
-    next = w->next;
-    pthread_mutex_lock(&w->crew->lock);
-    if (w->parked) job(w->crew, w->parked);
-    else tell(w->t, 0);
-    pthread_mutex_unlock(&w->crew->lock);
-    free(w);
+  if (many || bell) {
+    pthread_mutex_lock(&w->lock);
+    if (bell) tell(&w->first, 0);
+    // Some may have gone on for another reason meanwhile.
+    for (size_t i = 0; i < many; i++) wake_at(w, woken[i], TOLD);
+    call(w);
+    pthread_mutex_unlock(&w->lock);
   }
+  if (woken != few) free(woken);
   return out;
 }
 static bool changed(struct common *c, uint64_t uses, uint64_t seen) {
   for (; uses; uses &= uses - 1) if (c->changed[__builtin_ctzll(uses)] > seen) return true;
   return false;
-}
-static struct waiter *waiter(struct waiter w) {
-  struct waiter *new = more(NULL, sizeof *new);
-  *new = w;
-  return new;
 }
 lean_obj_res tsunagi_linux_update(b_lean_obj_arg o, uint64_t writes, lean_obj_arg f) {
   return wrap(1, change(lean_get_external_data(o), writes, f, false, NULL));
@@ -814,39 +874,14 @@ lean_obj_res tsunagi_linux_attempt(b_lean_obj_arg o, uint64_t writes, lean_obj_a
   lean_object *out = change(lean_get_external_data(o), writes, f, true, &seen);
   return wrap(1, pair(out, lean_box_uint64(seen)));
 }
-lean_obj_res tsunagi_linux_park_at(b_lean_obj_arg o, b_lean_obj_arg p, uint64_t uses, uint64_t seen, lean_obj_arg what) {
-  struct crew *w = crew(o);
-  struct common *c = lean_get_external_data(p);
-  lean_mark_mt(what);
-  pthread_mutex_lock(&c->lock);
-  bool there = changed(c, uses, seen);
-  if (!there) {
-    *c->last = waiter((struct waiter){.uses = uses, .crew = w, .parked = what});
-    c->last = &(*c->last)->next;
-  }
-  pthread_mutex_unlock(&c->lock);
-  if (there) {
-    pthread_mutex_lock(&w->lock);
-    job(w, what);
-    pthread_mutex_unlock(&w->lock);
-  }
-  return number(0);
-}
 lean_obj_res tsunagi_linux_watch(b_lean_obj_arg o, b_lean_obj_arg p, uint64_t uses, uint64_t seen, uint32_t bell) {
   struct crew *w = crew(o);
   struct common *c = lean_get_external_data(p);
-  pthread_mutex_lock(&w->lock);
-  struct thread_ *t = whose(w, bell);
-  pthread_mutex_unlock(&w->lock);
-  pthread_mutex_lock(&c->lock);
+  whose(w, bell);
+  pthread_mutex_lock(&c->waiting);
   bool there = changed(c, uses, seen);
-  if (!there) {
-    struct waiter *old = c->bells;
-    while (old && old->t != t) old = old->next;
-    if (old) old->uses |= uses;
-    else c->bells = waiter((struct waiter){.next = c->bells, .uses = uses, .crew = w, .t = t});
-  }
-  pthread_mutex_unlock(&c->lock);
+  if (!there) c->crew = w, c->uses |= uses;
+  pthread_mutex_unlock(&c->waiting);
   return wrap(1, lean_box(there));
 }
 
@@ -920,13 +955,12 @@ lean_obj_res tsunagi_linux_post(b_lean_obj_arg o, b_lean_obj_arg to, lean_obj_ar
     else {
       answer = 0;
       b->all[((uint64_t)b->first + b->count++) % b->most] = what;
-      if (b->parked) {
-        job(c, b->parked);
-        b->parked = NULL;
+      if (b->rest) {
+        wake_(c, b->rest, TOLD);
+        call(c);
       } else if (b->waits) {
-        struct thread_ *t = b->waits;
-        b->waits = NULL;
-        tell(t, BOX | n);
+        b->waits = false;
+        tell(&c->first, BOX | n);
       }
     }
   }
@@ -952,7 +986,8 @@ lean_obj_res tsunagi_linux_expect(b_lean_obj_arg o, uint32_t n, uint32_t bell) {
   pthread_mutex_lock(&c->lock);
   struct box *b = box(c, n);
   bool there = b->count;
-  b->waits = there ? NULL : whose(c, bell);
+  whose(c, bell);
+  b->waits = !there;
   pthread_mutex_unlock(&c->lock);
   return wrap(1, lean_box(there));
 }
@@ -960,28 +995,116 @@ lean_obj_res tsunagi_linux_news(b_lean_obj_arg o, uint32_t bell) {
   struct crew *c = crew(o);
   lean_object *all = lean_box(0);
   pthread_mutex_lock(&c->lock);
-  struct thread_ *t = whose(c, bell);
+  struct first_ *t = whose(c, bell);
   while (t->many) {
     lean_object *cell = lean_alloc_ctor(1, 2, 0);
     lean_ctor_set(cell, 0, lean_box_uint32(t->news[--t->many]));
     lean_ctor_set(cell, 1, all);
     all = cell;
   }
-  // There may still be answers for the first one, or a job.
-  if (t == c->threads[0] ? !c->answers.first : !c->jobs.first) quiet(t);
+  // There may still be answers.
+  if (!c->answers.first) quiet(t);
   pthread_mutex_unlock(&c->lock);
   return wrap(1, all);
 }
-lean_obj_res tsunagi_linux_park(b_lean_obj_arg o, uint32_t n, lean_obj_arg what) {
+// How tasks rest, and go on.
+
+// The task goes on as soon as one of these is so: `fd` is ready, which is asked of epoll with `events`, the clock says `until`, there is a letter in `box`, one of `uses` has changed since `seen`.
+// 0 for `events`, `box` and `uses`, and the greatest number for `until`, say that it does not wait for that. All is done with the lock of the crew. Otherwise another thread
+// could go on with the task in between, and close `fd`, and then epoll would be asked about something else that has the same number by now.
+// If it can go on at once, nobody is called: this thread looks for a job next.
+lean_obj_res tsunagi_linux_rest(b_lean_obj_arg o, uint32_t fd, uint32_t events, uint64_t until, uint32_t n, b_lean_obj_arg p, uint64_t uses, uint64_t seen, lean_obj_arg what) {
   struct crew *c = crew(o);
   lean_mark_mt(what);
   pthread_mutex_lock(&c->lock);
-  struct box *b = box(c, n);
-  b->waits = NULL;
-  if (b->count) job(c, what);
-  else b->parked = what;
+  struct rest *r = place(c);
+  *r = (struct rest){.what = what, .place = r->place, .age = r->age, .until = until};
+  if (n) {
+    struct box *b = box(c, n);
+    if (b->count) {
+      wake_(c, r, TOLD);
+      goto done;
+    }
+    b->waits = false;
+    b->rest = r;
+    r->box = n;
+  }
+  if (!lean_is_scalar(p)) {
+    struct common *m = lean_get_external_data(lean_ctor_get(p, 0));
+    pthread_mutex_lock(&m->waiting);
+    bool there = changed(m, uses, seen);
+    if (!there) {
+      r->common = m;
+      r->uses = uses;
+      r->linked = true;
+      r->before = m->last;
+      if (m->last) m->last->after = r; else m->first = r;
+      m->last = r;
+      m->crew = c;
+    }
+    pthread_mutex_unlock(&m->waiting);
+    if (there) {
+      wake_(c, r, TOLD);
+      goto done;
+    }
+  }
+  if (until != UINT64_MAX) {
+    if (until <= now()) {
+      wake_(c, r, LATE);
+      goto done;
+    }
+    if (c->late == c->lates) c->heap = more(c->heap, (c->lates = c->lates ? 2 * c->lates : 16) * sizeof *c->heap);
+    settle(c, ++c->late, r);
+    if (c->heap[0] == r) set_timer(c);
+  }
+  if (events) {
+    struct epoll_event e = {.events = events, .data.u64 = id(r)};
+    // Mostly it knows it from the time before.
+    if (epoll_ctl(c->epoll, EPOLL_CTL_MOD, fd, &e) < 0 && (errno != ENOENT || epoll_ctl(c->epoll, EPOLL_CTL_ADD, fd, &e) < 0)) wake_(c, r, FAILED + errno);
+  }
+done:
   pthread_mutex_unlock(&c->lock);
   return number(0);
+}
+// What epoll has told, with the lock.
+static void look(struct crew *c, uint64_t id) {
+  if (id == CALL) c->called = false;
+  else if (id == TIMER) {
+    uint64_t t = now();
+    while (c->late && c->heap[0]->until <= t) wake_(c, c->heap[0], LATE);
+    set_timer(c);
+  } else wake_at(c, id, READY);
+}
+// With `wait` it sleeps until there is one.
+lean_obj_res tsunagi_linux_next_job(b_lean_obj_arg o, uint8_t wait) {
+  struct crew *c = crew(o);
+  lean_object *cell, *what = NULL;
+  pthread_mutex_lock(&c->lock);
+  for (bool looked = false;; looked = true) {
+    // Also if there is always a job, epoll has its turn now and then. Otherwise two tasks that send each other letters could keep all connections waiting.
+    if (c->jobs.first && (looked || ++c->turns % 32)) break;
+    bool sleeps = wait && !c->jobs.first;
+    if (looked && !sleeps) break;
+    struct epoll_event e[16];
+    c->idle += sleeps;
+    pthread_mutex_unlock(&c->lock);
+    int n = epoll_wait(c->epoll, e, 16, sleeps ? -1 : 0);
+    pthread_mutex_lock(&c->lock);
+    c->idle -= sleeps;
+    for (int i = 0; i < n; i++) look(c, e[i].data.u64);
+  }
+  if ((cell = c->jobs.first)) {
+    lean_object *next = lean_ctor_get(cell, 1);
+    what = lean_ctor_get(cell, 0);
+    c->jobs.first = lean_is_scalar(next) ? NULL : next;
+    if (!lean_is_scalar(next)) lean_inc(next);
+    lean_inc(what);
+  }
+  call(c);
+  pthread_mutex_unlock(&c->lock);
+  if (cell) lean_dec(cell);
+  if (__atomic_load_n(&strict, __ATOMIC_ACQUIRE)) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  return option(what);
 }
 
 // Most programs have no use for TLS. So here it is only named: `tls.c` is linked if the program has

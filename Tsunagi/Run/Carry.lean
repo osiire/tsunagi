@@ -1,8 +1,8 @@
 module
 public import Tsunagi.Run.Perform
 import all Tsunagi.Run.Perform
-/-! What is open goes to another thread and comes back. The other thread has an epoll of its own, so before something goes, the epoll
-here forgets it (`unwatch`). Whoever gets it knows how it is by its type alone (`Res.now`), and the proof is that it is so. -/
+/-! What is open goes to another thread and comes back. Only the first thread has an epoll of its own, so before something goes from there, that
+epoll forgets it (`unwatch`). Whoever gets it knows how it is by its type alone (`Res.now`), and the proof is that it is so. -/
 
 @[expose] public section
 namespace Tsunagi.Core
@@ -13,6 +13,7 @@ open Linux
 /-- Whether its type says that nothing is pending. -/
 def Thing.quiet : Thing → Bool | .connecting | .connection | .secure _ | .output => true | _ => false
 def Thing.phase : Thing → Phase
+  | .socket => .fresh | .bound => .bound | .listener => .listening
   | .connecting => .connecting
   | .connection | .unsent | .securing _ | .secure _ | .unsentSecure _ => .connected
   | .receiving => .receiving | .file => .file | .data => .data | .input => .pipeIn | .output | .unsentOutput => .pipeOut
@@ -21,7 +22,7 @@ def Thing.phase : Thing → Phase
 /-- What the kernel knows of it when it comes. -/
 def Thing.now (t : Thing) (h : Handle) : Open where
   phase := t.phase
-  nonblocking := match t with | .file | .data | .child => false | _ => true
+  nonblocking := match t with | .socket | .bound | .file | .data | .child => false | _ => true
   pending := if t.quiet then .empty else h.rest.extract h.from_ h.rest.size
 /-- And what we know. -/
 def Handle.arrived (h : Handle) (quiet : Bool) : Handle := { (if quiet then h.sent else h) with known := false }
@@ -50,10 +51,12 @@ def Env.unknown : {Γ : Ctx} → Env T Γ → Env T Γ
   | (_, .val _) :: _, (a, rest) | (_, .duty _ _) :: _, (a, rest) => (a, unknown rest)
   | (_, .res r) :: _, (a, rest) => (r.unknown a, unknown rest)
 
-/-- The epoll of this thread forgets them. -/
-def unwatch (epoll : UInt32) : List Handle → Talk Bool
+/-- The epoll of this thread forgets them. Without one, none of them can be known. -/
+def unwatch (epoll : Option UInt32) : List Handle → Talk Bool
   | [] => .done true
-  | h :: l => if h.known then .call (.epollCtl epoll .remove h.fd 0 0) fun | .ok _ => unwatch epoll l | .error _ => .done false
+  | h :: l => if h.known then match epoll with
+      | some fd => .call (.epollCtl fd .remove h.fd 0 0) fun | .ok _ => unwatch epoll l | .error _ => .done false
+      | none => .done false
     else unwatch epoll l
 
 /-! ## The proof -/
@@ -98,7 +101,7 @@ theorem Env.arrived_all {bases : List Res} {k : Kernel} : {Γ : Ctx} → (g : Γ
     (∀ x ∈ e.opens bases, k x.1 = some x.2) → (e.arrived bases).all (Holds bases k)
   | [], _, _, _ => trivial
   | (_, .val _) :: _, g, (_, rest), h => arrived_all (Ctx.goes_cons.1 g).2 rest h
-  | (_, .duty _ _) :: _, g, _, _ => by simp [Ctx.goes, Ty.goes] at g
+  | (_, .duty _ _) :: _, g, (_, rest), h => arrived_all (Ctx.goes_cons.1 g).2 rest h
   | (_, .res r) :: _, g, (a, rest), h => by
     have ⟨g, g'⟩ := Ctx.goes_cons.1 g
     refine ⟨?_, arrived_all g' rest fun x m => h x (.tail _ m)⟩
@@ -160,7 +163,7 @@ theorem Env.opens_fit {bases : List Res} {k k' : Kernel} : {Γ : Ctx} → (g : �
     (∀ fd ∈ e.fds, ∀ o, k fd = some o → k' fd = some { o with watched := false }) → ∀ x ∈ e.opens bases, k'.is x.1 (·.fits x.2) = true
   | [], _, _, _, _, _, m => nomatch m
   | (_, .val _) :: _, g, (_, rest), h, s, x, m => opens_fit (Ctx.goes_cons.1 g).2 rest h s x m
-  | (_, .duty _ _) :: _, g, _, _, _, _, _ => by simp [Ctx.goes, Ty.goes] at g
+  | (_, .duty _ _) :: _, g, (_, rest), h, s, x, m => opens_fit (Ctx.goes_cons.1 g).2 rest h s x m
   | (_, .res r) :: _, g, (a, rest), ⟨⟨o, ho, tr, w, p⟩, h⟩, s, x, m => by
     have ⟨g, g'⟩ := Ctx.goes_cons.1 g
     rcases List.mem_cons.1 m with rfl | m
@@ -174,7 +177,7 @@ theorem Env.portable {bases : List Res} {k : Kernel} : {Γ : Ctx} → (g : Γ.go
     ∀ h ∈ e.handles, ∃ o, k h.fd = some o ∧ o.watched = h.known ∧ o.phase.portable = true
   | [], _, _, _, _, m => nomatch m
   | (_, .val _) :: _, g, (_, rest), h, x, m => portable (Ctx.goes_cons.1 g).2 rest h x m
-  | (_, .duty _ _) :: _, g, _, _, _, _ => by simp [Ctx.goes, Ty.goes] at g
+  | (_, .duty _ _) :: _, g, (_, rest), h, x, m => portable (Ctx.goes_cons.1 g).2 rest h x m
   | (_, .res r) :: _, g, (a, rest), ⟨⟨o, ho, tr, w, p⟩, h⟩, x, m => by
     have ⟨g, g'⟩ := Ctx.goes_cons.1 g
     rcases List.mem_cons.1 m with rfl | m
@@ -183,24 +186,28 @@ theorem Env.portable {bases : List Res} {k : Kernel} : {Γ : Ctx} → (g : Γ.go
       exact ⟨o, ho, w, Thing.portable_of g tr⟩
     · exact portable g' rest h x m
 
-theorem unwatch_safe {epoll : UInt32} : (l : List Handle) → {k : Kernel} → (∃ e, k epoll = some e ∧ e.phase = .epoll) → (l.map (·.fd)).Nodup →
+theorem unwatch_safe {epoll : Option UInt32} : (l : List Handle) → {k : Kernel} → (∀ fd, epoll = some fd → ∃ e, k fd = some e ∧ e.phase = .epoll) → (l.map (·.fd)).Nodup →
     (∀ h ∈ l, ∃ o, k h.fd = some o ∧ o.watched = h.known ∧ o.phase.portable = true) →
     (unwatch epoll l).safe k fun good k' => good = true →
       (∀ fd ∈ l.map (·.fd), ∀ o, k fd = some o → k' fd = some { o with watched := false }) ∧ ∀ fd, fd ∉ l.map (·.fd) → k' fd = k fd
   | [], _, _, _, _ => fun _ => ⟨fun _ m => (nomatch m), fun _ _ => rfl⟩
-  | h :: l, k, ⟨e, he, ep⟩, once, all => by
+  | h :: l, k, kind, once, all => by
     obtain ⟨o, ho, w, p⟩ := all h (.head _)
     simp only [List.map_cons, List.nodup_cons] at once
     have others {h'} (m : h' ∈ l) : h'.fd ≠ h.fd := fun q => once.1 (q ▸ List.mem_map_of_mem m)
     unfold unwatch
     split
     · next known =>
+      split
+      case h_2 => exact fun e => by cases e
+      next epoll =>
+      obtain ⟨e, he, ep⟩ := kind epoll rfl
       have ne : epoll ≠ h.fd := by rintro rfl; rw [he] at ho; cases ho; simp [ep, Phase.portable] at p
       refine ⟨by simp [may.eq_def, Kernel.is, he, ep, ho, w, known], fun _ k₁ q => ?_, fun _ q => by cases q⟩
       simp only [after.eq_def, Option.some.injEq] at q
       have same {fd} (n : fd ≠ h.fd) : k₁ fd = k fd := by subst q; simp [Kernel.change, Kernel.set, n]
       have mine : k₁ h.fd = some { o with watched := false } := by subst q; simp [Kernel.change, Kernel.set, ho]
-      refine Talk.safe_mono (unwatch_safe l ⟨e, (same ne).trans he, ep⟩ once.2 fun h' m => by rw [same (others m)]; exact all h' (.tail _ m)) fun good k' g good_ => ?_
+      refine Talk.safe_mono (unwatch_safe l (fun _ q => by cases q; exact ⟨e, (same ne).trans he, ep⟩) once.2 fun h' m => by rw [same (others m)]; exact all h' (.tail _ m)) fun good k' g good_ => ?_
       have g := g good_
       refine ⟨fun fd m o' ho' => ?_, fun fd n => ?_⟩
       · rcases List.mem_cons.1 m with rfl | m
@@ -210,7 +217,7 @@ theorem unwatch_safe {epoll : UInt32} : (l : List Handle) → {k : Kernel} → (
       · simp only [List.map_cons, List.mem_cons, not_or] at n
         rw [g.2 _ n.2, same n.1]
     · next known =>
-      refine Talk.safe_mono (unwatch_safe l ⟨e, he, ep⟩ once.2 fun h' m => all h' (.tail _ m)) fun good k' g good_ => ?_
+      refine Talk.safe_mono (unwatch_safe l kind once.2 fun h' m => all h' (.tail _ m)) fun good k' g good_ => ?_
       have g := g good_
       refine ⟨fun fd m o' ho' => ?_, fun fd n => ?_⟩
       · rcases List.mem_cons.1 m with rfl | m

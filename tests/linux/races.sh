@@ -1,6 +1,6 @@
 #!/bin/sh
 # Looks for two threads that use the same memory without a lock, in `sys.c` and in the values of Lean that go from one to the other.
-# Needs the ThreadSanitizer of gcc (`libtsan`). It sees only what happens in this run. Then it checks that seven mistakes are noticed.
+# Needs the ThreadSanitizer of gcc (`libtsan`). It sees only what happens in this run. Then it checks that eight mistakes are noticed.
 cd "$(dirname "$0")/../.." || exit 1
 lean=$(realpath ".toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux" 2> /dev/null); [ -x "$lean/bin/lean" ] || lean=$(lean --print-prefix)
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
@@ -28,8 +28,9 @@ sed '/^lean_obj_res tsunagi_linux_post(/,/^}/{/lean_mark_mt(/d}' Tsunagi/Linux/s
 sed '/^lean_obj_res tsunagi_linux_post(/,/^}/{/pthread_mutex_/d}' Tsunagi/Linux/sys.c > "$d/unlockedbox.c"
 sed '/^static lean_object \*change(/,/^}/{/  mark(out)/d}' Tsunagi/Linux/sys.c > "$d/unmarkedcell.c"
 sed '/^static lean_object \*change(/,/^}/{/pthread_mutex_/d}' Tsunagi/Linux/sys.c > "$d/unlockedcell.c"
-sed '/^lean_obj_res tsunagi_linux_park_at(/,/^}/{/pthread_mutex_.*c->lock/d}' Tsunagi/Linux/sys.c > "$d/unlockedwait.c"
-for x in unmarked unlocked unmarkedbox unlockedbox unmarkedcell unlockedcell unlockedwait; do if cmp -s Tsunagi/Linux/sys.c "$d/$x.c"; then echo "FAIL $x is no mistake any more, see races.sh"; exit 1; fi; done
+sed '/^lean_obj_res tsunagi_linux_rest(/,/^}/{/pthread_mutex_.*c->lock/d}' Tsunagi/Linux/sys.c > "$d/unlockedrest.c"
+sed '/^lean_obj_res tsunagi_linux_rest(/,/^}/{/pthread_mutex_.*m->waiting/d}' Tsunagi/Linux/sys.c > "$d/unlockedwait.c"
+for x in unmarked unlocked unmarkedbox unlockedbox unmarkedcell unlockedcell unlockedwait unlockedrest; do if cmp -s Tsunagi/Linux/sys.c "$d/$x.c"; then echo "FAIL $x is no mistake any more, see races.sh"; exit 1; fi; done
 try() { # NAME SYS.C SECONDS
   cc -g -O1 -w -fsanitize=thread "-I$lean/include" -o "$d/$1" "$d/Races.c" "$2" "$d/keep.o" -Wl,--wrap=mi_free,--wrap=mi_free_size "-L$lean/lib/lean" "-L$lean/lib" \
     -Wl,--start-group -lStd -lInit -lleanrt -lcadical -l:libc++.a -l:libc++abi.a -l:libunwind.a -l:libgmp.a -l:libuv.a -l:libssl.a -l:libcrypto.a -Wl,--end-group -ldl -lrt -lm -Wl,--gc-sections > "$d/$1.cc" 2>&1 || { echo "FAIL cc"; head -20 "$d/$1.cc"; return 2; }
@@ -39,13 +40,13 @@ try() { # NAME SYS.C SECONDS
 try good Tsunagi/Linux/sys.c 60 & a=$!; try unmarked "$d/unmarked.c" 15 & b=$!; try unlocked "$d/unlocked.c" 15 & c=$!
 try unmarkedbox "$d/unmarkedbox.c" 15 & e=$!; try unlockedbox "$d/unlockedbox.c" 15 & f=$!
 wait $b; b=$?; wait $c; c=$?; wait $e; e=$?; wait $f; f=$?
-try unmarkedcell "$d/unmarkedcell.c" 15 & g=$!; try unlockedcell "$d/unlockedcell.c" 15 & h=$!; try unlockedwait "$d/unlockedwait.c" 15 & i=$!
-wait $g; g=$?; wait $h; h=$?; wait $i; i=$?
+try unmarkedcell "$d/unmarkedcell.c" 15 & g=$!; try unlockedcell "$d/unlockedcell.c" 15 & h=$!; try unlockedwait "$d/unlockedwait.c" 15 & i=$!; try unlockedrest "$d/unlockedrest.c" 15 & j=$!
+wait $g; g=$?; wait $h; h=$?; wait $i; i=$?; wait $j; j=$?
 bad=0
 wait $a || { bad=1; echo "FAIL a race"; head -60 "$d/good.log"; cat "$d/good.cc" | head -20; }
 grep answers "$d/good.log"
 # A race, a wrong answer, a crash, or answers that never come: all of these are noticed.
-for x in "$b unmarked" "$c unlocked" "$e unmarkedbox" "$f unlockedbox" "$g unmarkedcell" "$h unlockedcell" "$i unlockedwait"; do
+for x in "$b unmarked" "$c unlocked" "$e unmarkedbox" "$f unlockedbox" "$g unmarkedcell" "$h unlockedcell" "$i unlockedwait" "$j unlockedrest"; do
   r=${x% *}
   case $r in 0) echo "FAIL ${x#* } was not noticed"; bad=1;; 2) echo "FAIL ${x#* }"; cat "$d/${x#* }.cc" | head -20; bad=1;; *) echo "${x#* }: noticed, status $r";; esac
 done

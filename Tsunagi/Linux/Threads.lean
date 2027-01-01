@@ -21,17 +21,17 @@ def Step (k g k' g' : Kernel) : Prop :=
 
 /-- What a call puts into the line between the threads. -/
 def Call.gives : {α : Type} → Call α → List (UInt32 × Open)
-  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => Carried.opens what
+  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.rest _ _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => Carried.opens what
   | _, _ => []
 /-- What comes out of it with an answer. -/
 def Call.takes : {α : Type} → Call α → α → List (UInt32 × Open)
-  | _, @Call.nextJob _ _ _ _ _ _ _, job => Carried.opens job
+  | _, @Call.nextJob _ _ _ _ _ _, job => Carried.opens job
   | _, @Call.reports .., l | _, @Call.endBox .., l => l.flatMap Carried.opens
   | _, @Call.poll .., letter => Carried.opens letter
   | _, _, _ => []
 /-- Whether a call is about the line at all. What did not get into an inbox never lay there. -/
 def Call.lines : {α : Type} → Call α → α → Option Bool
-  | _, @Call.hand .., _ | _, @Call.report .., _ | _, @Call.park .., _ | _, @Call.parkAt .., _ => some true
+  | _, @Call.hand .., _ | _, @Call.report .., _ | _, @Call.rest .., _ => some true
   | _, @Call.nextJob .., _ | _, @Call.reports .., _ | _, @Call.poll .., _ | _, @Call.endBox .., _ => some false
   | _, @Call.post .., n => if n == 0 then some true else none
   | _, _, _ => none
@@ -51,6 +51,11 @@ theorem fits_within (h : k.within g) {l : List (UInt32 × Open)} (m : k.fitsAll 
 theorem may_within {α : Type} (c : Call α) (h : k.within g) (m : may k c = true) : may g c = true := by
   cases c <;> first
     | (simp only [may.eq_def] at m ⊢; exact fits_within h m)
+    -- A task that rests: what it waits for goes with it.
+    | (rename_i fd _ box _ what; simp only [may.eq_def, Bool.and_eq_true] at m ⊢
+       refine ⟨⟨fits_within h m.1.1, ?_⟩, ?_⟩
+       · cases fd <;> simp only [Option.all_none, Option.all_some, Bool.and_eq_true] at m ⊢; exact ⟨is_within h m.1.2.1, m.1.2.2⟩
+       · cases box <;> simp only [Option.all_none, Option.all_some, Bool.and_eq_true] at m ⊢; exact ⟨is_within h m.2.1, m.2.2⟩)
     -- Starting a program: its errors can go to a pipe of ours, or not.
     | (rename_i errors; cases errors <;> simp only [may.eq_def, Bool.and_eq_true, Option.all_none, Option.all_some] at m ⊢
        · exact ⟨⟨⟨m.1.1.1, is_within h m.1.1.2⟩, is_within h m.1.2⟩, m.2⟩
@@ -119,7 +124,7 @@ theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.wit
     split at e <;> cases e
     rename_i q; simp only [q, ite_true]
     exact ⟨_, rfl, .change h (mine m)⟩
-  case hand | report | nextJob | reports | park | parkAt | poll | endBox => simp [Call.lines] at own
+  case hand | report | nextJob | reports | rest | poll | endBox => simp [Call.lines] at own
   case post =>
     have no : (a == 0) = false := by cases q : a == 0 <;> simp [Call.lines, q] at own ⊢
     simp only [after.eq_def, no, Bool.false_eq_true, ite_false, Option.some.injEq] at e ⊢; subst e
@@ -408,6 +413,9 @@ theorem Apart.next {l l' : Nat → Side} {line line' : List (UInt32 × Open)} {g
     case post =>
       have yes : (a == 0) = true := by cases q : a == 0 <;> simp [q] at own ⊢
       simp only [after.eq_def, yes, ite_true, Option.some.injEq] at e'; subst e'; exact h.give i (by simpa only [may.eq_def] using s.1) s'
+    case rest =>
+      have m := s.1; simp only [may.eq_def, Bool.and_eq_true] at m
+      simp only [after.eq_def, Option.some.injEq] at e'; subst e'; exact h.give i m.1.1 s'
     all_goals
       (simp only [after.eq_def, Option.some.injEq] at e'; subst e'; exact h.give i (by simpa only [may.eq_def] using s.1) s')
   | take i c next a k' rest q own p e' =>
