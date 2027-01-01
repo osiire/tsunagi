@@ -676,7 +676,7 @@ lean_obj_res tsunagi_linux_thread(lean_obj_arg f) {
   lean_mark_mt(f);
   pthread_attr_init(&how);
   pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
-  pthread_attr_setstacksize(&how, 8 << 20); // as much as the first one has mostly
+  pthread_attr_setstacksize(&how, 1ul << 30); // as much as the one of `main`, so that it does not matter where something runs. Only what is used of it takes memory
   sigfillset(&all);
   pthread_sigmask(SIG_SETMASK, &all, &before);
   if (!mine) first_mask = before;

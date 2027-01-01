@@ -4,6 +4,8 @@ import build, os, select, socket, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); failed = 0; EACH = 12
 PROGRAM = '''/-- Takes about `n` tenths of a second. -/
 def spin (n : Nat) : Nat := n.fold (init := 1) fun _ _ a => (30000000 : Nat).fold (init := a) fun i _ a => (a * 31 + i) % 1000003
+/-- Goes as deep as `n`, and so needs some 100 bytes of the stack for each. -/
+def deep : Nat → List Nat → Nat | 0, _ => 0 | n + 1, l => match l with | [] => 1 + deep n [n] | x :: _ => (x + deep n []) % 1000003
 tsu threads 4
 tsu queue letters of nat most 5
 tsu queue clients of connection most 200
@@ -11,10 +13,12 @@ tsu cell news : nat := 0
 tsu update more -> ok of news := ok (news + 1)
 tsu updateWhen heard (seen : nat) -> ok (n : nat) reads news := if news > seen then ok news else wait
 tsu function zero -> ok (n : nat) := ok 0
-tsu function kind (data : bytes) -> echo | slowly | round | ticks | letters | cell | hog | tell | other := match ((String.fromUTF8? data).getD "").trimAscii.toString with
-  | "echo" => echo | "round" => round | "slowly" => slowly | "ticks" => ticks | "letters" => letters | "cell" => cell | "hog" => hog | "tell" => tell | _ => other
+tsu function kind (data : bytes) -> echo | deep | slowly | round | ticks | letters | cell | hog | tell | other := match ((String.fromUTF8? data).getD "").trimAscii.toString with
+  | "echo" => echo | "round" => round | "slowly" => slowly | "deep" => deep | "ticks" => ticks | "letters" => letters | "cell" => cell | "hog" => hog | "tell" => tell | _ => other
 tsu function heavy (tenths : nat) -> ok (n : nat) := ok (spin tenths)
 tsu function line (n : nat) -> ok (data : bytes) := ok s!"{n % 10}\\n".toUTF8
+/-- With `data`, or Lean would calculate it before `main` begins, with another stack. -/
+tsu function deepDown (data : bytes) -> ok (data : bytes) := ok s!"{deep (2000000 + data.size) []}".toUTF8
 tsu part hog -> never
   heavy tenths=10
   finish
@@ -88,6 +92,9 @@ tsu part client (conn : connection) -> never
     | cell => cell
     | hog => hog.spawn; hog.spawn; hog.spawn; net.close; finish
     | tell => more; net.close; finish
+    | deep => deepDown; net.sendAll seconds=5
+        | failed => close it=conn; finish
+        | done => net.close; finish
     | slowly => net.close; more; hog
     | other => net.close; finish
 /-- The listener too is in whichever thread has time. -/
@@ -138,6 +145,7 @@ with tempfile.TemporaryDirectory() as d:
     try:
         build.listens(PORT, p)
         def open_(): return len(os.listdir(f"/proc/{p.pid}/fd"))
+        c = client(b"deep"); got = c.recv(99); c.close(); check("the stack is as large as that of `main`", got.isdigit(), (got, p.poll()))
         before = open_()
         echo, ticks, letters, cell = ([client(k) for _ in range(EACH)] for k in (b"echo", b"ticks", b"letters", b"cell"))
         time.sleep(.3)
