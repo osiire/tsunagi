@@ -53,10 +53,10 @@ tsu function say (name : bytes, rest : bytes, data : bytes) -> ok (rest : bytes)
   let (lines, rest) := linesOf (rest ++ data)
   if rest.size > 2000 || lines.any (·.size > 2000) then tooLong log
   else ok rest (lines.foldl (fun l line => l.add (name ++ ": ".toUTF8 ++ line ++ "\n".toUTF8)) log)
-/-- what a client has not got yet; `missed`: it was so slow that a part is gone -/
-tsu function unseen (seen : nat) -> some (data : bytes, seen : nat) | none | missed reads log :=
+/-- what a client has not got yet, as soon as there is something; `missed`: it was so slow that a part is gone -/
+tsu updateWhenBy unseen (seen : nat) -> some (data : bytes, seen : nat) | missed reads log :=
   if seen < log.first then missed
-  else if seen ≥ log.next then none
+  else if seen ≥ log.next then wait
   else let (data, n) := log.from seen; some data n
 
 tsu part readName (conn : connection) -> ok (conn : connection, name : bytes, rest : bytes) | gone (conn : handle)
@@ -76,20 +76,16 @@ tsu part talk (conn : connection, name : bytes, rest : bytes, seen : nat) -> ove
   repeat
     say
       | tooLong => return over
-    tell key=0
     repeat
-      -- To look and then to wait is safe: no other task runs in between.
-      unseen
-        | missed => return over
+      -- Until there is something for the client or from it.
+      after seconds=3600
+      unseen.orRead
+        | missed | late | err => return over
         | some =>
           net.sendAll seconds=10
             | failed => return over
           continue
-        | none =>
-          after seconds=3600
-          waitReadOrTold key=0
-            | told => continue
-            | timeout | err => return over
+        | ready =>
           receive most=4096
             | again => continue
             | eof | err => return over
@@ -104,9 +100,7 @@ tsu main
     | gone => close it=conn; finish
   now
   announce what=" is here"
-  tell key=0
   talk
   close it=conn
   announce what=" has left"
-  tell key=0
   finish

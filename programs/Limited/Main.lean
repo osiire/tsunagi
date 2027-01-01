@@ -8,8 +8,6 @@ was over. Two tasks: one feeds the program, the other reads from it, so neither 
 public section
 open Tsunagi
 
-tsu pool toChild of output most 1
-
 tsu function readArguments (arguments : texts) -> ok (seconds : nat, program : text, arguments : texts) | bad :=
   match arguments with
   | s :: program :: rest => match s.toNat? with | some n => ok n program rest | none => bad
@@ -17,14 +15,8 @@ tsu function readArguments (arguments : texts) -> ok (seconds : nat, program : t
 tsu function tooLong -> ok (status : nat) := ok 124
 tsu function statusFor (status : nat) -> ok (status : nat) := ok (if status < 256 then status else 128 + (status - 256))
 /-- Gives our input to the program. When one side has ended, the other is closed. -/
-tsu part feed -> done
+tsu part feed (out : output) -> done
   after seconds=1000000000
-  repeat
-    toChild.take it=out key=0
-      | none => waitTold key=0
-          | told => continue
-          | timeout => return done
-    break
   openInput
     | err => close it=out; return done
   repeat
@@ -63,13 +55,10 @@ tsu main (outside : outside)
     | bad => print text="limited SECONDS PROGRAM [ARGUMENT...]\n"; exit status=125
   findProgram name=program
     | missing => print text="there is no such program\n"; exit status=127
-  feed.spawn
   start
     | missing => print text="there is no such program\n"; exit status=127
     | err => reasonText; print; print text="\n"; exit status=126
-  toChild.put it=toChild key=0
-    | full => close it=toChild
-  tell key=0
+  feed.spawn out=toChild
   after
   repeat
     waitRead conn=fromChild

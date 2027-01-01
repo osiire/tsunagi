@@ -80,9 +80,10 @@ tsu cell running : Nat := 0
 tsu cell ending : Bool := false
 
 tsu function begin_ -> ok | no reads ending writes running := if ending then no running else ok (running + 1)
-tsu function end_ -> ok (key : nat) writes running := ok 0x7363686564 (running - 1)
-tsu function endNow -> ok (key : nat) writes ending := ok 0x7363686564 true
-tsu function anybody -> yes (jobs : nat) | no reads running := if running == 0 then no else yes running
+tsu function end_ -> ok writes running := ok (running - 1)
+tsu function endNow -> ok writes ending := ok true
+tsu updateWhenBy nobody -> ok reads running := if running == 0 then ok else wait
+tsu function stillRunning -> ok (jobs : nat) reads running := ok running
 
 tsu function firstTime (plan : Plan, milliseconds : nat) -> ok (next : text) := ok (match plan.next milliseconds with
   | some moment => s!"{log.stampOf (moment / 1000)}Z"
@@ -96,11 +97,9 @@ tsu log done info "done" (job : text, milliseconds : nat, late : nat)
 tsu part drain (seconds : nat) -> done | late (jobs : nat)
   endNow
   after
-  repeat
-    anybody
-      | no => return done
-    waitTold
-      | timeout => return late
+  nobody
+    | late => stillRunning; return late
+  return done
 
 /-- `tsu schedule nightly at "0 3 * * * +09:00"`, with a block below it, is a job: what is in the block is done whenever a time of the plan comes. `nightly.keep` does that for ever, so give it a task of its own, with `nightly.keep.spawn`. `nightly.runNow` has it done at once, and `nightly.work` is the block as a part. In place of the text there can be a `schedule.Plan`, such as one from the settings: `tsu schedule nightly (config : Config) at config.nightly`. What stands in the brackets the block can use too, and `keep` and `work` need it. -/
 syntax (name := tsuSchedule) (docComment)? "tsu " &"schedule " ident (ppSpace Core.tsuCtx)? " at " term:max ppLine Core.tsuBlock : command
@@ -116,8 +115,6 @@ macro_rules
     let named (s : Name) := mkIdentFrom x (x.getId ++ s)
     let whole := ((← Macro.getCurrNamespace) ++ x.getId).toString (escape := false)
     let name := Syntax.mkStrLit whole
-    -- The same key for two jobs only means that one of them looks once more.
-    let key := Syntax.mkNumLit (toString (2 ^ 49 + whole.hash.toNat % 2 ^ 48))
     let statements := match b with
       | `(Core.tsuBlock| $[$s]*) => s
       | _ => b.raw[0].getSepArgs.map (⟨·⟩)
@@ -132,6 +129,7 @@ macro_rules
     `(/-- Whether somebody has said `runNow`. -/
       tsu cell $asked:ident : Bool := false
       tsu function $(named `ask):ident -> ok writes $asked:ident := ok true
+      tsu updateWhenBy $(named `isAsked):ident -> ok reads $asked:ident := if $asked:ident then ok else wait
       tsu function $(named `look):ident (plan : Tsunagi.schedule.Plan, last : nat, milliseconds : nat) -> run (last : nat, late : nat) | wait (last : nat, milliseconds : nat) writes $asked:ident :=
         if $asked:ident then run last 0 false else
         match Tsunagi.schedule.Plan.step plan last milliseconds with
@@ -144,7 +142,6 @@ macro_rules
       /-- has `keep` do the job at once, or once more when it is over if it is being done. Its times stay as they are -/
       tsu part $(named `runNow):ident -> ok
         $(named `ask):ident
-        Tsunagi.tell key=$key:num
         return ok
       /-- does the job at its times, as long as the program runs. It is for a task of its own -/
       tsu part $(named `keep):ident $[$needs]? -> never
@@ -158,8 +155,8 @@ macro_rules
           $(named `look):ident plan=thePlan last=lastTime milliseconds=clockNow late=lateBy
             | wait =>
               Tsunagi.afterMilliseconds milliseconds=clockNow deadline=nextLook
-              Tsunagi.waitTold key=$key:num deadline=nextLook
-                | told | timeout => continue
+              $(named `isAsked):ident deadline=nextLook
+                | ok | late => continue
           Tsunagi.schedule.begin_
             | no =>
               Tsunagi.after seconds=60 deadline=nextLook
@@ -169,8 +166,7 @@ macro_rules
           Tsunagi.now began=begunAt
           $(named `work):ident
           Tsunagi.elapsed began=begunAt milliseconds=tookSo
-          Tsunagi.schedule.end_ key=endKey
-          Tsunagi.tell key=endKey
+          Tsunagi.schedule.end_
           Tsunagi.schedule.done job=$name:str milliseconds=tookSo late=lateBy)
 
 end schedule

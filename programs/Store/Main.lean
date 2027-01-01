@@ -46,11 +46,11 @@ tsu cell live : nat := 0
 
 tsu function begin (data : bytes) -> ok (place : nat) writes table, live :=
   let (t, place) := readRecords data; ok place t (fresh t).size
-/-- All that waits, and the number of the last change in it. -/
-tsu function gathered -> some (bytes : bytes, last : nat) | none reads asked writes queue :=
-  if queue.isEmpty then none queue else some queue asked .empty
+/-- All that waits, and the number of the last change in it. If nothing does, it sleeps until there is something. -/
+tsu updateWhen gathered -> ok (bytes : bytes, last : nat) of queue reads asked :=
+  if queue.isEmpty then wait else ok queue asked .empty
 tsu function isOnDisk (last : nat) -> ok writes kept := ok last
-tsu function hasDisk (ticket : nat) -> yes | no reads kept := if ticket ≤ kept then yes else no
+tsu updateWhen hasDisk (ticket : nat) -> ok reads kept := if ticket ≤ kept then ok else wait
 tsu function ends (place : nat, bytes : bytes) -> ok (place : nat) := ok (place + bytes.size)
 /-- Whether most of the file is old. Then `data` is what counts. -/
 tsu function tooOld (place : nat) -> yes (data : bytes) | no reads table writes live :=
@@ -104,17 +104,12 @@ tsu part keep (place : nat) -> failed (why : reason)
     | err => close it=data; close it=file; return failed
   repeat
     gathered
-      | none =>
-        after seconds=3600
-        waitTold key=1
-          | told | timeout => continue
     writeAt data=file place=place
       | err => close it=data; close it=file; return failed
     dataToDisk data=file
       | err => close it=data; close it=file; return failed
     ends
     isOnDisk
-    tell key=2
     tooOld data=bytes
       | no => continue
     close it=file
@@ -132,14 +127,7 @@ tsu part talk (conn : connection) -> over (conn : handle)
       | eof | failed => return over
     doLines
       | bad => return over
-    tell key=1
-    repeat
-      hasDisk
-        | yes => break
-        | no =>
-          after seconds=60
-          waitTold key=2
-            | told | timeout => continue
+    hasDisk
     net.sendAll data=answer seconds=10
       | failed => return over
 
