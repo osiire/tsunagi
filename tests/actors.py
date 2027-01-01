@@ -372,24 +372,19 @@ tsu part brief -> never
   sleepUntil
   print text="end\\n"
   finish
-tsu function servedText -> ok (answer : bytes) := ok "served".toUTF8
--- Who serves goes on, whoever has begun it.
+-- Also who serves, and the clients, are over with `main`.
 tsu part server (port : nat) -> never
   net.listenOn
     | failed => exit status=3
   serve most=5
     | err => close it=socket; exit status=4
-  afterMilliseconds milliseconds=200
+  after seconds=60
   sleepUntil
-  servedText
-  net.sendAll data=answer seconds=5
-    | failed => close it=conn; finish
   close it=conn
-  exit status=0
+  finish
 tsu part served (port : nat) -> never
   server.spawn
-  sleeper.spawn
-  afterMilliseconds milliseconds=100
+  afterMilliseconds milliseconds=600
   sleepUntil
   finish
 -- Two tasks of the first thread: what ends the program stays there.
@@ -481,7 +476,7 @@ with tempfile.TemporaryDirectory() as d:
                 except ConnectionRefusedError: time.sleep(.01)
         begun = time.monotonic(); p = begin("idle"); conns = [connect() for _ in range(12)]; ends("idle", p, begun, "40\n", most=5)
         for c in conns: c.close()
-        begun = time.monotonic(); p = begin("served"); time.sleep(.3); c = connect(); got = c.recv(99); ends("served", p, begun); check("who serves goes on without `main`", got == b"served", got)
+        begun = time.monotonic(); p = begin("served"); c = connect(); got = c.recv(99); ends("served", p, begun, least=.5, most=3); check("who serves is over with `main`", got == b"", got); c.close()
         begun = time.monotonic(); p = begin("session"); c = connect(); got = b""
         while x := c.recv(65536): got += x
         check("a connection goes along", got == b"".join(b"%d\n" % n for n in range(1, 201)), got); ends("session", p, begun)

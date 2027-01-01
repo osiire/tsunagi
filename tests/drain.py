@@ -31,6 +31,10 @@ tsu part client (conn : connection) -> done
       | over => return done
 end app
 tsu use app as safeApp with http as https, connection as served
+tsu part rest -> never
+  repeat
+    after seconds=3600
+    sleepUntil
 tsu part stopper -> never
   http.untilStopped
     | failed => exit status=9
@@ -47,7 +51,7 @@ tsu main
   print text="ready\\n"
 """ % PORT
 SERVE = """  serveOrTold most=50 key=7
-    | told => close it=socket; print text="closed\\n"; finish
+    | told => close it=socket; print text="closed\\n"; rest
     | err => close it=socket; exit status=1
 """
 PROGRAM += SERVE + "  app.client\n  finish\n" if not TLS else """  loadFile name=".cert" data=certificate

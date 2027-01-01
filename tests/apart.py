@@ -265,7 +265,7 @@ if __name__ == "__main__":
             say([p.wait(5) for p in ps] == [-15, -15], "a signal ends all, also while a thread works"); t.join()
         finally:
             for p in ps: p.kill()
-        # Nobody waits for it, but the program does not end before it is done.
+        # Nobody waits for it, and it is done all the same.
         ok, text = build.build(d, "end", """tsu function fill -> ok (data : bytes) := ok ⟨Array.replicate 3000000 7⟩
 tsu part store -> done apart
   after seconds=1
@@ -276,8 +276,10 @@ tsu part store -> done apart
 tsu main
   store.begin
   store.forget
+  after seconds=4
+  sleepUntil
   finish
 """)
         if ok: subprocess.run([d + "/end"], cwd=d, timeout=20)
-        say(ok and os.path.getsize(d + "/.end") == 3000000, "what was forgotten is done before the end" + ("" if ok else text[-600:]))
+        say(ok and os.path.getsize(d + "/.end") == 3000000, "what was forgotten is done" + ("" if ok else text[-600:]))
     sys.exit(failed > 0)

@@ -335,14 +335,20 @@ When a program is replaced by a new one, nobody should lose an answer:
       ending.spawn
       ...
       serveOrTold most=100 key=9
-        | told => close it=socket; finish
+        | told =>
+          close it=socket
+          -- `ending` ends the program.
+          repeat
+            after seconds=3600
+            sleepUntil
         | err => close it=socket; exit status=1
 
 - `http.untilStopped` waits for SIGTERM or Ctrl-C. `tell` with the key of `serveOrTold` closes the door: the key is a number of your choice.
 - `http.drain` lets those go who have no request, and those who listen in `http.waitTold`, which is `over` then. A browser with an `EventSource` connects again by itself. All others get their answer. Who has connected and asked nothing yet has one more second.
 - `late` comes after `seconds`, with how many `tasks` are still there. Docker kills ten seconds after SIGTERM, if nobody has told it otherwise, and systemd after 90. So take less.
 - With `http` and `https` in one program, say `https.retire` and then `http.drain`.
-- A program with a log ends with `log.exit`, in `ending`. There `main` must not `finish` at `told`: the program would be over with the last answer, before its last lines are written. Let it sleep until `ending` is done, as `../programs/Staff/Main.lean` does.
+- `main` must not `finish` at `told`: the program would be over at once, with all who wait for an answer.
+- A program with a log ends with `log.exit`, in `ending`, as in `../programs/Staff/Main.lean`.
 - Who connects in the moment in which the door closes can be cut off. Only a balancer that sends nobody any more before it stops the program can prevent that.
 
 `../programs/Staff/Main.lean` does this, and so do the memos and the calendars.
