@@ -1,0 +1,45 @@
+name = "spike"
+[[require]]
+name = "programs"
+path = "/home/osiire/projs/tsunagi-ownership/programs"
+[[lean_lib]]
+name = "OwnWork"
+[[lean_lib]]
+name = "Emit"
+[[lean_exe]]
+name = "leanside"
+root = "LeanSide"
+[[lean_lib]]
+name = "RestProg"
+[[lean_lib]]
+name = "HttpProg"
+[[lean_lib]]
+name = "OwnStd"
+[[lean_lib]]
+name = "Steps"
+[[lean_exe]]
+name = "resttoday"
+root = "RestProg"
+[[lean_exe]]
+name = "httptoday"
+root = "HttpProg"
+[[lean_lib]]
+name = "Owners"
+[[lean_lib]]
+name = "OwnTry"
+[[lean_exe]]
+name = "gzside"
+root = "GzSide"
+[[lean_lib]]
+name = "StoreNoMain"
+[[lean_exe]]
+name = "setcost"
+root = "SetCost"
+[[lean_lib]]
+name = "Give"
+[[lean_exe]]
+name = "gzsidemany"
+root = "GzSideMany"
+[[lean_exe]]
+name = "tryside"
+root = "TrySide"

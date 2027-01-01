@@ -1,0 +1,2 @@
+cd ~/.cache/tsunagi-ownership; for n in "$@"; do taskset -c 24 ./$n >/dev/null 2>&1 & p=$!; sleep .4; taskset -c 28-31 ./load 18391 /plain 64 3 4 > l.txt & l=$!; sleep .6; a=($(awk '{print $14,$15}' /proc/$p/stat)); sleep 2; b=($(awk '{print $14,$15}' /proc/$p/stat)); wait $l; r=$(cut -d' ' -f1 l.txt); kill $p; wait $p 2>/dev/null
+echo "$n $r/s: outside the kernel $(echo "scale=2; (${b[0]}-${a[0]})*10000/2/$r" | bc) us, inside $(echo "scale=2; (${b[1]}-${a[1]})*10000/2/$r" | bc) us"; sleep .2; done

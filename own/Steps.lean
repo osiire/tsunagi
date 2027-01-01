@@ -1,0 +1,302 @@
+import Emit
+import OwnStd
+import Tsunagi.Syntax
+open Lean Tsunagi Core
+/-! Writes the steps of a `tsu` program as C: one function with a label for each node, and one struct for a task. Parts cannot call themselves, so each has one place for what it holds. What is alive at each node is known here, and only that is kept while a task waits. -/
+namespace Own
+instance : Inhabited Ty := ⟨.val .nat⟩
+instance : Inhabited Sig := ⟨⟨[], []⟩⟩
+
+structure Node where
+  part : Nat
+  i : Nat
+  n : RawNode
+  sig : Sig
+  Γ : Ctx
+  deriving Inhabited
+inductive Goal | node (i : Nat) | exit (o : String) deriving BEq, Inhabited
+structure Body where
+  b : RawBody
+  nodes : Array Node
+  entry : Goal
+  /-- What is still needed at each node. -/
+  live : Array (List String) := #[]
+  /-- Where a way leads back to. -/
+  back : Array Bool := #[]
+  deriving Inhabited
+structure FnOf where
+  lean : Name
+  reads : List Nat
+  writes : List Nat
+  manner : Manner
+  sig : Sig
+
+def goalOf (b : RawBody) (s : String) : Goal := if s.startsWith "exit." then .exit (s.drop 5).toString else .node (b.nodes.findIdx (·.name == s))
+def Node.named (n : Node) (x : String) : String := match n.n.args.lookup x with | some (.var y) => y | _ => x
+def Node.uses (n : Node) : List String := n.sig.needs.filterMap fun (x, _) => match n.n.args.lookup x with | some (.var y) => some y | none => some x | _ => none
+def Node.gives (n : Node) (o : String) : Ctx := ((n.sig.outs.lookup o).getD []).rename n.named
+def Node.goal (b : RawBody) (n : Node) (o : String) : Goal := goalOf b ((n.n.next.lookup o).getD "?")
+def Body.needs (b : Body) (live : Array (List String)) : Goal → List String | .node i => live.getD i [] | .exit o => ((b.b.outs.lookup o).getD []).map (·.1)
+/-- What is needed after this node, besides what it gives. -/
+def Body.after (b : Body) (live : Array (List String)) (n : Node) : List String :=
+  (n.sig.outs.flatMap fun (o, _) => let new := (n.gives o).map (·.1); (b.needs live (n.goal b.b o)).filter (!new.contains ·)).eraseDups
+def Body.flow (b : Body) : Body := Id.run do
+  let mut live : Array (List String) := b.nodes.map fun _ => []
+  let mut more := true
+  while more do
+    more := false
+    for n in b.nodes.reverse do
+      let new := (n.uses ++ b.after live n).eraseDups
+      if new.length != live[n.i]!.length then live := live.set! n.i new; more := true
+  -- 0: not seen, 1: on the way, 2: done
+  let mut back : Array Bool := b.nodes.map fun _ => false
+  let mut seen : Array Nat := b.nodes.map fun _ => 0
+  let mut todo : List (Goal × Bool) := [(b.entry, false)]
+  while !todo.isEmpty do
+    let (g, done) := todo.head!; todo := todo.tail!
+    let .node i := g | continue
+    if done then seen := seen.set! i 2; continue
+    if seen[i]! == 1 then back := back.set! i true; continue
+    if seen[i]! == 2 then continue
+    seen := seen.set! i 1
+    let n := b.nodes[i]!
+    todo := n.sig.outs.map (fun (o, _) => (n.goal b.b o, false)) ++ (g, true) :: todo
+  return { b with live, back }
+
+structure World where
+  bodies : Array Body
+  fns : List (String × FnOf)
+  cells : List (String × String)
+  strings : Array String
+  slots : List (Nat × String × Bool) := []
+  out : String := ""
+  /-- Who calls a part: the part and the node. The number is what the task remembers. -/
+  calls : Array (Nat × Nat × Nat) := #[]
+  pcs : Nat := 0
+  resumes : String := ""
+abbrev M := StateT World (Except String)
+def w (s : String) : M Unit := modify fun t => { t with out := t.out ++ s }
+def isH : Ty → Bool | .res _ => true | _ => false
+def slot (p : Nat) (x : String) (t : Ty) : M String := do
+  let k := (p, x, isH t)
+  modify fun w => if w.slots.contains k then w else { w with slots := k :: w.slots }
+  return s!"t->{if isH t then "h" else "v"}{p}_{x}"
+def textOf (s : String) : M String := do let k := (← get).strings.size; modify fun t => { t with strings := t.strings.push s }; return s!"((V)&s{k})"
+def part? (x : String) : M (Option Nat) := return (← get).bodies.findIdx? (·.b.name == x)
+def label : Goal → Nat → String | .node i, p => s!"n{p}_{i}" | .exit o, p => s!"x{p}_{o}"
+
+/-- Goes on with outcome `o`. `vals`: what it gives, and the rest is what the node has got itself. -/
+def go (n : Node) (o : String) (vals : List (String × String) := []) : M Unit := do
+  let b := (← get).bodies[n.part]!
+  let g := n.goal b.b o; let live := b.needs b.live g
+  let some Δ := n.sig.outs.lookup o | throw s!"{n.n.op} has no {o}"
+  for (x, t) in Δ do
+    let y := n.named x
+    if live.contains y || isH t then w s!"{← slot n.part y t} = {(vals.lookup x).getD s!"a_{x}"}; "
+  match g with
+  | .node i => if b.back[i]! then w s!"goto b{n.part}_{i};\n" else w s!"goto {label g n.part};\n"
+  | _ => w s!"goto {label g n.part};\n"
+
+def load (n : Node) : M Unit := do
+  for (x, t) in n.sig.needs do
+    let e ← match n.n.args.lookup x with
+      | some (.nat k) => pure s!"N({k}ull)"
+      | some (.text s) => textOf s
+      | some (.var y) => slot n.part y t
+      | none => slot n.part x t
+    w s!"a_{x} = {e}; "
+/-- What the task owns while it waits at this node. -/
+def keep (p : Nat) (names : List String) (Γ : Ctx) : M Unit := do
+  for x in names do if let some t := Γ.lookup x then
+    if isH t then w s!"holdH(t, &{← slot p x t}); " else if t != .val .nat && t != .val .time then w s!"hold(t, &{← slot p x t}); "
+  w s!"keep{p}(t); letGo(t); "
+def pc (l : String) : M Nat := do let k := (← get).pcs + 1; modify fun t => { t with pcs := k, resumes := t.resumes ++ s!"case {k}: goto {l};\n" }; return k
+
+/-- The value `x` is one of the results of a function: which, and what is in it. -/
+partial def results (n : Node) (outs : List String) (x : String) (cells : String := "") : M Unit := do
+  match outs with
+  | [] => w "__builtin_unreachable();\n"
+  | [o] => one o x
+  | o :: rest => w s!"if (TAG({x}) == 0) \{ "; one o s!"FIELD({x}, 0)"; w "}\n"; w s!"\{ V {x}_ = FIELD({x}, 0); "; results n rest s!"{x}_" cells; w "}\n"
+where one (o : String) (x : String) : M Unit := do
+  let mut e := x; let mut vals := []
+  for (y, _) in ((n.sig.outs.lookup o).getD []).filter fun (y, t) => !isH t || y != "conn" do vals := (y, s!"FIELD({e}, 0)") :: vals; e := s!"FIELD({e}, 1)"
+  go n o vals
+
+def bits (l : List Nat) : Nat := (l.map fun i => 2 ^ (i % 64)).foldl (· ||| ·) 0
+def setCells (f : FnOf) (from_ : String) : M Unit := do
+  if f.writes.isEmpty then return
+  let mut e := from_
+  for c in f.writes do w s!"\{ V n = FIELD({e}, 0); if (n != c{c}.v) \{ setCell(&c{c}, n); changed |= {2 ^ (c % 64)}ull; } } "; e := s!"FIELD({e}, 1)"
+  w "if (changed) news(changed); "
+def callFn (f : FnOf) (needs : List String) : String :=
+  let l := needs.map (s!"a_{·}") ++ (f.reads ++ f.writes).map (s!"c{·}.v")
+  if l.isEmpty then s!"{fnName f.lean}()" else s!"w{fnName f.lean}((V[])\{{", ".intercalate l}})"
+
+def err : List (String × String) := [("why", "f_Own_reason(e)")]
+def op (n : Node) : M Unit := do
+  let name := n.n.op
+  let st ← get
+  let has (x : String) := n.sig.needs.any (·.1 == x)
+  let kind (x : String) := n.sig.needs.lookup x
+  let calls (c : String) := do w s!"if ({c}) \{ int e = errno; (void)e; "; go n "err" err; w "} "
+  let waitFd (want : Nat) := do
+    w s!"if (!isReady(a_conn.fd, {want})) \{ int e = watch(a_conn.fd); if (e && e != EPERM) \{ "; go n "err" err; w "}\n if (!e) { "
+    keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
+    let k ← pc s!"r{n.part}_{n.i}"
+    w s!"park(t, {k}, U(f_Own_msOf(a_deadline))); parkFd(t, a_conn.fd, {want}); return;\n r{n.part}_{n.i}: "; load n; w "if (why == LATE) { why = READY; "; go n "timeout"; w "} } }\n"; go n "ready"
+  -- A part.
+  if let some p ← part? name then
+    let b := st.bodies[p]!
+    for (x, t) in b.b.needs do w s!"{← slot p x t} = a_{x}; "
+    modify fun t => { t with calls := t.calls.push (p, n.part, n.i) }
+    w s!"t->ret{p} = {st.calls.size + 1}; goto {label b.entry p};\n"; return
+  if name.endsWith ".spawn" then if let some p ← part? (name.dropEnd 6).toString then
+    let b := st.bodies[p]!
+    let e ← match b.entry with | .node e => pure e | _ => throw "a part without nodes"
+    w "{ Task *o = t; Task *t = fresh(); (void)o; "
+    for (x, t) in b.b.needs do w s!"{← slot p x t} = a_{x}; {if isH t then "holdH" else "hold"}(t, &{← slot p x t}); "
+    w s!"letGo(t); t->pc = {← pc (label (.node e) p)}; t->ret{p} = 0; later(t, GO); }\n"; go n "ok"; return
+  -- A function of the program.
+  let (fname, reads) := if name.endsWith ".orRead" then ((name.dropEnd 7).toString, true) else (name, false)
+  if let some f := st.fns.lookup fname then
+    let fneeds := f.sig.needs.map (·.1)
+    let outs := f.sig.outs.map (·.1)
+    w "{ uint64_t changed = 0; (void)changed; "
+    match f.manner with
+    | .plain => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V x = FIELD(r, 0); "; results n outs "x"
+    | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V y = FIELD(r, 0); if (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
+    | .waits by_ =>
+      let fneeds := fneeds.filter (· != "deadline")
+      w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w "V x = FIELD(y, 0); "; results n (outs.filter (· != "late")) "x"; w "}\n"
+      if reads then w "if (isReady(a_conn.fd, 1)) { "; go n "ready"; w "} "
+      if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
+      keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
+      let k ← pc (label (.node n.i) n.part)
+      w s!"park(t, {k}, {if by_ then "U(f_Own_msOf(a_deadline))" else "NEVER"}); parkCells(t, {bits (f.reads ++ f.writes)}ull); "; if reads then w "parkFd(t, a_conn.fd, 1); "
+      w "return; "
+    w "}\n"; return
+  -- States and duties: only the types change.
+  if name.endsWith ".make" then
+    let v := n.sig.needs.find? (·.1 != "it")
+    match kind "it" with
+    | some (.res _) => if let some (x, _) := v then w s!"a_it.val = a_{x}; "
+                       go n "ok"
+    | _ => go n "ok" [("it", match v with | some (x, _) => s!"a_{x}" | none => "E")]
+    return
+  if name.endsWith ".open" then
+    match kind "it" with
+    | some (.res _) => w "{ V u = a_it.val; (void)u; a_it.val = E; "; go n "ok" (((n.sig.outs.lookup "ok").getD []).filterMap fun (x, t) => if isH t then none else some (x, "u")); w "}\n"
+    | _ => go n "ok" (((n.sig.outs.lookup "ok").getD []).map fun (x, _) => (x, "a_it"))
+    return
+  match name with
+  | "socket" => w "{ H a_socket = { opened(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), 0, E, E }; "; calls "a_socket.fd < 0"; go n "ok" [("socket", "a_socket")]; w "}\n"
+  | "reuse" => w "{ int one = 1, size = 131072; "; calls "setsockopt(a_socket.fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) | setsockopt(a_socket.fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size)"; go n "ok"; w "}\n"
+  | "bind" => w "if (U(a_port) >= 65536) { "; go n "err" [("why", "f_Own_impossible(N(0))")]; w "}\n{ struct sockaddr_in s = { .sin_family = AF_INET, .sin_port = htons((uint16_t)U(a_port)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }; "; calls "bind(a_socket.fd, (void *)&s, sizeof s)"; go n "ok"; w "}\n"
+  | "listen" => calls "fcntl(a_socket.fd, F_SETFL, O_NONBLOCK) || listen(a_socket.fd, U(a_queue) > 65535 ? 65535 : (int)U(a_queue))"; go n "ok"
+  | "accept" => w "if (fds[a_socket.fd].on && !fds[a_socket.fd].r) { "; go n "again"; w "}\n{ H c = { opened(accept4(a_socket.fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC)), 0, E, E }; if (c.fd < 0) { int e = errno; if (e == EAGAIN) fds[a_socket.fd].r = 0; if (f_Own_acceptAgain(e)) { "; go n "again"; w "} "; go n "err" err; w "} "; go n "ok" [("conn", "c")]; w "}\n"
+  | "receive" =>
+    w "{ V d = E; int e = 0; switch (pull(a_conn.fd, a_most, &d, &e)) { case 0: "; go n "got" [("data", "d")]; w "case 1: "; go n "eof"; w "case 2: "; go n "again"; w "default: "; go n "err" err; w "} }\n"
+  | "send" | "sendRest" =>
+    w s!"\{ int e = 0; switch (push(&a_conn, {if name == "send" then "a_data, 0" else "a_conn.rest, a_conn.from"}, &e)) \{ case 0: "; go n "done"; w "case 1: "; go n "part"; w "default: "; go n "err" err; w "} }\n"
+  | "waitRead" => waitFd 1
+  | "waitWrite" => waitFd 2
+  | "waitEither" => waitFd 3
+  | "sleepUntil" =>
+    w "{ uint64_t until = U(f_Own_msOf(a_deadline)); "; keep n.part st.bodies[n.part]!.live[n.i]! n.Γ; let k ← pc s!"r{n.part}_{n.i}"
+    w s!"if (until <= lastNow) \{ t->pc = {k}; later(t, LATE); } else park(t, {k}, until); return; }\n r{n.part}_{n.i}: why = READY; "; go n "ok"
+  | "after" => go n "ok" [("deadline", "f_Own_time(p_Nat_add(N(now()), p_Nat_mul(N(1000), a_seconds)))")]
+  | "afterMilliseconds" => go n "ok" [("deadline", "f_Own_time(p_Nat_add(N(now()), a_milliseconds))")]
+  | "now" => go n "ok" [("began", "f_Own_time(N(now()))")]
+  | "elapsed" => w "{ V o = N(now()); "; go n "ok" [(((n.sig.outs.lookup "ok").getD []).head!.1, "p_Nat_sub(o, f_Own_msOf(a_began))")]; w "}\n"
+  | "isOver" => w "if (U(f_Own_msOf(a_deadline)) <= now()) { "; go n "yes"; w "} "; go n "no"
+  | "clock" => go n "ok" [("seconds", "N(clockMs() / 1000)")]
+  | "clockMilliseconds" => go n "ok" [("milliseconds", "N(clockMs())")]
+  | "moment" => go n "ok" [("began", "f_Own_time(N(now()))"), ("milliseconds", "N(clockMs())")]
+  | "noDelay" => w "{ int one = 1; "; calls "setsockopt(a_conn.fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one)"; go n "ok"; w "}\n"
+  | "peerAddress" =>
+    w "{ struct sockaddr_in6 s; socklen_t k = sizeof s; "; calls "getpeername(a_conn.fd, (void *)&s, &k)"
+    w "V r; if (s.sin6_family == AF_INET) { struct sockaddr_in *q = (void *)&s; r = f_Own_four(ntohl(q->sin_addr.s_addr), ntohs(q->sin_port)); } else { uint64_t h[2]; memcpy(h, &s.sin6_addr, 16); r = f_Own_six(__builtin_bswap64(h[0]), __builtin_bswap64(h[1]), s.sin6_scope_id, ntohs(s.sin6_port)); } "
+    go n "ok" [(((n.sig.outs.lookup "ok").getD []).getLast!.1, "r")]; w "}\n"
+  | "endSending" => calls "shutdown(a_conn.fd, SHUT_WR)"; go n "ok"
+  | "close" => w "shut(a_it.fd); "; go n "closed"
+  | "join" => go n "ok" [("data", "p_String_append(a_first, a_second)")]
+  | "size" => go n "ok" [("size", "N(B(a_data)->size)")]
+  | "atMost" => w "if (a_number <= a_most) { "; go n "yes"; w "} "; go n "no"
+  | "reasonText" => go n "ok" [("text", "f_Own_reasonText(a_why)")]
+  | "print" => w "{ ssize_t k = write(2, B(a_text)->d, B(a_text)->size); (void)k; } "; go n "ok"
+  | "finish" => w "goto over;\n"
+  | "exit" => w "exit(U(a_status) > 255 ? 255 : (int)U(a_status));\n"
+  | _ => throw s!"there is no '{name}' yet{if has "x" then "" else ""}"
+
+def bodyOf (b : Body) (p : Nat) : M Unit := do
+  w s!"\n// {b.b.name}\n"
+  for n in b.nodes do
+    if b.back[n.i]! then
+      w s!"b{p}_{n.i}: if (tired()) \{ "; keep p b.live[n.i]! n.Γ; w s!"t->pc = {← pc (label (.node n.i) p)}; later(t, GO); return; }\n"
+    w s!"{label (.node n.i) p}: \{ // {n.n.op}\n"
+    for (x, t) in n.sig.needs do w s!"{if isH t then "H" else "V"} a_{x}; (void)a_{x}; "
+    load n; op n; w "}\n"
+
+def write' (bodies : Array Body) (fns : List (String × FnOf)) (cells : List (String × String)) : M String := do
+  for (b, p) in bodies.zipIdx do bodyOf b p
+  -- Back to who has called.
+  let calls := (← get).calls
+  for (b, p) in bodies.zipIdx do
+    for (o, Δ) in b.b.outs do
+      w s!"x{p}_{o}: switch (t->ret{p}) \{\n"
+      for ((c, q, i), k) in calls.zipIdx do if c == p then
+        w s!"case {k + 1}: \{ "
+        let n := bodies[q]!.nodes[i]!
+        let mut vals := []
+        for (x, t) in Δ do vals := (x, ← slot p x t) :: vals
+        go n o vals; w "}\n"
+      w "default: goto over;\n}\n"
+  let code := (← get).out; modify ({ · with out := "" })
+  -- What the callers still need.
+  for (_, p) in bodies.zipIdx do w s!"static void keep{p}(Task *t);\n"
+  for (_, p) in bodies.zipIdx do
+    w s!"static void keep{p}(Task *t) \{ switch (t->ret{p}) \{\n"
+    for ((c, q, i), k) in calls.zipIdx do if c == p then
+      let b := bodies[q]!; let n := b.nodes[i]!
+      w s!"case {k + 1}: "
+      for x in b.after b.live n do if let some t := n.Γ.lookup x then
+        if isH t then w s!"holdH(t, &{← slot q x t}); " else if t != .val .nat && t != .val .time then w s!"hold(t, &{← slot q x t}); "
+      w s!"keep{q}(t); break;\n"
+    w "} }\n"
+  let keeps := (← get).out; let s ← get
+  let fields := String.join (s.slots.reverse.map fun (p, x, h) => if h then s!"  H h{p}_{x};\n" else s!"  V v{p}_{x};\n")
+  let some m := bodies.findIdx? (·.b.name == "main") | throw "no main"
+  let .node e := bodies[m]!.entry | throw "an empty main"
+  return s!"\n/* The steps. */\ntypedef struct \{ int fd; uint32_t _; V rest, val; uint64_t from; } H0;\ntypedef struct Block Block; typedef struct Task Task;\ntypedef struct \{ int fd; uint64_t from; V rest, val; } H;
+struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, mask; int pc, why, fd; uint8_t queued;
+{String.join (bodies.zipIdx.toList.map fun (_, p) => s!"  int ret{p};\n")}{fields}};\n#include \"tasks.h\"
+{String.join (cells.zipIdx.map fun (_, i) => s!"static Cell c{i};\n")}{keeps}
+static void run(Task *t, int why) \{\n  switch (t->pc) \{\n  case 0: goto {label (.node e) m};\n{s.resumes}  default: __builtin_unreachable(); }
+{code}
+over: if (!t->behind) exit(0); // `main` is the oldest.\n  gone(t);\n}
+int main(void) \{ begin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := fnName (l.toName ++ `init); s!"\{ void *o = stay(); c{i}.v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); } ")}later(fresh(), GO); loop(); }\n"
+
+def steps (file : System.FilePath) : CoreM Unit := do
+  let l := reached (items.getState (← getEnv)).toList
+  let say {α} (x : Except String α) : CoreM α := match x with | .ok a => pure a | .error e => throwError "{e}"
+  let names ← say (namesOf l); let p ← say (progOf names l); let sigs0 ← say (fnSigs names l)
+  let cells := l.filterMap fun | .cell n lean _ => some (n, lean) | _ => none
+  let all := p.sigs ((standard (T := [])).map (fun (n, f) => (n, f.sig)) ++ sigs0)
+  let fns := l.filterMap fun | .fn n lean _ _ r w m => some (n, { lean := lean.toName ++ `run, reads := r.map fun c => cells.findIdx (·.1 == c), writes := w.map fun c => cells.findIdx (·.1 == c), manner := m, sig := (sigs0.lookup n).getD ⟨[], []⟩ : FnOf }) | _ => none
+  let bodies ← p.bodies.toArray.mapIdxM fun k b => do
+    let found := b.infer all (showTy names)
+    unless found.problems.isEmpty do throwError "{found.problems}"
+    let nodes ← b.nodes.toArray.mapIdxM fun i n => do
+      let Γ := found.ctxs.getD n.name []
+      let some (_, s) := all.find? fun (x, s) => x == n.op && (s.apply (showTy names) n.args Γ).isOk | throwError "{b.name}: {n.op}?"
+      return ({ part := k, i, n, sig := s, Γ } : Node)
+    return ({ b, nodes, entry := goalOf b b.entry } : Body).flow
+  let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six]
+  let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
+  writeAll roots file worded fun strings => do
+    match (write' bodies fns cells).run { bodies, fns, cells, strings } with
+    | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
+    | .error e => throwError "{e}"
+end Own
