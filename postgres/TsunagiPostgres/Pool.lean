@@ -28,7 +28,12 @@ structure Server where
 
 abbrev MaybeServer := Option Server
 tsu cell server : MaybeServer := none
-tsu pool idle of ready most 100
+
+/-! A connection that nobody uses is with a task of its own, which waits until somebody wants it. So what lies in the cell is only where these tasks can be reached. -/
+
+tsu queue handed of ready most 1
+tsu queue wishes of handed.to most 1
+abbrev Holders := List To
 
 /-- before all else, and once. It does not connect yet -/
 tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server_)
@@ -40,25 +45,25 @@ structure Line where
   waiting : Std.TreeSet Nat := ∅
   /-- How many connections there are, idle ones and used ones, and those that are just being made. -/
   connections : Nat := 0
-  /-- How many of them lie in `idle`. It is counted after one was put there, and before one is taken. -/
-  free : Nat := 0
+  /-- Who has one that nobody uses. The last one comes first, so that what is not needed stays idle. -/
+  free : Holders := []
 tsu cell line : Line := {}
 tsu function comeIn -> ok (ticket : nat) writes line := ok line.next { line with next := line.next + 1, waiting := line.waiting.insert line.next }
 /-- waits until it is the turn of `ticket` and there is a connection for it: one that lies there, or the place for a new one. With that it is out of the line -/
-tsu updateWhenBy myTurn (ticket : nat) -> lies | make (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | bad (why : text) of line reads server :=
+tsu updateWhenBy myTurn (ticket : nat) -> lies (holder : wishes.to) | make (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | bad (why : text) of line reads server :=
   let out := { line with waiting := line.waiting.erase ticket }
   match server with
   | none => bad "postgres.setUpPool was not called" out
   | some s =>
     if line.waiting.min? != some ticket then wait
-    else if line.free > 0 then lies { out with free := line.free - 1 }
+    else if let holder :: free := line.free then lies holder { out with free }
     else if line.connections < min s.most 100 then make s.place s.user s.database s.password s.settings s.answer { out with connections := line.connections + 1 }
     else wait
 tsu function goOut (ticket : nat) -> ok (why : text) writes line := ok "all connections to the database are in use" { line with waiting := line.waiting.erase ticket }
 /-- one that lay there was broken: it is not counted any more, and who had it is in the line again, at the old place -/
 tsu function comeBack (ticket : nat) -> ok writes line := ok { line with connections := line.connections - 1, waiting := line.waiting.insert ticket }
 tsu function oneLess -> ok writes line := ok { line with connections := line.connections - 1 }
-tsu function oneFree -> ok writes line := ok { line with free := line.free + 1 }
+tsu function oneFree (holder : wishes.to) -> ok writes line := ok { line with free := holder :: line.free }
 
 /-! The next three are for the parts below, and not for programs. -/
 
@@ -66,13 +71,18 @@ tsu function oneFree -> ok writes line := ok { line with free := line.free + 1 }
 tsu part poolLess -> done
   oneLess
   return done
+/-- has a connection until somebody wants it -/
+tsu part holder (conn : ready, inbox : wishes.inbox) -> done
+  wishes.receive data=to
+  wishes.close
+  handed.send it=conn
+    | ok => return done
+    -- This does not happen, as whoever asks waits for it.
+    | full | gone => postgres.close; poolLess; return done
 tsu part poolGive (conn : ready) -> done
-  idle.put it=conn key=0
-    | full =>
-      postgres.close
-      poolLess
-      return done
-  oneFree
+  wishes.open
+  holder.spawn
+  oneFree holder=to
   return done
 
 tsu function usedBefore -> ok (old : Bool) := ok true
@@ -87,9 +97,11 @@ tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : te
       | bad => return none
       | late => goOut; return none
       | lies =>
-        idle.take it=conn key=0
-          -- This does not happen, as `free` counts them.
-          | none => comeBack; continue
+        handed.open to=mine
+        wishes.send to=holder data=mine
+          -- This does not happen: each of them is asked once.
+          | full | gone => handed.close; comeBack; continue
+          | ok => handed.receive it=conn; handed.close
         postgres.look
           | gone => comeBack; continue
           | ok => usedBefore; return ok

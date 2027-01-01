@@ -22,7 +22,7 @@ tsu part keep (names : texts) -> ok (variables : texts)
       | ok => with_; continue
 
 /-- gives all of it to the program. That it does not read to the end is no mistake -/
-tsu part feed (conn : output, data : bytes, seconds : nat) -> done apart
+tsu part feed (conn : output, data : bytes, seconds : nat) -> done
   after
   send
     | done | err => close it=conn; return done
@@ -37,7 +37,7 @@ tsu part feed (conn : output, data : bytes, seconds : nat) -> done apart
 tsu function none_ -> ok (data : bytes) := ok .empty
 tsu function added (data : bytes, more : bytes, most : nat) -> ok (data : bytes) | tooMuch := if data.size + more.size > most then tooMuch else ok (data ++ more)
 /-- all that comes, until nobody can write there any more -/
-tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) | tooMuch | late | failed (why : reason) apart
+tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) | tooMuch | late | failed (why : reason)
   none_
   after
   repeat
@@ -53,6 +53,25 @@ tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) 
     isOver
       | yes => close it=conn; return late
       | no => continue
+
+/-- What became of the errors, for who reads the output meanwhile. -/
+inductive Errors where | all (data : ByteArray) | tooMuch | late | failed (why : Tsunagi.Linux.Reason)
+tsu queue errors of Errors most 1
+tsu function allOf (data : bytes) -> ok (data : Errors) := ok (.all data)
+tsu function wasTooMuch -> ok (data : Errors) := ok .tooMuch
+tsu function wasLate -> ok (data : Errors) := ok .late
+tsu function wasFailed (why : reason) -> ok (data : Errors) := ok (.failed why)
+tsu function whichErrors (what : Errors) -> ok (data : bytes) | tooMuch | late | failed (why : reason) := match what with
+  | .all data => ok data | .tooMuch => tooMuch | .late => late | .failed why => failed why
+/-- `collect` as a task of its own. If nobody wants to know any more, that is no mistake -/
+tsu part collector (conn : input, most : nat, seconds : nat, to : errors.to) -> done
+  collect
+    | ok => allOf
+    | tooMuch => wasTooMuch
+    | late => wasLate
+    | failed => wasFailed
+  errors.send
+    | ok | full | gone => return done
 
 /-- ends it, and waits until it is gone -/
 tsu part kill (child : child) -> done
@@ -75,15 +94,17 @@ tsu part run (program : place, arguments : texts, variables : texts, input : byt
     | missing => return missing
     | err => return failed
   -- All three at once: whoever waits for one alone can wait for ever, as the program waits for another.
-  feed.begin conn=toChild data=input it=feeding
-  collect.begin conn=fromErrors it=others
+  feed.spawn conn=toChild data=input
+  errors.open
+  collector.spawn conn=fromErrors
   after
   collect conn=fromChild data=output
-    | late => kill; feed.forget it=feeding; collect.forget it=others; return late
-    | tooMuch => kill; feed.forget it=feeding; collect.forget it=others; return tooMuch
-    | failed => kill; feed.forget it=feeding; collect.forget it=others; return failed
-  feed.forget it=feeding
-  collect.await it=others data=errors
+    | late => errors.close; kill; return late
+    | tooMuch => errors.close; kill; return tooMuch
+    | failed => errors.close; kill; return failed
+  errors.receive data=what
+  errors.close
+  whichErrors data=errors
     | late => kill; return late
     | tooMuch => kill; return tooMuch
     | failed => kill; return failed

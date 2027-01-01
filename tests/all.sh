@@ -18,8 +18,8 @@ if [ -n "$only" ]; then echo "FAIL compiled for proofs only: $only"; bad=1; fi
 # This one builds everything once more, so it takes longest.
 run package tests/linux/package.sh
 # The programs, with other ports.
-mkdir "$d/p"; cp -r programs/*/ "$d/p"; cp tests/linux/Real.lean tests/Futures.lean lean-toolchain "$d/p"; sed "s|path = \"..|path = \"$root|" programs/lakefile.toml > "$d/p/lakefile.toml"
-printf '\n[[lean_exe]]\nname = "real"\nroot = "Real"\n\n[[lean_exe]]\nname = "futures"\nroot = "Futures"\n' >> "$d/p/lakefile.toml"
+mkdir "$d/p"; cp -r programs/*/ "$d/p"; cp tests/linux/Real.lean tests/Inboxes.lean lean-toolchain "$d/p"; sed "s|path = \"..|path = \"$root|" programs/lakefile.toml > "$d/p/lakefile.toml"
+printf '\n[[lean_exe]]\nname = "real"\nroot = "Real"\n\n[[lean_exe]]\nname = "inboxes"\nroot = "Inboxes"\n' >> "$d/p/lakefile.toml"
 cd "$d/p" || exit 1
 # Once more with the OpenSSL that comes with Lean.
 sed "s/^public import Tsunagi.Tls$/&\npublic import Tsunagi.TlsInside/" Fetch/Main.lean > FetchInside.lean; printf '\n[[lean_exe]]\nname = "fetchinside"\nroot = "FetchInside"\n' >> lakefile.toml
@@ -121,7 +121,7 @@ run states python3 -B tests/states.py 18232
 run fuzz fuzz Files.Main
 run fuzzpool fuzz Front.Main
 run fuzzweb fuzz Web.Main
-run fuzzfutures fuzz Futures
+run fuzzinboxes fuzz Inboxes
 run proofs proofs
 run rabbitmqpostgres plans
 run early python3 -B tests/linux/early.py 18206

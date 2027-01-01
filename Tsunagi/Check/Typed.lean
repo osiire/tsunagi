@@ -14,7 +14,6 @@ def getIn : (Γ : Ctx) → (x : String) → (t : Ty) → Try (Sigma (Get Γ x t)
     if h : y = x then match s, t with
       | .val v, .val w => if h' : v = w then return ⟨(y, .val v) :: Γ, by subst h h'; exact .val⟩ else throw s!"'{x}' has another type"
       | .res r, .res r' => if le : r.le r' = true then return ⟨Γ, by subst h; exact .res le⟩ else throw s!"'{x}' has another type"
-      | .later i, .later j => if h' : i = j then return ⟨Γ, by subst h h'; exact .later⟩ else throw s!"'{x}' has another type"
       | .duty i v, .duty j w => if h' : i = j ∧ v = w then return ⟨Γ, by obtain ⟨rfl, rfl⟩ := h'; subst h; exact .duty⟩ else throw s!"'{x}' has another type"
       | _, _ => throw s!"'{x}' has another type"
     else do let ⟨_, g⟩ ← getIn Γ x t; return ⟨_, .skip h g⟩
@@ -96,12 +95,7 @@ structure Named (T : Types) where
   apart : List String
   states : List String
   duties : List String
-  pools : List String
   queues : List String
-
-def seats : (ps : List Pool) → List (Sigma (Seat ps))
-  | [] => []
-  | p :: ps => ⟨p, .here⟩ :: (seats ps).map fun ⟨q, s⟩ => ⟨q, .skip s⟩
 
 def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home name : String) :
     Try (List (Sigma (Op W home))) := do
@@ -121,14 +115,6 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
         if ok : W.sigs[i].goes W.bases = true ∧ W.sigs[i].outs.isEmpty = false then found := ⟨_, .apart ⟨i, h⟩ ok.1 ok.2⟩ :: found
         else throw s!"'{name}' cannot be done by another thread"
       else found := ⟨_, .call ⟨i, h⟩⟩ :: found
-  let ofFuture (word : String) (make : (i : Fin W.sigs.size) → W.sigs[i].goes W.bases = true → W.sigs[i].outs.isEmpty = false → Sigma (Op W home)) : List (Sigma (Op W home)) :=
-    let part := (name.dropEnd word.length).toString
-    if name.endsWith word && named.apart.contains part then match named.index[part]? with
-      | some i => if h : i < W.sigs.size then
-          if ok : W.sigs[(⟨i, h⟩ : Fin _)].goes W.bases = true ∧ W.sigs[(⟨i, h⟩ : Fin _)].outs.isEmpty = false then [make ⟨i, h⟩ ok.1 ok.2] else []
-        else []
-      | none => []
-    else []
   let part := (name.dropEnd ".spawn".length).toString
   if name.endsWith ".spawn" then if let some i := named.index[part]? then
     if h : i < W.sigs.size then if plain : W.sigs[(⟨i, h⟩ : Fin _)].outs.all (·.2.noRes) = true then found := ⟨_, .spawn ⟨i, h⟩ plain⟩ :: found
@@ -139,15 +125,9 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
       let word := (name.drop (queue.length + 1)).toString
       if word == "open" then found := ⟨_, .openBox q⟩ :: found
       if word == "close" then found := ⟨_, .closeBox q⟩ :: found
-      if word == "send" then found := ⟨_, .post q⟩ :: found
+      if word == "send" then if lies : W.queues[q].of.lies W.bases = true then found := ⟨_, .post q lies⟩ :: found
       if word == "receive" then found := ⟨_, .receive q⟩ :: found
       if word == "receiveBy" then found := ⟨_, .receiveBy q⟩ :: found
-  found := ofFuture ".begin" (fun i p e => ⟨_, .begin i p e⟩) ++ ofFuture ".await" (fun i p e => ⟨_, .await i p e⟩)
-    ++ (match named.index[(name.dropEnd ".forget".length).toString]? with
-      | some i => if h : i < W.sigs.size then
-          if plain : W.sigs[(⟨i, h⟩ : Fin _)].outs.all (·.2.noRes) = true then ofFuture ".forget" (fun _ _ _ => ⟨_, .forget ⟨i, h⟩ plain⟩) else []
-        else []
-      | none => []) ++ found
   for h : i in List.range W.states.length do
     have h : i < W.states.length := by simpa using h
     if mine : W.states[(⟨i, h⟩ : Fin _)].home = home then
@@ -160,11 +140,6 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
       let duty := named.duties.getD i ""
       if name == duty ++ ".make" then found := ⟨_, .owe ⟨i, h⟩ mine⟩ :: found
       if name == duty ++ ".open" then found := ⟨_, .settle ⟨i, h⟩ mine⟩ :: found
-  if name.endsWith ".put" || name.endsWith ".take" then
-    for (⟨p, seat⟩, pool) in (seats W.pools).zip named.pools do
-      if mine : p.home = home then
-        if name == pool ++ ".put" then found := ⟨_, .put seat mine⟩ :: found
-        if name == pool ++ ".take" then found := ⟨_, .take seat mine⟩ :: found
   return found
 
 def firstOf {α β} (f : α → Try β) : List α → Try β
@@ -215,21 +190,16 @@ def homeOf (name : String) : String := ".".intercalate (name.splitOn ".").dropLa
 def RawState.state (s : RawState) : Option State :=
   if h : s.base.isOwn = false then some ⟨homeOf s.name, s.base, s.field, h⟩ else none
 def RawDuty.duty (d : RawDuty) : Owed := ⟨homeOf d.name, d.field⟩
-def RawPool.pool (l : RawPool) : Pool := ⟨homeOf l.name, l.res, l.most⟩
-def RawQueue.queue (l : RawQueue) : Queue := ⟨l.val, l.most⟩
-/-- How a state is made and opened, and what one does with a pool, as operations with their library. -/
+def RawQueue.queue (l : RawQueue) : Queue := ⟨l.of, l.most⟩
+/-- How a state is made and opened, as operations with their library. -/
 def RawProg.stateOps (p : RawProg) : List (String × String × Sig) :=
   (p.names.states.zipIdx.flatMap fun (s, i) => match s.state with
     | some t => [(s.name ++ ".make", t.home, t.making i), (s.name ++ ".open", t.home, t.opening i)]
     | none => [])
   ++ (p.names.duties.zipIdx.flatMap fun (d, i) => let t := d.duty; [(d.name ++ ".make", t.home, t.making i), (d.name ++ ".open", t.home, t.opening i)])
-  ++ p.names.pools.flatMap fun l =>
-    let t := l.pool; [(l.name ++ ".put", t.home, t.putting), (l.name ++ ".take", t.home, t.taking)]
 
-/-- How one begins a task, and how one asks for an outcome of another thread and goes on. -/
-def RawProg.futureOps (p : RawProg) : List (String × Sig) := (p.bodies.filter (·.name != "main")).map (fun b => (b.name ++ ".spawn", b.sig.spawning)) ++ p.names.futures.flatMap fun (n, i) => match p.bodies[i]? with
-  | some b => if b.sig.outs.isEmpty then [] else [(n ++ ".begin", b.sig.beginning i), (n ++ ".await", b.sig.awaiting i), (n ++ ".forget", forgetting i)]
-  | none => []
+/-- How one begins a task. -/
+def RawProg.taskOps (p : RawProg) : List (String × Sig) := (p.bodies.filter (·.name != "main")).map fun b => (b.name ++ ".spawn", b.sig.spawning)
 
 /-- What one does with a queue. -/
 def RawProg.queueOps (p : RawProg) : List (String × Sig) := p.names.queues.zipIdx.flatMap fun (l, i) =>
@@ -239,9 +209,9 @@ def RawProg.queueOps (p : RawProg) : List (String × Sig) := p.names.queues.zipI
 /-- What each name stands for. -/
 def RawProg.sigs (p : RawProg) (fns : List (String × Sig)) : Sigs :=
   acts.map (fun (n, a) => (n, a.1)) ++ fns ++ p.bodies.map (fun b => (b.name, b.sig))
-    ++ p.stateOps.map (fun (n, _, s) => (n, s)) ++ p.queueOps ++ p.futureOps
+    ++ p.stateOps.map (fun (n, _, s) => (n, s)) ++ p.queueOps ++ p.taskOps
 
-/-- Where a state is made or opened, or a pool is used, outside of its library. -/
+/-- Where a state is made or opened outside of its library. -/
 def RawProg.strangers (p : RawProg) : List String :=
   let ops := p.stateOps
   p.bodies.flatMap fun b => b.nodes.filterMap fun n => match ops.lookup n.op with
@@ -257,19 +227,17 @@ def onlyFirst : List String :=
 /-- Why a value cannot leave its thread, or `none` if it can. -/
 def RawProg.bound (p : RawProg) (t : Ty) : Option String :=
   if t.goes (p.names.states.map (·.base)) then none else some <| match t with
-    | .later _ => "Only the task that has a future can wait for it"
     | .duty .. => "It belongs to the tasks of the first thread"
     | .res (.base .handle) => "It can be anything that is open, so nobody would know there how it is. Take a type that says what it is, or close it and give the reason"
     | _ => "Only values can, and what is in use and belongs to one task: connections, also with TLS, `file`, `data`, `input`, `output`, `child`, `udp`, `notices`, an inbox, and states made of them"
 
-/-- The first thing below these operations that only the first thread has, however deep: also in what is spawned there. Pools belong to its tasks. `seen`: what was looked at already. -/
+/-- The first thing below these operations that only the first thread has, however deep: also in what is spawned there. `seen`: what was looked at already. -/
 partial def RawProg.first (p : RawProg) (bodies : Std.HashMap String RawBody) (seen : List String) : List String → Option String × List String
   | [] => (none, seen)
   | op :: rest => if seen.contains op then p.first bodies seen rest else
     let spawned := if op.endsWith ".spawn" then bodies[(op.dropEnd ".spawn".length).toString]? else none
     let bad : Option String :=
       if onlyFirst.contains op then some s!"'{op}', which only the first thread can do"
-      else if let some l := p.names.pools.find? fun l => op == l.name ++ ".put" || op == l.name ++ ".take" then some s!"the pool '{l.name}'. Pools belong to the first thread"
       else spawned.bind fun b => (b.needs.findSome? fun (x, t) => (p.bound t).map fun _ => s!"'{op}', and '{x}' cannot leave the first thread")
     match bad with
     | some e => (some e, seen)
@@ -316,7 +284,7 @@ partial def RawProg.common (p : RawProg) (fns : List (String × List String)) (w
 def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
   let (reads, own) := (fns.map (·.1)).partition (·.endsWith ".orRead")
-  let names := (acts.map (·.1)).eraseDups ++ own ++ reads.eraseDups ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.queueOps.map (·.1) ++ p.futureOps.map (·.1)
+  let names := (acts.map (·.1)).eraseDups ++ own ++ reads.eraseDups ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.queueOps.map (·.1) ++ p.taskOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
   let found := p.bodies.map fun b => (b.name, b.infer sigs (showTy p.names))
   ((p.bodies.filter (!isLongName ·.name)).map (s!"'{·.name}' is not a name")
@@ -339,9 +307,9 @@ def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (when
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
-  let W : World T := { states, duties := p.names.duties.map (·.duty), pools := p.names.pools.map (·.pool), queues := p.names.queues.map (·.queue), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
+  let W : World T := { states, duties := p.names.duties.map (·.duty), queues := p.names.queues.map (·.queue), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
   let shared := p.common (fns.map (fun (n, f) => (n, f.cells.map (·.1))) ++ whens.map fun (n, f) => (n, f.cells.map (·.1))) (whens.map (·.1))
-  let named : Named T := ⟨fns, whens, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.pools.map (·.name), p.names.queues.map (·.name)⟩
+  let named : Named T := ⟨fns, whens, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.queues.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
     bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])

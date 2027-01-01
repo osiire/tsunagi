@@ -27,7 +27,12 @@ def Res.core (bases : List Res) : Res → Option Thing
 def Ty.goes (bases : List Res) : Ty → Bool
   | .val _ => true
   | .res r => match r.core bases with | some t => t.goes | none => false
-  | .later _ | .duty .. => false
+  | .duty .. => false
+/-- Whether it can lie in an inbox. If the inbox is closed while it lies there, somebody has to close it too. -/
+def Ty.lies (bases : List Res) : Ty → Bool
+  | .val _ => true
+  | .res r => match r.core bases with | some t => t.goes && t.closable | none => false
+  | .duty .. => false
 def Ctx.goes (bases : List Res) (Γ : Ctx) : Bool := Γ.all fun (_, t) => t.goes bases
 def Sig.goes (bases : List Res) (s : Sig) : Bool := s.needs.goes bases && s.outs.all (·.2.goes bases)
 
@@ -564,78 +569,27 @@ theorem Owed.open_handles : (d : Owed) → (i : Nat) → (e : Env T (d.opening i
   | ⟨_, none⟩, _, (_, _) => ⟨rfl, rfl⟩
   | ⟨_, some _⟩, _, (_, _) => ⟨rfl, rfl⟩
 
-/-! ## Pools -/
-
-/-- A place where open things lie that no task holds, such as connections for the next who needs one. -/
-structure Pool where
-  /-- The library. Only its parts can put something in or take it out. -/
-  home : String
-  res : Res
-  /-- No more than so many. -/
-  most : Nat
-
-def Pool.putting (p : Pool) : Sig :=
-  ⟨[("it", .res p.res), ("key", .val .nat)], [("ok", []), ("full", [("it", .res p.res)])]⟩
-def Pool.taking (p : Pool) : Sig := ⟨[("key", .val .nat)], [("ok", [("it", .res p.res)]), ("none", [])]⟩
-
-/-- Where a pool is in the list of all. -/
-inductive Seat : List Pool → Pool → Type
-  | here {p ps} : Seat (p :: ps) p
-  | skip {p q ps} (s : Seat ps p) : Seat (q :: ps) p
-
-/-- What lies in the pools. The last one that came is the first. -/
-@[reducible] def Store (T : Types) : List Pool → Type
-  | [] => Unit
-  | p :: ps => List (Nat × p.res.den T) × Store T ps
-
-def Store.empty : (ps : List Pool) → Store T ps
-  | [] => ()
-  | _ :: ps => ([], empty ps)
-def Store.count : {ps : List Pool} → {p : Pool} → Seat ps p → Store T ps → Nat
-  | _, _, .here, (l, _) => l.length
-  | _, _, .skip s, (_, rest) => count s rest
-def Store.put : {ps : List Pool} → {p : Pool} → Seat ps p → Nat → p.res.den T → Store T ps → Store T ps
-  | _, _, .here, key, a, (l, rest) => ((key, a) :: l, rest)
-  | _, _, .skip s, key, a, (l, rest) => (l, put s key a rest)
-
-/-- Takes out the first with this key. -/
-def pull {α : Type} (key : Nat) : List (Nat × α) → Option (α × List (Nat × α))
-  | [] => none
-  | (k, a) :: l => if k = key then some (a, l) else (pull key l).map fun (b, l) => (b, (k, a) :: l)
-def Store.take : {ps : List Pool} → {p : Pool} → Seat ps p → Nat → Store T ps → Option (p.res.den T × Store T ps)
-  | _, _, .here, key, (l, rest) => (pull key l).map fun (a, l) => (a, (l, rest))
-  | _, _, .skip s, key, (l, rest) => (take s key rest).map fun (a, rest) => (a, (l, rest))
-
-/-- The operations. If the pool is full, the thing comes back. -/
-def Pool.put {ps : List Pool} (p : Pool) (s : Seat ps p) : Env T p.putting.needs → Store T ps → Did T p.putting × Store T ps
-  | (a, key, _), all => if all.count s < p.most then (⟨(0 : Fin 2), ()⟩, all.put s key a) else (⟨(1 : Fin 2), a, ()⟩, all)
-def Pool.take {ps : List Pool} (p : Pool) (s : Seat ps p) : Env T p.taking.needs → Store T ps → Did T p.taking × Store T ps
-  | (key, _), all => match all.take s key with
-    | some (a, all) => (⟨(0 : Fin 2), a, ()⟩, all)
-    | none => (⟨(1 : Fin 2), ()⟩, all)
-
 /-! ## Queues: what others send to an actor -/
 
 /-- A kind of inbox. While the program runs, there can be any number of each. -/
 structure Queue where
-  val : Val
+  /-- What is sent. -/
+  of : Ty
   /-- No more than so many lie in one. -/
   most : Nat
 
 def Queue.opening (i : Nat) : Sig := ⟨[], [("ok", [b "inbox" (.inbox i), v "to" (.to i)])]⟩
 def Queue.closing (i : Nat) : Sig := ⟨[b "inbox" (.inbox i)], [("ok", [])]⟩
-def Queue.sending (q : Queue) (i : Nat) : Sig := ⟨[v "to" (.to i), v "data" q.val], [("ok", []), ("full", []), ("gone", [])]⟩
-def Queue.receiving (q : Queue) (i : Nat) : Sig := ⟨[b "inbox" (.inbox i)], [("got", [b "inbox" (.inbox i), v "data" q.val])]⟩
+/-- What is sent: a value is called `data`, and something open `it`. -/
+def Queue.gives (q : Queue) : Ctx := [(match q.of with | .val _ => "data" | _ => "it", q.of)]
+/-- What the sender has again if nobody gets it. Values it has anyway. -/
+def Queue.back (q : Queue) : Ctx := match q.of with | .val _ => [] | t => [("it", t)]
+def Queue.sending (q : Queue) (i : Nat) : Sig := ⟨v "to" (.to i) :: q.gives, [("ok", []), ("full", q.back), ("gone", q.back)]⟩
+def Queue.receiving (q : Queue) (i : Nat) : Sig := ⟨[b "inbox" (.inbox i)], [("got", b "inbox" (.inbox i) :: q.gives)]⟩
 def Queue.receivingBy (q : Queue) (i : Nat) : Sig :=
-  ⟨[b "inbox" (.inbox i), v "deadline" .time], [("got", [b "inbox" (.inbox i), v "data" q.val]), ("late", [b "inbox" (.inbox i)])]⟩
+  ⟨[b "inbox" (.inbox i), v "deadline" .time], [("got", b "inbox" (.inbox i) :: q.gives), ("late", [b "inbox" (.inbox i)])]⟩
 /-- A part that goes on by itself, and nobody waits for it. -/
 def Sig.spawning (s : Sig) : Sig := ⟨s.needs, [("ok", [])]⟩
-
-/-! ## What another thread will say. The numbers are the place of the part. -/
-
-def Sig.beginning (s : Sig) (part : Nat) : Sig := ⟨s.needs, [("ok", [("it", .later part)])]⟩
-def Sig.awaiting (s : Sig) (part : Nat) : Sig := ⟨[("it", .later part)], s.outs⟩
-def forgetting (part : Nat) : Sig := ⟨[("it", .later part)], [("ok", [])]⟩
 
 /-! ## Graphs -/
 
@@ -643,7 +597,6 @@ def forgetting (part : Nat) : Sig := ⟨[("it", .later part)], [("ok", [])]⟩
 structure World (T : Types) where
   states : List State := []
   duties : List Owed := []
-  pools : List Pool := []
   queues : List Queue := []
   /-- The library of each part. -/
   homes : Nat → String := fun _ => ""
@@ -664,23 +617,15 @@ inductive Op (W : World T) (home : String) : Sig → Type
   /-- The same on another thread, while the other tasks go on. What is open goes there and comes back, so until then the task does not
   have it. A part without exits would never come back. -/
   | apart (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home W.sigs[part]
-  /-- The same, but the task goes on at once. It gets the outcome with `await`, or says with `forget` that it does not want it. -/
-  | begin (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].beginning part)
-  | await (part : Fin W.sigs.size) (goes : W.sigs[part].goes W.bases = true) (ends : W.sigs[part].outs.isEmpty = false) : Op W home (W.sigs[part].awaiting part)
-  /-- Only if nothing open can come back, or it would be lost. -/
-  | forget (part : Fin W.sigs.size) (plain : W.sigs[part].outs.all (·.2.noRes) = true) : Op W home (forgetting part)
   /-- Only the library that a state belongs to can make it or open it. -/
   | make (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].making i)
   | open_ (i : Fin W.states.length) (mine : W.states[i].home = home) : Op W home (W.states[i].opening i)
   | owe (i : Fin W.duties.length) (mine : W.duties[i].home = home) : Op W home (W.duties[i].making i)
   | settle (i : Fin W.duties.length) (mine : W.duties[i].home = home) : Op W home (W.duties[i].opening i)
-  /-- The same is true of a pool. -/
-  | put {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.putting
-  | take {p : Pool} (seat : Seat W.pools p) (mine : p.home = home) : Op W home p.taking
   /-- An inbox belongs to the task that has it, so all libraries may use a queue. -/
   | openBox (i : Fin W.queues.length) : Op W home (Queue.opening i)
   | closeBox (i : Fin W.queues.length) : Op W home (Queue.closing i)
-  | post (i : Fin W.queues.length) : Op W home (W.queues[i].sending i)
+  | post (i : Fin W.queues.length) (lies : W.queues[i].of.lies W.bases = true) : Op W home (W.queues[i].sending i)
   | receive (i : Fin W.queues.length) : Op W home (W.queues[i].receiving i)
   | receiveBy (i : Fin W.queues.length) : Op W home (W.queues[i].receivingBy i)
   /-- What is open in its needs goes with it. Nothing open can come back, or it would be lost. -/

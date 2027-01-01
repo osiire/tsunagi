@@ -87,26 +87,26 @@ def owns (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs
 @[inline] def owning (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
     Task (Ask P) (Around P) (Except (Around P) α) :=
   match w with
-  | ⟨epoll, ⟨own, pools, common⟩, id, busy⟩ => match Shared.place common slots with
+  | ⟨epoll, ⟨own, common⟩, id, busy⟩ => match Shared.place common slots with
     | none => match slots.open own with
       | (mine, others) => match f.run e mine with
-        | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, pools, common⟩, id, busy⟩
+        | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, common⟩, id, busy⟩
     | some c => .call (.update c f.writes (f.within slots e)) fun
-      | .ok did => next did ⟨epoll, ⟨own, pools, common⟩, id, busy⟩
-      | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, pools, common⟩, id, busy⟩
+      | .ok did => next did ⟨epoll, ⟨own, common⟩, id, busy⟩
+      | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, common⟩, id, busy⟩
 theorem owning_eq (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
     owning f slots e w next = (owns f slots e w).andThen fun x => next x.2 x.1 := by
-  obtain ⟨epoll, ⟨own, pools, common⟩, id, busy⟩ := w
+  obtain ⟨epoll, ⟨own, common⟩, id, busy⟩ := w
   simp only [owning, owns, Shared.run]
   cases Shared.place common slots with
   | none => rfl
   | some c => exact congrArg (Task.call _) (funext fun r => by cases r <;> rfl)
-/-- How it went with a letter: there, full or gone. -/
-def _root_.Tsunagi.Core.Queue.sent (q : Queue) (i : Nat) : Fin 3 → Did T (q.sending i)
-  | 0 => (⟨(0 : Fin 3), ()⟩ : Did T (q.sending i)) | 1 => (⟨(1 : Fin 3), ()⟩ : Did T (q.sending i)) | 2 => (⟨(2 : Fin 3), ()⟩ : Did T (q.sending i))
+/-- How it went with a letter: there, full or gone. `e` is what the sender has again then. -/
+def _root_.Tsunagi.Core.Queue.sent (q : Queue) (i : Nat) (e : Env T q.gives) : Fin 3 → Did T (q.sending i)
+  | 0 => (⟨(0 : Fin 3), ()⟩ : Did T (q.sending i)) | 1 => (⟨(1 : Fin 3), q.keep e⟩ : Did T (q.sending i)) | 2 => (⟨(2 : Fin 3), q.keep e⟩ : Did T (q.sending i))
 /-- What has come before the deadline. -/
-def _root_.Tsunagi.Core.Queue.came (q : Queue) (i : Nat) (box : Handle) : Option (q.val.den T) → Did T (q.receivingBy i)
-  | some data => (⟨(0 : Fin 2), box, data, ()⟩ : Did T (q.receivingBy i)) | none => (⟨(1 : Fin 2), box, ()⟩ : Did T (q.receivingBy i))
+def _root_.Tsunagi.Core.Queue.came (q : Queue) (i : Nat) (box : Handle) : Option (Env T q.gives) → Did T (q.receivingBy i)
+  | some it => (⟨(0 : Fin 2), box, it⟩ : Did T (q.receivingBy i)) | none => (⟨(1 : Fin 2), box, ()⟩ : Did T (q.receivingBy i))
 /-- A function that may wait for its cells. -/
 def waits (f : When T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) : Run P f.sig := .stop (.when_ ⟨f, slots, e⟩) w fun d w => .done (.ok (w, d))
 /-- `call` is what the other parts do. -/
@@ -119,15 +119,12 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .open_ i _, e, w => .done (.ok (w, P.world.states[i].open i e))
   | _, .owe i _, e, w => .done (.ok (w, P.world.duties[i].make i e))
   | _, .settle i _, e, w => .done (.ok (w, P.world.duties[i].open i e))
-  | _, .put seat _, e, w => let r := Pool.put _ seat e w.all.pools; .done (.ok ({ w with all := { w.all with pools := r.2 } }, r.1))
-  | _, .take seat _, e, w => let r := Pool.take _ seat e w.all.pools; .done (.ok ({ w with all := { w.all with pools := r.2 } }, r.1))
   | _, .apart p goes _, e, w => apart p goes e (call p e) w
-  | _, .begin p goes _, e, w => .stop (.begin ⟨w.id, p, goes, e⟩) w fun _ w' => .done (.ok (w', (⟨(0 : Fin 1), w.id, ()⟩ : Did T (P.world.sigs[p].beginning p))))
-  | _, .await p _ _, (ticket, _), w => .stop (.await ticket p) w fun d w => .done (.ok (w, d.awaited p))
+
   | _, .openBox i, _, w => .stop (.openBox i P.world.queues[i].most) w fun x w => .done (.ok (w, (⟨(0 : Fin 1), x.1, x.2, ()⟩ : Did T (Queue.opening i))))
   | _, .closeBox i, (box, _), w => .stop (.closeBox box) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (Queue.closing i))))
-  | _, .post i, (to, data, _), w => if to.queue = i then .stop (.post to.box ⟨i, data⟩) w fun n w => .done (.ok (w, P.world.queues[i].sent i n)) else .done (.ok (w, P.world.queues[i].sent i 2))
-  | _, .receive i, (box, _), w => .stop (.receive box i) w fun data w => .done (.ok (w, (⟨(0 : Fin 1), box, data, ()⟩ : Did T (P.world.queues[i].receiving i))))
+  | _, .post i lies, (to, e), w => if to.queue = i then .stop (.post to.box ⟨i, lies, e⟩) w fun n w => .done (.ok (w, P.world.queues[i].sent i e.unknown n)) else .done (.ok (w, P.world.queues[i].sent i e 2))
+  | _, .receive i, (box, _), w => .stop (.receive box i) w fun it w => .done (.ok (w, (⟨(0 : Fin 1), box, it⟩ : Did T (P.world.queues[i].receiving i))))
   | _, .receiveBy i, (box, deadline, _), w => .stop (.receiveBy box i deadline.ms) w fun data w => .done (.ok (w, P.world.queues[i].came i box data))
   | _, .when_ f slots, e, w => waits f slots e w
   | _, .whenRead f slots r _, (a, e), w => (ask (perform.watch w.epoll w.id (r.thing a) .readable)).bind fun
@@ -136,7 +133,7 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .spawn p plain, e, w =>
     let entry := (P.body p).entry
     .stop (.spawn ⟨p, entry.target, entry.fits.run e, .alone p plain⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[p].spawning))))
-  | _, .forget p _, (ticket, _), w => .stop (.forget ticket) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (forgetting p))))
+
 
 /-! ## The graph -/
 abbrev Goal (p : Fin P.world.sigs.size) := Target (P.body p).ctxs.size P.world.sigs[p].outs.length
@@ -172,9 +169,8 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .count a) => .stop .count { w with all } fun n w => on w (a n)
   | (all, .serve listener most c e) => .stop (.serve listener most) { w with all } fun x w => on w (match x with | .inl x => c x | .inr x => e x)
   | (all, .apart job back here) => .stop (.apart job) { w with all } fun x w => on w (match x with | .inl d => back d | .inr () => here)
-  | (all, .begin job a) => .stop (.begin job) { w with all } fun _ w => on w a
-  | (all, .await id part back) => .stop (.await id part) { w with all } fun d w => on w (back d)
-  | (all, .forget id a) => .stop (.forget id) { w with all } fun _ w => on w a
+
+
   | (all, .openBox q most back) => .stop (.openBox q most) { w with all } fun x w => on w (back x.1 x.2)
   | (all, .closeBox box a) => .stop (.closeBox box) { w with all } fun _ w => on w a
   | (all, .post to what a b c) => .stop (.post to what) { w with all } fun n w => on w (match n with | 0 => a | 1 => b | 2 => c)
@@ -263,8 +259,8 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
     | _ => refine congrArg (Task.stop _ w) (funext fun b => funext fun w => ?_); cases b <;> rfl
   | call p | apart p => cases other
   | fn f slots => simp only [At.turn.node, does, owns, ask_bind, bind_assoc, andThen]; rfl
-  | post i =>
-    obtain ⟨to, data, _⟩ := e
+  | post i lies =>
+    obtain ⟨to, e⟩ := e
     by_cases h : to.queue = i
     · simp only [At.turn.node, does, h, ite_true, andThen]
       exact congrArg (Task.stop _ w) (funext fun n => funext fun w => by obtain ⟨_ | _ | _ | n, l⟩ := n <;> first | rfl | omega)
@@ -617,9 +613,8 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | count a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .count a h
         | serve l m c e => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.serve l m) (fun x => match x with | .inl x => c x | .inr x => e x) h
         | apart job back here => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.apart job) (fun x => match x with | .inl d => back d | .inr () => here) h
-        | begin job a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.begin job) (fun _ => a) h
-        | await id part back => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.await id part) back h
-        | forget id a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.forget id) (fun _ => a) h
+
+
         | openBox q most back => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.openBox q most) (fun x => back x.1 x.2) h
         | closeBox box a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.closeBox box) (fun _ => a) h
         | post to what a b c => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.post to what) (fun n => match n with | 0 => a | 1 => b | 2 => c) h

@@ -552,7 +552,7 @@ struct thread_ {
 };
 struct box {
   uint32_t most, first, count, age; // `age` grows when it is closed, so an address of the one before does not fit
-  bool open;
+  bool open, sealed;
   lean_object **all;    // a ring with room for `most`
   lean_object *parked;  // who goes on when there is a letter
   struct thread_ *waits; // or whose bell rings then
@@ -877,6 +877,24 @@ lean_obj_res tsunagi_linux_open_box(b_lean_obj_arg o, uint32_t most) {
   pthread_mutex_unlock(&c->lock);
   return wrap(1, pair(lean_box_uint32(BOX | n), lean_uint64_to_nat((uint64_t)age << 32 | n)));
 }
+// Who sends finds no such inbox any more. Who has it can still close it.
+lean_obj_res tsunagi_linux_end_box(b_lean_obj_arg o, uint32_t n) {
+  struct crew *c = crew(o);
+  lean_object *all = lean_box(0);
+  pthread_mutex_lock(&c->lock);
+  struct box *b = box(c, n), was = *b;
+  b->sealed = true;
+  b->count = 0;
+  pthread_mutex_unlock(&c->lock);
+  // Nobody puts anything there any more, and only who has it takes something out.
+  while (was.count--) {
+    lean_object *cell = lean_alloc_ctor(1, 2, 0);
+    lean_ctor_set(cell, 0, was.all[((uint64_t)was.first + was.count) % was.most]);
+    lean_ctor_set(cell, 1, all);
+    all = cell;
+  }
+  return wrap(1, all);
+}
 lean_obj_res tsunagi_linux_close_box(b_lean_obj_arg o, uint32_t n) {
   struct crew *c = crew(o);
   pthread_mutex_lock(&c->lock);
@@ -896,7 +914,7 @@ lean_obj_res tsunagi_linux_post(b_lean_obj_arg o, b_lean_obj_arg to, lean_obj_ar
   uint64_t at = lean_uint64_of_nat(to);
   uint32_t n = at, age = at >> 32;
   pthread_mutex_lock(&c->lock);
-  if (n < c->used && c->boxes[n].open && c->boxes[n].age == age) {
+  if (n < c->used && c->boxes[n].open && !c->boxes[n].sealed && c->boxes[n].age == age) {
     struct box *b = &c->boxes[n];
     if (b->count >= b->most) answer = 1;
     else {

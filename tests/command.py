@@ -12,9 +12,14 @@ tsu function asked (arguments : texts) -> ok (names : texts, size : nat, most : 
 tsu function filled (size : nat) -> ok (input : bytes) := ok ⟨Array.replicate size 97⟩
 tsu function shown (status : nat, output : bytes, errors : bytes) -> ok (data : bytes) := ok (s!"ended {status} {output.size} {errors.size}\\n".toUTF8 ++ output ++ "|".toUTF8 ++ errors)
 tsu function sleeping -> ok (arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) := ok ["1"] [] .empty 10 10
-tsu part one (it : command.run.future) -> done
-  command.run.await
-    | ended | late | tooMuch | missing | failed => return done
+tsu queue overs of nat most 9
+tsu function one -> ok (data : nat) := ok 1
+tsu part sleeper (path : place, to : overs.to) -> done
+  sleeping
+  command.run program=path
+    | ended | late | tooMuch | missing | failed => one
+  overs.send
+    | ok | full | gone => return done
 
 tsu main (outside : outside)
   arguments
@@ -22,16 +27,13 @@ tsu main (outside : outside)
   asked
     | bad => exit status=2
     | many =>
-      -- More than there are threads, each with futures of its own.
+      -- More than there are threads, each with tasks of its own.
       placeOf text="/bin/sleep"
         | bad => exit status=2
-      sleeping
-      command.run.begin program=path it=a
-      command.run.begin program=path it=b
-      command.run.begin program=path it=c
-      command.run.begin program=path it=d
-      command.run.begin program=path it=e
-      one it=a; one it=b; one it=c; one it=d; one it=e
+      overs.open
+      sleeper.spawn; sleeper.spawn; sleeper.spawn; sleeper.spawn; sleeper.spawn
+      overs.receive; overs.receive; overs.receive; overs.receive; overs.receive
+      overs.close
       exit status=0
   findProgram name=program
     | missing => print text="not found"; exit status=3

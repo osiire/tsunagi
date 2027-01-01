@@ -27,9 +27,6 @@ def Sig.apply (s : Sig) (show_ : Ty → String) (args : List (String × Arg)) (�
       | some (.res r), .res r' =>
         unless r.le r' do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.res r)}"
         rest := rest.eraseP (·.1 == x)
-      | some (.later i), .later j =>
-        unless i == j do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.later i)}"
-        rest := rest.eraseP (·.1 == x)
       | some (.duty i v), t' =>
         unless .duty i v == t' do throw s!"needs {a}: {show_ t}, but '{x}' is {show_ (.duty i v)}"
         rest := rest.eraseP (·.1 == x)
@@ -62,18 +59,12 @@ def Ctx.meet (show_ : Ty → String) (Γ Δ : Ctx) : Except String Ctx := do
       | some j => return some (x, .res j)
       | none => throw s!"'{x}' is {show_ t} on one way to it and {show_ (.res r')} on another"
     | .res _, _ => throw s!"'{x}' ({show_ t}) is open only on one of the ways to it"
-    | .later _, t' | .duty .., t' => if some t == t' then return some (x, t) else throw s!"'{x}' ({show_ t}) is there only on one of the ways to it"
+    | .duty .., t' => if some t == t' then return some (x, t) else throw s!"'{x}' ({show_ t}) is there only on one of the ways to it"
     | .val _, t' => return if some t == t' then some (x, t) else none
 
 def isOpen (x : String × Ty) : Bool := x.2.isOpen
 /-- Whether something open can come back from this part. Then somebody has to take it. -/
 def comesOpen (sigs : Sigs) (part : String) : Bool := ((sigs.lookup part).map (·.outs.any (·.2.any isOpen))).getD false
-/-- What one can do with an outcome that nobody has waited for. -/
-def hint (sigs : Sigs) (show_ : Ty → String) : Ty → String
-  | t@(.later _) => let part := ((show_ t).dropEnd ".future".length).toString
-    s!". Take `{part}.await`{if comesOpen sigs part then "" else s!", or `{part}.forget` if you do not need it"}"
-  | _ => ""
-
 structure Inferred where
   /-- What there is at each node that can be reached. -/
   ctxs : Std.HashMap String Ctx := ∅
@@ -91,10 +82,7 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   if mine.isEmpty then throw s!"there is no operation '{n.op}'"
   let part := (n.op.dropEnd ".spawn".length).toString
   if n.op.endsWith ".spawn" && comesOpen sigs part then
-    throw s!"'{part}' can give something open, and with '{n.op}' nobody would get it. {if sigs.any (·.1 == part ++ ".begin") then s!"Take '{part}.begin' and '{part}.await'" else s!"Close it in '{part}'"}"
-  let part := (n.op.dropEnd ".forget".length).toString
-  if n.op.endsWith ".forget" && comesOpen sigs part && sigs.any (·.1 == part ++ ".begin") then
-    throw s!"'{part}' can give something open, so nobody may forget it. Take '{part}.await'"
+    throw s!"'{part}' can give something open, and with '{n.op}' nobody would get it. Close it in '{part}', or send it to an inbox"
   let mut first : Option (String × Sig) := none
   let mut fits := []
   for s in mine do
@@ -105,7 +93,7 @@ def RawNode.apply (n : RawNode) (sigs : Sigs) (show_ : Ty → String) (Γ : Ctx)
   match fits.reverse with
   | [(s, rest, outs)] =>
     if s.outs.isEmpty || wholeTask sigs n.op then if rest.any isOpen then
-      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}{((rest.filter isOpen).head?.map (hint sigs show_ ·.2)).getD ""}"
+      throw s!"'{n.op}' would leave open: {", ".intercalate ((rest.filter isOpen).map (·.1))}"
     return outs
   | (s, _) :: (t, _) :: _ =>
     let names (s : Sig) := ", ".intercalate (s.needs.map (·.1))
@@ -144,7 +132,7 @@ def RawBody.infer (b : RawBody) (sigs : Sigs) (show_ : Ty → String) : Inferred
           unless good do
             problems := s!"{label}{from_} goes to {target}, which promises {x}: {show_ t}, but there {match Γ.lookup x with | some t => s!"'{x}' is {show_ t}" | none => s!"is no '{x}'"}" :: problems
         for (x, t) in Γ do if isOpen (x, t) && (Δ.lookup x).isNone then
-          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open{hint sigs show_ t}" :: problems
+          problems := s!"{label}{from_} goes to {target} and leaves '{x}' ({show_ t}) open" :: problems
       continue
     let some n := nodes[target]?
       | problems := s!"{label}{from_} goes to '{target}', which does not exist" :: problems; continue

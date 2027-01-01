@@ -119,11 +119,11 @@ theorem Sources.run_cons {x : String} {t : Ty} {Δ : Ctx} (r : Env T Ρ) (e : En
 def Get.sources : {Δ Δ' : Ctx} → {x : String} → {t : Ty} → Get Δ x t Δ' → Sources T Ρ Γ Δ → Source T Ρ Γ t × Sources T Ρ Γ Δ'
   | _, _, _, _, .val, p => (p.first, p)
   | _, _, _, _, .res le, p => (.pass le p.first, p.others)
-  | _, _, _, _, .later, p | _, _, _, _, .duty, p => (p.first, p.others)
+  | _, _, _, _, .duty, p => (p.first, p.others)
   | _, _, _, _, .skip _ g, p => let (a, q) := g.sources p.others; (a, .one p.first q)
 theorem Get.sources_run (r : Env T Ρ) (e : Env T Γ) : {Δ Δ' : Ctx} → {x : String} → {t : Ty} → (g : Get Δ x t Δ') → (p : Sources T Ρ Γ Δ) →
     ((g.sources p).1.run r e, (g.sources p).2.run r e) = g.run (p.run r e)
-  | _, _, _, _, .val, .one _ _ | _, _, _, _, .res _, .one _ _ | _, _, _, _, .later, .one _ _ | _, _, _, _, .duty, .one _ _ => rfl
+  | _, _, _, _, .val, .one _ _ | _, _, _, _, .res _, .one _ _ | _, _, _, _, .duty, .one _ _ => rfl
   | _, _, _, _, .skip _ g, .one s more => by
     have := Get.sources_run r e g more
     simp only [Get.sources, Sources.others, Sources.first, Sources.run, Get.run, ← this]

@@ -17,8 +17,8 @@ variable (P : Prog T)
 /-- Who waits for a part to return, with what the part cannot see. -/
 inductive Stack : Sig → Type
   | bottom {needs : Ctx} : Stack ⟨needs, []⟩
-  /-- Another thread wants to know how it ends, or with `here` a task of this one. The number says which. -/
-  | job (id : Nat) (part : Fin P.world.sigs.size) (goes : P.world.sigs[part].goes P.world.bases = true) (here : Bool) : Stack P.world.sigs[part]
+  /-- The first thread wants to know how it ends. The number says which of its tasks. -/
+  | job (id : Nat) (part : Fin P.world.sigs.size) (goes : P.world.sigs[part].goes P.world.bases = true) : Stack P.world.sigs[part]
   /-- It goes on by itself, and nobody wants to know how it ends. -/
   | alone (part : Fin P.world.sigs.size) (plain : P.world.sigs[part].outs.all (·.2.noRes) = true) : Stack P.world.sigs[part]
   | push {s : Sig} {Γ : Ctx} (part : Fin P.world.sigs.size)
@@ -43,14 +43,12 @@ structure Report where
   part : Fin P.world.sigs.size
   goes : P.world.sigs[part].goes P.world.bases = true
   did : Did T P.world.sigs[part]
-  /-- It is for a task of this thread. -/
-  here : Bool
 
 variable {P}
 
-def Job.start (j : Job P) (here : Bool) : At P :=
+def Job.start (j : Job P) : At P :=
   let entry := (P.body j.part).entry
-  ⟨j.part, entry.target, entry.fits.run j.env, .job j.id j.part j.goes here⟩
+  ⟨j.part, entry.target, entry.fits.run j.env, .job j.id j.part j.goes⟩
 
 /-- What is open in it, and how it is when it comes from another thread. -/
 instance : Carried (Job P) where opens j := j.env.opens P.world.bases
@@ -62,8 +60,7 @@ def Report.arrived (r : Report P) : Report P := { r with did := ⟨r.did.outcome
 
 def Stack.goes : {s : Sig} → Stack P s → Bool
   | _, .bottom => false
-  | _, .job _ _ _ here => !here
-  | _, .alone .. => true
+  | _, .job .. | _, .alone .. => true
   | _, .push _ block _ _ _ below => block.rest.goes P.world.bases && below.goes
 def Stack.opens : {s : Sig} → Stack P s → List (UInt32 × Open)
   | _, .push _ _ rest _ _ below => rest.opens P.world.bases ++ below.opens
@@ -74,7 +71,7 @@ def Stack.handles : {s : Sig} → Stack P s → List Handle
 def Stack.arrived : {s : Sig} → Stack P s → Stack P s
   | _, .push part block rest same whole below => .push part block (rest.arrived P.world.bases) same whole below.arrived
   | _, .bottom => .bottom
-  | _, .job id part goes here => .job id part goes here
+  | _, .job id part goes => .job id part goes
   | _, .alone part plain => .alone part plain
 
 def At.goes (a : At P) : Bool := (there (P.body a.part).ctxs P.world.sigs[a.part].outs a.target).goes P.world.bases && a.stack.goes
@@ -88,18 +85,21 @@ inductive Errand (P : Prog T)
   | task (a : At P) (goes : a.goes = true)
 instance : Carried (Errand P) where opens | .job j => Carried.opens j | .task a _ => a.opens
 /-- Where it begins, for whoever gets it. -/
-def Errand.at : Errand P → At P | .job j => j.arrived.start false | .task a _ => a.arrived
+def Errand.at : Errand P → At P | .job j => j.arrived.start | .task a _ => a.arrived
 
 /-- What is sent. -/
 structure Letter (P : Prog T) where
   queue : Fin P.world.queues.length
-  what : P.world.queues[queue].val.den T
-/-- For another queue there is none. -/
-def Letter.give {A : Type u} (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → A) (l : Letter P) : Option A :=
-  if h : l.queue = queue then some (got (h ▸ l.what)) else none
-
-/-- The outcomes of `await` are those of the part. -/
-def Did.awaited {s : Sig} (d : Did T s) (part : Nat) : Did T (s.awaiting part) := ⟨d.outcome, d.env⟩
+  lies : P.world.queues[queue].of.lies P.world.bases = true
+  what : Env T P.world.queues[queue].gives
+instance : Carried (Letter P) where opens l := l.what.opens P.world.bases
+/-- For who gets it. For another queue there is none. -/
+def Letter.give {A : Type u} (queue : Fin P.world.queues.length) (got : Env T P.world.queues[queue].gives → A) (l : Letter P) : Option A :=
+  if h : l.queue = queue then some (got (h ▸ l.what.arrived P.world.bases)) else none
+/-- What the sender has if nobody gets it. -/
+def _root_.Tsunagi.Core.Queue.keep : (q : Queue) → Env T q.gives → Env T q.back
+  | ⟨.val _, _⟩, _ => ()
+  | ⟨.res _, _⟩, e | ⟨.duty .., _⟩, e => e
 
 def Did.go {part : Fin P.world.sigs.size} {Γ : Ctx}
     (block : Block P.world (P.world.homes part) (P.body part).ctxs P.world.sigs[part].outs Γ) (rest : Env T block.rest)
@@ -120,20 +120,19 @@ def Did.goFast {part : Fin P.world.sigs.size} {Γ : Ctx}
 /-- Returns from a part. The main graph has no exits. `none`: nobody wants to know. -/
 def Stack.leave : {s : Sig} → Stack P s → Did T s → At P ⊕ Option (Report P)
   | _, .bottom, d => d.outcome.elim0
-  | _, .job id part goes here, d => .inr (some ⟨id, part, goes, d, here⟩)
+  | _, .job id part goes, d => .inr (some ⟨id, part, goes, d⟩)
   | _, .alone .., _ => .inr none
   | _, .push _ block rest same _ below, d => .inl ((same ▸ d : Did T block.sig).go block rest below)
 
-/-- What all tasks share: values in cells, and open things in pools. `common`: the cells that other threads use too are there, and what `cells` says of them means nothing. -/
+/-- What all tasks share: values in cells. `common`: the cells that other threads use too are there, and what `cells` says of them means nothing. -/
 structure Shared (P : Prog T) where
   cells : Env T P.world.cells
-  pools : Store T P.world.pools
   common : Option (Common (Env T P.world.cells)) := none
 /-- What a thread begins with. -/
 structure Cells (P : Prog T) where
   own : Env T P.world.cells
   common : Option (Common (Env T P.world.cells)) := none
-def Cells.start (c : Cells P) : Shared P := ⟨c.own, .empty _, c.common⟩
+def Cells.start (c : Cells P) : Shared P := ⟨c.own, c.common⟩
 /-- Where the cells of a function are, if other threads use them too. -/
 @[inline] def Shared.place {Γ : Ctx} (common : Option (Common (Env T P.world.cells))) (slots : Slots P.world.cells Γ) : Option (Common (Env T P.world.cells)) :=
   -- First the slots: so Lean sees without knowing `common` that a function without cells needs nothing from there.
@@ -148,12 +147,12 @@ def Cells.start (c : Cells P) : Shared P := ⟨c.own, .empty _, c.common⟩
   let (d, new) := f.run e mine
   (d, slots.close new others)
 def Shared.run (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) : Shared P → Talk (Did T f.sig × Shared P)
-  | ⟨cells, pools, common⟩ => match Shared.place common slots with
-    | none => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
+  | ⟨cells, common⟩ => match Shared.place common slots with
+    | none => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, common⟩)
     | some c => .call (.update c f.writes (f.within slots e)) fun
-      | .ok d => .done (d, ⟨cells, pools, common⟩)
+      | .ok d => .done (d, ⟨cells, common⟩)
       -- The table says that there is no such answer.
-      | .error _ => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
+      | .error _ => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, common⟩)
 
 /-- Something that a task wants to do with cells, and it may be too early for that. -/
 structure Tries (P : Prog T) where
@@ -176,15 +175,11 @@ inductive Turn (P : Prog T) (A : Type u)
   `here`: without other threads. -/
   | apart (job : Job P) (back : Did T P.world.sigs[job.part] → A) (here : A)
   | report (r : Report P)
-  /-- The same, and the task goes on. The number of the job is that of the future. -/
-  | begin (job : Job P) (a : A)
-  | await (id : Nat) (part : Fin P.world.sigs.size) (back : Did T P.world.sigs[part] → A)
-  | forget (id : Nat) (a : A)
   | openBox (queue most : Nat) (back : Handle → To → A)
   | closeBox (box : Handle) (a : A)
   | post (to : Nat) (what : Letter P) (ok full gone : A)
   /-- `late`: how long it waits, and what then. `self`: the same task before it has looked into the inbox. So it can go on in another thread. What is a function has none. -/
-  | receive (box : Handle) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → A) (late : Option (Nat × A)) (self : Option A)
+  | receive (box : Handle) (queue : Fin P.world.queues.length) (got : Env T P.world.queues[queue].gives → A) (late : Option (Nat × A)) (self : Option A)
   /-- `ready`: epoll says under the number of the task when something open can be read, and then it goes on here. `self`: as for `receive`. It is used if there is no deadline. -/
   | when_ (t : Tries P) (got : Did T t.f.sig → A) (ready : Option A) (self : Option A)
   | spawn (new : At P) (here : A)
@@ -235,12 +230,6 @@ where
       .done (all, .apart ⟨id, callee, goes, e⟩
         (fun d => (same ▸ (d : Did T P.world.sigs[callee]) : Did T block.sig).go block rest stack)
         ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
-    | _, .begin callee goes _, e, same, _ =>
-      .done (all, .begin ⟨id, callee, goes, e⟩ ((same ▸ (⟨(0 : Fin 1), id, ()⟩ : Did T (P.world.sigs[callee].beginning callee)) : Did T block.sig).go block rest stack))
-    | _, .await callee _ _, (ticket, _), same, _ =>
-      .done (all, .await ticket callee fun d => (same ▸ d.awaited callee : Did T block.sig).go block rest stack)
-    | _, .forget callee _, (ticket, _), same, _ =>
-      .done (all, .forget ticket ((same ▸ (⟨(0 : Fin 1), ()⟩ : Did T (forgetting callee)) : Did T block.sig).go block rest stack))
     | _, .make i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].make i e : Did T block.sig).go block rest stack))
     | _, .owe i _, e, same, _ =>
@@ -249,25 +238,19 @@ where
       .done (all, .go ((same ▸ P.world.duties[i].open i e : Did T block.sig).go block rest stack))
     | _, .open_ i _, e, same, _ =>
       .done (all, .go ((same ▸ P.world.states[i].open i e : Did T block.sig).go block rest stack))
-    | _, .put seat _, e, same, _ =>
-      let (d, pools) := Pool.put _ seat e all.pools
-      .done ({ all with pools }, .go ((same ▸ d : Did T block.sig).go block rest stack))
-    | _, .take seat _, e, same, _ =>
-      let (d, pools) := Pool.take _ seat e all.pools
-      .done ({ all with pools }, .go ((same ▸ d : Did T block.sig).go block rest stack))
 
     | _, .openBox i, _, same, _ =>
       .done (all, .openBox i P.world.queues[i].most fun box to => (same ▸ (⟨(0 : Fin 1), box, to, ()⟩ : Did T (Queue.opening i)) : Did T block.sig).go block rest stack)
     | _, .closeBox i, (box, _), same, _ =>
       .done (all, .closeBox box ((same ▸ (⟨(0 : Fin 1), ()⟩ : Did T (Queue.closing i)) : Did T block.sig).go block rest stack))
-    | _, .post i, (to, data, _), same, _ =>
+    | _, .post i lies, (to, e), same, _ =>
       let on (n : Fin 3) (none_ : Env T ((P.world.queues[i].sending i).outs.get n).2) := (same ▸ (⟨n, none_⟩ : Did T (P.world.queues[i].sending i)) : Did T block.sig).go block rest stack
       -- A function of the program can make an address of another kind. Nobody gets anything over it.
-      .done (all, if to.queue = i then .post to.box ⟨i, data⟩ (on 0 ()) (on 1 ()) (on 2 ()) else .go (on 2 ()))
+      .done (all, if to.queue = i then .post to.box ⟨i, lies, e⟩ (on 0 ()) (on 1 (P.world.queues[i].keep e.unknown)) (on 2 (P.world.queues[i].keep e.unknown)) else .go (on 2 (P.world.queues[i].keep e)))
     | _, .receive i, (box, _), same, _ =>
-      .done (all, .receive box i (fun data => (same ▸ (⟨(0 : Fin 1), box, data, ()⟩ : Did T (P.world.queues[i].receiving i)) : Did T block.sig).go block rest stack) none (some self))
+      .done (all, .receive box i (fun it => (same ▸ (⟨(0 : Fin 1), box, it⟩ : Did T (P.world.queues[i].receiving i)) : Did T block.sig).go block rest stack) none (some self))
     | _, .receiveBy i, (box, deadline, _), same, _ =>
-      .done (all, .receive box i (fun data => (same ▸ (⟨(0 : Fin 2), box, data, ()⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)
+      .done (all, .receive box i (fun it => (same ▸ (⟨(0 : Fin 2), box, it⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)
         (some (deadline.ms, (same ▸ (⟨(1 : Fin 2), box, ()⟩ : Did T (P.world.queues[i].receivingBy i)) : Did T block.sig).go block rest stack)) none)
     | _, .spawn callee plain, e, same, _ =>
       let entry := (P.body callee).entry
@@ -312,11 +295,11 @@ def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At
     match Shared.place all.common slots with
     | some _ => other ()
     | none =>
-      let ⟨cells, pools, common⟩ := all
+      let ⟨cells, common⟩ := all
       let (d, cells) := f.within slots (same ▸ block.needs.1.run () env : Env T f.sig.needs) cells
       let d : Did T block.sig := same ▸ d
       let way := block.next d.outcome
-      go ⟨cells, pools, common⟩ part way.target (way.soon.1.run d.env env) stack
+      go ⟨cells, common⟩ part way.target (way.soon.1.run d.env env) stack
   | _, .call callee, same, whole =>
     let body := P.body callee
     go all callee body.entry.target (body.start.1.run () (same ▸ block.needs.1.run () env : Env T P.world.sigs[callee].needs))

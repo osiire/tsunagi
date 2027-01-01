@@ -15,6 +15,7 @@ abbrev What := Nat × List String
 @[extern "tsunagi_linux_report"] opaque report (crew : @& Crew) (what : What) : Out UInt32
 @[extern "tsunagi_linux_reports"] opaque reports (crew : @& Crew) (bell : UInt32) : Out (List What)
 @[extern "tsunagi_linux_open_box"] opaque openBox (crew : @& Crew) (most : UInt32) : Out (UInt32 × Nat)
+@[extern "tsunagi_linux_end_box"] opaque endBox (crew : @& Crew) (box : UInt32) : Out (List What)
 @[extern "tsunagi_linux_close_box"] opaque closeBox (crew : @& Crew) (box : UInt32) : Out UInt32
 @[extern "tsunagi_linux_post"] opaque post (crew : @& Crew) (to : @& Nat) (what : What) : Out UInt32
 @[extern "tsunagi_linux_poll"] opaque poll (crew : @& Crew) (box : UInt32) : Out (Option What)
@@ -50,9 +51,12 @@ partial def work (c shared gate : Crew) (bell : UInt32) (own : List (UInt32 × N
       match ← poll c box with
       | .ok (some x) =>
         if got == each then
+          -- One that nobody has taken comes out at the end, and nobody gets into it any more.
+          let good := match ← post c to (n, l), ← endBox c box, ← post c to x with
+            | .ok 0, .ok [y], .ok 2 => counted x && counted y && y.2.length == l.length
+            | _, _, _ => false
           discard (closeBox c box)
-          -- Nobody gets into it any more.
-          if let .ok 2 ← post c to x then discard (report c (if counted x then 0 else 1, [])) else discard (report c (1, []))
+          if let .ok 2 ← post c to x then discard (report c (if good then 0 else 1, [])) else discard (report c (1, []))
         else discard (hand c (if counted x then n + 1000000 else 1000000 + i, (toString n :: l).take 5))
       | _ => discard (park c box job)
     else

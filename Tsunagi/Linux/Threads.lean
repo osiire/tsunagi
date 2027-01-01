@@ -21,18 +21,20 @@ def Step (k g k' g' : Kernel) : Prop :=
 
 /-- What a call puts into the line between the threads. -/
 def Call.gives : {α : Type} → Call α → List (UInt32 × Open)
-  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what => Carried.opens what
+  | _, @Call.hand _ _ _ _ _ what | _, @Call.report _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what | _, @Call.post _ _ _ _ _ _ what => Carried.opens what
   | _, _ => []
 /-- What comes out of it with an answer. -/
 def Call.takes : {α : Type} → Call α → α → List (UInt32 × Open)
   | _, @Call.nextJob _ _ _ _ _ _ _, job => Carried.opens job
-  | _, @Call.reports .., l => l.flatMap Carried.opens
+  | _, @Call.reports .., l | _, @Call.endBox .., l => l.flatMap Carried.opens
+  | _, @Call.poll .., letter => Carried.opens letter
   | _, _, _ => []
-/-- Whether a call is about the line at all. -/
-def Call.lines : {α : Type} → Call α → Option Bool
-  | _, @Call.hand .. | _, @Call.report .. | _, @Call.park .. | _, @Call.parkAt .. => some true
-  | _, @Call.nextJob .. | _, @Call.reports .. => some false
-  | _, _ => none
+/-- Whether a call is about the line at all. What did not get into an inbox never lay there. -/
+def Call.lines : {α : Type} → Call α → α → Option Bool
+  | _, @Call.hand .., _ | _, @Call.report .., _ | _, @Call.park .., _ | _, @Call.parkAt .., _ => some true
+  | _, @Call.nextJob .., _ | _, @Call.reports .., _ | _, @Call.poll .., _ | _, @Call.endBox .., _ => some false
+  | _, @Call.post .., n => if n == 0 then some true else none
+  | _, _, _ => none
 
 variable {k g : Kernel}
 theorem is_within (h : k.within g) {fd : UInt32} {p : Open → Bool} (m : k.is fd p = true) : g.is fd p = true := by
@@ -95,7 +97,7 @@ theorem Step.trans {k₁ g₁ k₂ g₂ : Kernel} (a : Step k g k₁ g₁) (b : 
   · exact .inr ⟨b1, a2⟩
 
 /-- **Whatever Linux answers to all, it is an answer that the thread has reckoned with, and it touches nothing of the others.** -/
-theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.within g) (m : may k c = true) (own : c.lines = none) (e : after g c a = some g') :
+theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.within g) (m : may k c = true) (own : c.lines a = none) (e : after g c a = some g') :
     ∃ k', after k c a = some k' ∧ Step k g k' g' := by
   cases c
   case pipe =>
@@ -117,7 +119,11 @@ theorem after_within {α : Type} (c : Call α) (a : α) {g' : Kernel} (h : k.wit
     split at e <;> cases e
     rename_i q; simp only [q, ite_true]
     exact ⟨_, rfl, .change h (mine m)⟩
-  case hand | report | nextJob | reports | park | parkAt => simp [Call.lines] at own
+  case hand | report | nextJob | reports | park | parkAt | poll | endBox => simp [Call.lines] at own
+  case post =>
+    have no : (a == 0) = false := by cases q : a == 0 <;> simp [Call.lines, q] at own ⊢
+    simp only [after.eq_def, no, Bool.false_eq_true, ite_false, Option.some.injEq] at e ⊢; subst e
+    exact ⟨_, rfl, .same⟩
   case epollCtl =>
     simp only [may.eq_def, Bool.and_eq_true] at m
     simp only [after.eq_def, Option.some.injEq] at e ⊢; subst e
@@ -169,13 +175,13 @@ def next (l : Nat → Side) (i : Nat) (t : Talk (l i).α) (k : Kernel) : Nat →
 that lies in it. This is all that is believed of the line. -/
 inductive Next' (l : Nat → Side) (line : List (UInt32 × Open)) (g : Kernel) : (Nat → Side) → List (UInt32 × Open) → Kernel → Prop
   | ok {β : Type} (i : Nat) (c : Call β) (n : Except UInt32 β → Talk (l i).α) (a : β) (g' k' : Kernel) (q : (l i).talk = .call c n)
-      (own : c.lines = none) (e : after g c a = some g') (e' : after (l i).has c a = some k') :
+      (own : c.lines a = none) (e : after g c a = some g') (e' : after (l i).has c a = some k') :
       Next' l line g (next l i (n (.ok a)) k') line g'
   | give {β : Type} (i : Nat) (c : Call β) (n : Except UInt32 β → Talk (l i).α) (a : β) (k' : Kernel) (q : (l i).talk = .call c n)
-      (own : c.lines = some true) (e' : after (l i).has c a = some k') :
+      (own : c.lines a = some true) (e' : after (l i).has c a = some k') :
       Next' l line g (next l i (n (.ok a)) k') (c.gives ++ line) (g.setAll c.gives)
   | take {β : Type} (i : Nat) (c : Call β) (n : Except UInt32 β → Talk (l i).α) (a : β) (k' : Kernel) (rest : List (UInt32 × Open))
-      (q : (l i).talk = .call c n) (own : c.lines = some false) (from_ : line.Perm (c.takes a ++ rest)) (e' : after (l i).has c a = some k') :
+      (q : (l i).talk = .call c n) (own : c.lines a = some false) (from_ : line.Perm (c.takes a ++ rest)) (e' : after (l i).has c a = some k') :
       Next' l line g (next l i (n (.ok a)) k') rest g
   | error {β : Type} (i : Nat) (c : Call β) (n : Except UInt32 β → Talk (l i).α) (e : UInt32) (q : (l i).talk = .call c n) :
       Next' l line g (next l i (n (.error e)) (failed (l i).has c e)) line (failed g c e)
@@ -380,11 +386,11 @@ theorem Apart.take {l : Nat → Side} {line what rest : List (UInt32 × Open)} (
 
 /-- Whatever comes out of the line, whoever gets it has reckoned with it: it holds nothing with that number. -/
 theorem Apart.comes {l : Nat → Side} {line rest : List (UInt32 × Open)} (h : Apart l line g) (i : Nat) {β : Type} {c : Call β} {a : β}
-    (own : c.lines = some false) (p : line.Perm (c.takes a ++ rest)) : ∃ k', after (l i).has c a = some k' := by
+    (own : c.lines a = some false) (p : line.Perm (c.takes a ++ rest)) : ∃ k', after (l i).has c a = some k' := by
   have once := (p.map (·.1)).nodup_iff.1 h.once
   rw [List.map_append, List.nodup_append] at once
   have := giveAll_free (k := (l i).has) once.1 fun x n => h.nobody i x (p.mem_iff.2 (List.mem_append_left _ n))
-  cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.true_eq_false] at own <;> exact this
+  cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.true_eq_false] at own <;> first | exact this | (split at own <;> cases own)
 
 /-- **Whichever thread goes next, and whatever Linux answers: all stay safe, and nobody touches what is another's or lies in the line.** -/
 theorem Apart.next {l l' : Nat → Side} {line line' : List (UInt32 × Open)} {g' : Kernel} (h : Apart l line g) (n : Next' l line g l' line' g') :
@@ -398,13 +404,18 @@ theorem Apart.next {l l' : Nat → Side} {line line' : List (UInt32 × Open)} {g
   | give i c next a k' q own e' =>
     have s := h.safe i; rw [q] at s
     have s' := s.2.1 a k' e'
-    cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.false_eq_true] at own <;>
+    cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.false_eq_true] at own
+    case post =>
+      have yes : (a == 0) = true := by cases q : a == 0 <;> simp [q] at own ⊢
+      simp only [after.eq_def, yes, ite_true, Option.some.injEq] at e'; subst e'; exact h.give i (by simpa only [may.eq_def] using s.1) s'
+    all_goals
       (simp only [after.eq_def, Option.some.injEq] at e'; subst e'; exact h.give i (by simpa only [may.eq_def] using s.1) s')
   | take i c next a k' rest q own p e' =>
     have s := h.safe i; rw [q] at s
     have s' := s.2.1 a k' e'
-    cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.true_eq_false] at own <;>
-      (simp only [after.eq_def] at e'; exact h.take i p e' s')
+    cases c <;> simp only [Call.lines, reduceCtorEq, Option.some.injEq, Bool.true_eq_false] at own
+    case post => split at own <;> cases own
+    all_goals (simp only [after.eq_def] at e'; exact h.take i p e' s')
   | error i c next n q =>
     have s := h.safe i; rw [q] at s
     exact h.step (failed_within c n (h.within i) s.1) (s.2.2 n)

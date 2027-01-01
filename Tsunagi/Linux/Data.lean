@@ -28,7 +28,8 @@ def Streams.after (s : Streams) : {α : Type} → Call α → α → Streams
   | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd | _, .crew .., (_, fd) | _, .enlist _, fd | _, .openBox .., (fd, _) => s.at fd {}
   | _, .pipe, (read, write) => (s.at read {}).at write {}
   | _, @Call.nextJob _ _ _ _ _ _ _, job => s.come (Carried.opens job)
-  | _, @Call.reports .., l => s.come (l.flatMap Carried.opens)
+  | _, @Call.reports .., l | _, @Call.endBox .., l => s.come (l.flatMap Carried.opens)
+  | _, @Call.poll .., letter => s.come (Carried.opens letter)
   | _, _, _ => s
 /-- After an error. If it only says "later", we have begun to send, and Linux has taken nothing. -/
 def Streams.failed (s : Streams) : {α : Type} → Call α → UInt32 → Streams
@@ -139,7 +140,10 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     next few => exact h.sends allowed _ few
   case close | closeBox => subst e; exact h.close _
   case hand | report | park | parkAt => subst e; exact h.without _
-  case nextJob | reports => exact h.come e
+  case nextJob | reports | endBox | poll => exact h.come e
+  case post => subst e; split
+               · exact h.without _
+               · exact h
   case recv | read | write | readAt | writeAt | output | random | sendTo | receiveFrom => split at e <;> cases e; exact h
   all_goals first
     | (subst e; exact h)

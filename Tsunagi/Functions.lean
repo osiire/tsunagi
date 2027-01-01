@@ -61,7 +61,7 @@ syntax (name := asType) "as% " term : term
 def q (s : String) : String := s.quote
 def sigText (s : Sig) : String := s!"⟨{ctxText s.needs}, [{", ".intercalate (s.outs.map fun (o, Γ) => s!"({q o}, {ctxText Γ})")}]⟩"
 def getS : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → Get Γ x t Γ' → String
-  | _, _, _, _, .val => ".val" | _, _, _, _, .res _ => "(.res rfl)" | _, _, _, _, .later => ".later" | _, _, _, _, .duty => ".duty"
+  | _, _, _, _, .val => ".val" | _, _, _, _, .res _ => "(.res rfl)" | _, _, _, _, .duty => ".duty"
   | _, _, _, _, .skip _ g => s!"(.skip (ne_of rfl) {getS g})"
 def litS : (v : Val) → v.Lit → String
   | .nat, n => s!"({n} : Nat)"
@@ -84,7 +84,7 @@ def slotsS : {all Γ : Ctx} → Slots all Γ → String | _, _, .done => ".done"
 def getV (any : Bool) : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → Get Γ x t Γ' → List String → String × List String
   | _, _, _, _, .val, a :: r => (a, a :: r)
   | (_, .res r) :: _, _, _, .res r', .res _, a :: l => (if r = r' then a else if any then (match r with | .own _ (some _) => a ++ ".1" | _ => a) else s!"(Res.pass (T := tsuTypes) (r := {reprStr r}) (r' := {reprStr r'}) rfl {a})", l)
-  | _, _, _, _, .later, a :: r | _, _, _, _, .duty, a :: r => (a, r)
+  | _, _, _, _, .duty, a :: r => (a, r)
   | _, _, _, _, .skip _ g, b :: r => let (a, r) := getV any g r; (a, b :: r)
   | _, _, _, _, _, [] => ("UNKNOWN", [])
 def takeV (any : Bool) : {Γ n r : Ctx} → Take Γ n r → List String → List String × List String
@@ -100,7 +100,7 @@ def tupleS (l : List String) : String := "(" ++ String.join (l.map (· ++ ", "))
 
 /-- What an operation is about, for a library that does not know its number. -/
 inductive About
-  | state (k : Nat) (opens : Bool) | duty (k : Nat) (opens : Bool) | pool (k : Nat) (takes : Bool) | queue (k : Nat) (word : String) | later (word : String) (part : Nat)
+  | state (k : Nat) (opens : Bool) | duty (k : Nat) (opens : Bool) | queue (k : Nat) (word : String) | spawn (part : Nat)
   deriving Inhabited
 inductive Kind | act | fn (name slots : String) (cells : Bool) | when_ (name slots : String) | call (part : Nat) | apart (part : Nat) | other (about : About)
 structure Out where
@@ -152,7 +152,7 @@ def run (text : String) : CommandElabM Unit := do
 
 /-- What a program must say of itself. The first five are for a library, the others for one part. -/
 inductive Key
-  | type (name : String) | state (name : String) | duty (name : String) | pool (name : String) | queue (name : String)
+  | type (name : String) | state (name : String) | duty (name : String) | queue (name : String)
   | part (name : String) | goes (name : String) | slots (cells : List String) | needs (name : String)
   deriving Inhabited, BEq
 /-- Parts that were made once. They stand in the namespace `space`, with their place in `parts` as their number. -/
@@ -243,7 +243,7 @@ def Place.text (c : Place) (s : String) : String := Id.run do
       let word := String.ofList (l.extract i j).toList
       let defines := ["def", "abbrev", "theorem", "structure"].contains last
       if defines then inside := ((tokenOf word).map (·.1)).getD inside
-      let isNumber := word.toNat?.isSome && ["Val.own", "Res.own", "Ty.later", "Ty.duty", "Val.to", "Thing.inbox"].any fun e => last.endsWith e
+      let isNumber := word.toNat?.isSome && ["Val.own", "Res.own", "Ty.duty", "Val.to", "Thing.inbox"].any fun e => last.endsWith e
       out := out ++ (if isNumber then c.number last word.toNat! else c.name defines inside word)
       last := word; i := j
     else
@@ -260,9 +260,7 @@ def reachedFrom (start : List String) (l : List Item) : List Item := Id.run do
     if have_.contains n then continue
     have_ := n :: have_
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
-    | some (.part _ needs exits _ nodes _) =>
-      let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
-      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget", "orRead"] n.op).toList) ++ types ++ todo
+    | some (.part _ _ _ _ nodes _) => todo := nodes.flatMap (fun n => n.op :: (before ["spawn", "orRead"] n.op).toList) ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
@@ -291,7 +289,6 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
   let bodies := p.bodies.toArray
   let _states := p.names.states.filterMap (·.state)
   let _duties := p.names.duties.map (·.duty)
-  let _pools := p.names.pools.map (·.pool)
   let apart := (p.bodies.filter (·.apart)).map (·.name)
   let index (x : String) := p.bodies.findIdx? (·.name == x)
   let mut usedFns : List String := []
@@ -321,11 +318,9 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
       if let some k := index n.op then
         let s := bodies[k]!.sig
         cands := cands ++ [if apart.contains n.op && !s.outs.isEmpty then (s!".apart ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl rfl", .apart k, s, s!"sig_{k}") else (s!".call ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .call k, s, s!"sig_{k}")]
-      for (word, f) in [(".begin", fun (s : Sig) k => s.beginning k), (".await", fun s k => s.awaiting k), (".forget", fun _ k => forgetting k), (".spawn", fun s _ => s.spawning)] do
-        let part := (n.op.dropEnd word.length).toString
-        if n.op.endsWith word && (word == ".spawn" || apart.contains part) then if let some k := index part then
-          let s := f bodies[k]!.sig k
-          cands := cands ++ [(s!"{word} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl{if word == ".forget" || word == ".spawn" then "" else " rfl"}", .other (.later word k), s, s!"({sigText s} : Sig)")]
+      if n.op.endsWith ".spawn" then if let some k := index (n.op.dropEnd ".spawn".length).toString then
+        let s := bodies[k]!.sig.spawning
+        cands := cands ++ [(s!".spawn ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.spawn k), s, s!"({sigText s} : Sig)")]
       for (s, k) in p.names.states.zipIdx do if let some t := s.state then
         if n.op == s.name ++ ".make" then cands := cands ++ [(s!".make ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.state k false), t.making k, s!"({sigText (t.making k)} : Sig)")]
         if n.op == s.name ++ ".open" then cands := cands ++ [(s!".open_ ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl", .other (.state k true), t.opening k, s!"({sigText (t.opening k)} : Sig)")]
@@ -336,13 +331,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
       for (s, k) in p.names.queues.zipIdx do
         let t := s.queue
         for (word, op, sig) in [(".open", "openBox", Queue.opening k), (".close", "closeBox", Queue.closing k), (".send", "post", t.sending k), (".receive", "receive", t.receiving k), (".receiveBy", "receiveBy", t.receivingBy k)] do
-          if n.op == s.name ++ word then cands := cands ++ [(s!".{op} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .other (.queue k op), sig, s!"({sigText sig} : Sig)")]
-      for (s, k) in p.names.pools.zipIdx do
-        let t := s.pool
-        let pool := s!"(p := ⟨{q t.home}, {reprStr t.res}, {t.most}⟩)"
-        let seat := String.join (List.replicate k "(.skip ") ++ ".here" ++ String.join (List.replicate k ")")
-        if n.op == s.name ++ ".put" then cands := cands ++ [(s!".put {pool} {seat} rfl", .other (.pool k false), t.putting, s!"({sigText t.putting} : Sig)")]
-        if n.op == s.name ++ ".take" then cands := cands ++ [(s!".take {pool} {seat} rfl", .other (.pool k true), t.taking, s!"({sigText t.taking} : Sig)")]
+          if n.op == s.name ++ word then cands := cands ++ [(s!".{op} ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩{if op == "post" then " rfl" else ""}", .other (.queue k op), sig, s!"({sigText sig} : Sig)")]
       for ((x, ⟨s, _⟩), k) in acts.zipIdx do if x == n.op then cands := cands ++ [(s!".act act_{k}", .act, s, s!"act_{k}")]
       let name (x : String) := match n.args.lookup x with | some (.var y) => y | _ => x
       let mut done := false
@@ -455,13 +444,11 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   let nameOf (i : Nat) := bodies[i]!.name
   let stateName (k : Nat) := (names.states[k]?.map (·.name)).getD ""
   let dutyName (k : Nat) := (names.duties[k]?.map (·.name)).getD ""
-  let poolName (k : Nat) := (names.pools[k]?.map (·.name)).getD ""
   let queueName (k : Nat) := (names.queues[k]?.map (·.name)).getD ""
   let typeName (k : Nat) := names.types[k]?.getD ""
   let stateText (k : Nat) := match names.states[k]?.bind (·.state) with | some s => s!"(⟨{q s.home}, {reprStr s.base}, {fieldS s.field}, rfl⟩ : State)" | none => "UNKNOWN"
   let dutyText (k : Nat) := match names.duties[k]? with | some d => let d := d.duty; s!"(⟨{q d.home}, {fieldS d.field}⟩ : Owed)" | none => "UNKNOWN"
-  let poolText (k : Nat) := match names.pools[k]? with | some d => let d := d.pool; s!"(⟨{q d.home}, {reprStr d.res}, {d.most}⟩ : Pool)" | none => "UNKNOWN"
-  let queueText (k : Nat) := match names.queues[k]? with | some d => s!"(⟨{reprStr d.val}, {d.most}⟩ : Queue)" | none => "UNKNOWN"
+  let queueText (k : Nat) := match names.queues[k]? with | some d => s!"(⟨{reprStr d.of}, {d.most}⟩ : Queue)" | none => "UNKNOWN"
   let cellsOf (f : String) : List String := (fnCells.lookup f).getD []
   let cellCtx (l : List String) : Ctx := l.map fun x => (x, (cells.lookup x).getD (.val .nat))
   let fnName (f : String) : String := (usedFns[((f.drop 3).toString.toNat?).getD 0]?).getD ""
@@ -473,14 +460,13 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     let own (Γ : Ctx) := Γ.filterMap fun | (_, .val (.own i)) => some (Key.type (typeName i)) | _ => none
     keys := keys ++ own sig.needs ++ sig.outs.flatMap (fun o => own o.2) ++ own (cellCtx (cellsOf (fnName f)))
   for i in here do keys := keys ++ (kinds i).filterMap fun
-    | .other (.state k _) => some (.state (stateName k)) | .other (.duty k _) => some (.duty (dutyName k)) | .other (.pool k _) => some (.pool (poolName k)) | .other (.queue k _) => some (.queue (queueName k)) | _ => none
+    | .other (.state k _) => some (.state (stateName k)) | .other (.duty k _) => some (.duty (dutyName k)) | .other (.queue k _) => some (.queue (queueName k)) | _ => none
   keys := keys.eraseDups
   let no_ (x : Key) := (keys.idxOf? x).getD 0
   let line (x : Key) (j : Nat) : String := match x with
     | .type n => s!"\n  t{j} : T.getD (N {idOf "type" n}) Unit = _root_.{written n}"
     | .state n => s!"\n  q{j} : N {idOf "state" n} < W.states.length\n  e{j} : W.states[(⟨N {idOf "state" n}, q{j}⟩ : Fin W.states.length)] = {stateText (names.states.findIdx (·.name == n))}"
     | .duty n => s!"\n  q{j} : N {idOf "duty" n} < W.duties.length\n  e{j} : W.duties[(⟨N {idOf "duty" n}, q{j}⟩ : Fin W.duties.length)] = {dutyText (names.duties.findIdx (·.name == n))}"
-    | .pool n => s!"\n  l{j} : Seat W.pools {poolText (names.pools.findIdx (·.name == n))}"
     | .queue n => s!"\n  q{j} : N {idOf "queue" n} < W.queues.length\n  e{j} : W.queues[(⟨N {idOf "queue" n}, q{j}⟩ : Fin W.queues.length)] = {queueText (names.queues.findIdx (·.name == n))}"
     | .part n => s!"\n  p{j} : N {idOf "part" n} < W.sigs.size\n  s{j} : W.sigs[(⟨N {idOf "part" n}, p{j}⟩ : Fin W.sigs.size)] = sig_{p.bodies.findIdx (·.name == n)}"
     | .goes n => s!"\n  g{j} : Sig.goes W.bases sig_{p.bodies.findIdx (·.name == n)} = true"
@@ -491,7 +477,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   -- What each part needs beside that.
   let needsOf (i : Nat) : List Key := ((kinds i).flatMap fun
     | .call c => [.part (nameOf c), .needs (nameOf c)] | .apart c => [.part (nameOf c), .goes (nameOf c), .needs (nameOf c)]
-    | .other (.later w c) => if w == ".forget" || w == ".spawn" then [.part (nameOf c)] else [.part (nameOf c), .goes (nameOf c)]
+    | .other (.spawn c) => [.part (nameOf c)]
     | .fn f _ true | .when_ f _ => [.slots (cellsOf (fnName f))] | _ => []).eraseDups
   for i in here do write s!"structure Needs_{places[i]!.2} (W : World T) (N : Nat → Nat) where\n  k : Keys W N{lines (needsOf i)}"
   for f in fnsHere do
@@ -520,20 +506,19 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     let stateKey (k : Nat) : String × String := let j := no_ (.state (stateName k)); (s!"(⟨N {idOf "state" (stateName k)}, k.k.q{j}⟩ : Fin W.states.length)", s!"k.k.e{j}")
     let dutyKey (k : Nat) : String × String := let j := no_ (.duty (dutyName k)); (s!"(⟨N {idOf "duty" (dutyName k)}, k.k.q{j}⟩ : Fin W.duties.length)", s!"k.k.e{j}")
     let queueKey (k : Nat) : String × String := let j := no_ (.queue (queueName k)); (s!"(⟨N {idOf "queue" (queueName k)}, k.k.q{j}⟩ : Fin W.queues.length)", s!"k.k.e{j}")
-    let word : About → String | .queue _ w => w | .state _ o => if o then "open" else "make" | .duty _ o => if o then "settle" else "owe" | .later w _ => (w.drop 1).toString | .pool _ o => if o then "take" else "put"
+    let word : About → String | .queue _ w => w | .state _ o => if o then "open" else "make" | .duty _ o => if o then "settle" else "owe" | .spawn _ => "spawn"
     let with_ (kind : Kind) (rfl_ : String) : String := match kind with
       | .call c => let (i, s, _) := partKey c; s!"{i} {s}"
       | .apart c => let (i, s, g) := partKey c; s!"{i} {s} {g}{rfl_}"
-      | .other (.later w c) => let (i, s, g) := partKey c; if w == ".forget" || w == ".spawn" then s!"{i} {s} rfl" else s!"{i} {s} {g}{rfl_}"
+      | .other (.spawn c) => let (i, s, _) := partKey c; s!"{i} {s} rfl"
       | .other (.state k _) => let (i, e) := stateKey k; s!"{i} {e}"
       | .other (.duty k _) => let (i, e) := dutyKey k; s!"{i} {e}"
-      | .other (.queue k _) => let (i, e) := queueKey k; s!"{i} {e}"
+      | .other (.queue k w) => let (i, e) := queueKey k; s!"{i} {e}{if w == "post" then " rfl" else ""}"
       | _ => ""
-    let homed : About → String | .later .. | .queue .. => s!"(home := {home}) " | _ => ""
+    let homed : About → String | .spawn _ | .queue .. => s!"(home := {home}) " | _ => ""
     let opText (m : Made) : String := match m.kind with
       | .call _ => s!"opCall {with_ m.kind " rfl"}"
       | .apart _ => s!"opApart {with_ m.kind " rfl"}"
-      | .other (.pool k t) => s!".{if t then "take" else "put"} (p := {poolText k}) k.k.l{no_ (.pool (poolName k))} rfl"
       | .other a => s!"as% (op{(word a).capitalize} {homed a}{with_ m.kind " rfl"})"
       | _ => m.op
     -- The graph.
@@ -566,7 +551,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let (closed, whole) := match m.kind with
         | .call _ => ("no (by rw [forks_call]; rfl)", "no (whole_call _ _ rfl)")
         | .apart _ => ("no (forks_apart ..)", "no (whole_apart ..)")
-        | .act | .fn .. | .when_ .. | .other (.pool ..) | .other (.later ".forget" _) => ("no rfl", "no rfl")
+        | .act | .fn .. | .when_ .. => ("no rfl", "no rfl")
         | .other a => (s!"no (forks_{word a} {homed a}{with_ m.kind " rfl"})", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
       write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
   blockOf (s := {sig}) (rest := {ctxText m.rest}) ({m.op}) (as% ({unsure m.take} : Take ctx_{p}_{i} {ctxText m.sig.needs} {ctxText m.rest})) ({name}) [{edges}] same% ({if m.closed then "fun _ => rfl" else closed}) ({if m.whole then "fun _ => rfl" else whole})"
@@ -576,8 +561,8 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
     let otherText (m : Made) (args : String) := match m.kind with
       | .other (.state k o) => s!"{if o then "openAt" else "makeAt"} (P := P) {(stateKey k).1} {stateText k} {args} w'"
       | .other (.duty k o) => s!"{if o then "settleAt" else "oweAt"} (P := P) {(dutyKey k).1} {dutyText k} {args} w'"
-      | .other (.later w c) => let (i, s, g) := partKey c; s!"{(w.drop 1).toString}At (P := P) {i}{if w == ".forget" then "" else " " ++ s}{if w == ".begin" then " " ++ g else if w == ".spawn" then " rfl" else ""} {args} w'"
-      | .other (.queue k w) => let (i, e) := queueKey k; s!"{w}At (P := P) {i} {e} {args} w'"
+      | .other (.spawn c) => let (i, s, _) := partKey c; s!"spawnAt (P := P) {i} {s} rfl {args} w'"
+      | .other (.queue k w) => let (i, e) := queueKey k; s!"{w}At (P := P) {i} {e}{if w == "post" then " rfl" else ""} {args} w'"
       | _ => s!"Tsunagi.Fun.does (P := P) (base 0) (home := {home}) ({m.op} : Op P.world _ {m.sigName}) {args} w'"
     let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
     let (targets, nodes, heads) := shapeOf made entry
@@ -650,8 +635,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
         let eq := match m.kind with
           | .call c => s!"(does_call (home := {home}) (C c') {all_} {args} w').trans ({hC c} c' {args} w')"
           | .apart c => s!"(does_apart (home := {home}) (C c') {all_} {args} w').trans (congrArg (fun f => apartAt (P := P) {with_ m.kind ""} {args} f w') (funext fun w' => {hC c} c' {args} w'))"
-          | .other (.later w _) => s!"does_{(w.drop 1).toString} (home := {home}) (C c') {all_} {args} w'"
-          | .other (.pool ..) | .act | .fn .. | .when_ .. => ""
+          | .act | .fn .. | .when_ .. => ""
           | .other a => s!"does_{word a} {homed a}(C c') {all_} {args} w'"
         if eq.isEmpty then s!"as% ({b})" else
           s!"Eq.trans (b := Tsunagi.Fun.Task.andThen ({t}) {there_}) (as% ({b})) (congrArg (fun t => Tsunagi.Fun.Task.andThen t {there_}) (as% ({eq}) : Tsunagi.Fun.does (P := P) (home := {home}) (C c') {m.op} {args} w' = {t}).symm)"
@@ -715,7 +699,7 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
 
 /-- The parts that nobody made yet in `n` groups of about the same size, so that Lean can make them side by side. No group needs a part of another. A part that would need several of them, or make one too large, is in none: it is left for a file that takes these groups. Every file that says this must come to the same groups, so nothing here depends on more than the parts. -/
 def groupsOf (n : Nat) (l : List Item) (made : String → Bool) : Array (List String) := Id.run do
-  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget", "orRead"] n.op).toList, nodes.length) | _ => none
+  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (before ["spawn", "orRead"] n.op).toList, nodes.length) | _ => none
   let names := parts.map (·.1)
   -- Even a part with one node takes Lean as long as some nodes.
   let mut left := parts.filterMap fun (x, ops, size) => if x == "main" || made x then none else some (x, (ops.filter fun o => names.contains o && !made o).eraseDups, size + 4)
@@ -771,9 +755,9 @@ def functions (ref : Syntax) : CommandElabM Unit := do
   run "namespace Tsunagi.Core.Released"
   run s!"abbrev allTypes : Tsunagi.Core.Types := [{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
   for (b, i) in bodies.zipIdx do run s!"@[reducible] def sig_{i} : Sig := {sigText b.sig}"
-  let states := names.states.filterMap (·.state); let duties := names.duties.map (·.duty); let pools := names.pools.map (·.pool)
+  let states := names.states.filterMap (·.state); let duties := names.duties.map (·.duty)
   let homes := treeS "\"\"" (bodies.zipIdx.map fun (b, i) => (i, q (homeOf b.name)))
-  run s!"@[reducible] def W : World tsuTypes := \{ states := [{", ".intercalate (states.map fun s => s!"⟨{q s.home}, {reprStr s.base}, {fieldS s.field}, rfl⟩")}], queues := [{", ".intercalate (names.queues.map fun d => s!"⟨{reprStr d.val}, {d.most}⟩")}], duties := [{", ".intercalate (duties.map fun d => s!"⟨{q d.home}, {fieldS d.field}⟩")}], pools := [{", ".intercalate (pools.map fun d => s!"⟨{q d.home}, {reprStr d.res}, {d.most}⟩")}], homes := fun h => {homes}, cells := {ctxText cells}, sigs := #[{", ".intercalate ((List.range bodies.size).map (s!"sig_{·}"))}] }"
+  run s!"@[reducible] def W : World tsuTypes := \{ states := [{", ".intercalate (states.map fun s => s!"⟨{q s.home}, {reprStr s.base}, {fieldS s.field}, rfl⟩")}], queues := [{", ".intercalate (names.queues.map fun d => s!"⟨{reprStr d.of}, {d.most}⟩")}], duties := [{", ".intercalate (duties.map fun d => s!"⟨{q d.home}, {fieldS d.field}⟩")}], homes := fun h => {homes}, cells := {ctxText cells}, sigs := #[{", ".intercalate ((List.range bodies.size).map (s!"sig_{·}"))}] }"
   let ids := names.types.zipIdx.map (fun (n, i) => (idOf "type" n, i)) ++ names.states.zipIdx.map (fun (n, i) => (idOf "state" n.name, i))
     ++ names.duties.zipIdx.map (fun (n, i) => (idOf "duty" n.name, i)) ++ names.queues.zipIdx.map (fun (n, i) => (idOf "queue" n.name, i)) ++ p.bodies.zipIdx.map fun (n, i) => (idOf "part" n.name, i)
   run s!"/-- The numbers by which the parts find what they need. -/\n@[reducible] def N : Nat → Nat := fun h => {treeS "0" ((ids.toArray.qsort fun a b => a.1 < b.1).map fun (a, b) => (a, toString b))}"
@@ -783,7 +767,6 @@ def functions (ref : Syntax) : CommandElabM Unit := do
     | .state _ | .duty _ | .queue _ | .part _ => pure s!"\n  {if x matches .part _ then "p" else "q"}{j} := {lt}\n  {if x matches .part _ then "s" else "e"}{j} := same%"
     | .goes _ => pure s!"\n  g{j} := same%"
     | .slots c => return s!"\n  c{j} := {slotsS (← say ref (slotsIn cells (c.map fun x => (x, (cells.lookup x).getD (.val .nat)))))}"
-    | .pool n => let k := names.pools.findIdx (·.name == n); pure s!"\n  l{j} := {String.join (List.replicate k "(.skip ")}.here{String.join (List.replicate k ")")}"
     | .needs n => pure s!"\n  y{j} := needs_{p.bodies.findIdx (·.name == n)}"
   for m in made do
     run s!"def keys_{m.space} : {m.space}.Keys W N where\n  one := trivial{String.join (← m.keys.zipIdx.mapM fun (x, j) => value x j)}"

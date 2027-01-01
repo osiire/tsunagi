@@ -84,54 +84,80 @@ tsu part both -> ok (n : nat) apart
     | ok => return ok
     | tooLong => return ok
 tsu function second (n : nat, m : nat) -> ok (n : nat) := ok (if n == m then n else 0)
+/-- As a task of its own. Nobody has to wait for it. -/
+tsu queue results of nat most 5
+tsu part heavily (tenths : nat, to : results.to) -> done
+  heavy
+  results.send data=n
+    | ok | full | gone => return done
+tsu part mixing (n : nat, words : texts, to : results.to) -> done
+  mix
+    | even | odd => results.send data=n
+        | ok | full | gone => return done
 /-- Two at the same time. -/
 tsu part pair -> ok (n : nat)
-  heavy.begin tenths=5 it=a
-  heavy.begin tenths=5 it=b
-  heavy.await it=b n=m
-  heavy.await it=a
+  results.open
+  heavily.spawn tenths=5
+  heavily.spawn tenths=5
+  results.receive data=m
+  results.receive data=n
+  results.close
   second
   return ok
-/-- A future is handed over and comes back. The answers are not mixed up. -/
-tsu part hold (job : mix.future) -> kept (job : mix.future)
-  heavy tenths=1
-  return kept
 tsu function few -> ok (words : texts) := ok []
+/-- Each has an inbox of its own, and the answers are not mixed up. -/
 tsu part swap -> ok (n : nat)
   few
-  mix.begin n=1 it=job
-  mix.begin n=2 it=other
-  hold
-  mix.await it=other n=m
-    | odd | even => mix.await it=job
-        | even | odd => return ok
+  results.open inbox=one to=first
+  results.open inbox=two to=last
+  mixing.spawn n=1 to=first
+  mixing.spawn n=2 to=last
+  heavy tenths=1
+  results.receive inbox=two data=m
+  results.receive inbox=one data=n
+  results.close inbox=two
+  results.close inbox=one
+  return ok
 /-- What was not wanted any more, both before and after it is done. -/
 tsu part drop -> ok
-  heavy.begin tenths=2 it=a
-  heavy.begin tenths=1 it=b
-  heavy.forget it=a
+  results.open
+  heavily.spawn tenths=2
+  heavily.spawn tenths=1
+  results.close
   heavy tenths=3
-  heavy.forget it=b
   return ok
 /-- It is there already when somebody asks. -/
 tsu part early -> ok (n : nat)
-  heavy.begin tenths=1 it=job
+  results.open
+  heavily.spawn tenths=1
   after seconds=1
   sleepUntil
-  heavy.await it=job
+  results.receive data=n
+  results.close
   return ok
-/-- In another thread it is a task there, so two connections are open at once. -/
+tsu queue answers of bytes most 5
+tsu part asking (port : nat, to : answers.to) -> done
+  ask
+    | failed => say text="nobody"; answers.send
+        | ok | full | gone => return done
+    | done => answers.send
+        | ok | full | gone => return done
+tsu function same (one : bytes, two : bytes) -> ok | no := if one == two && one == "now ".toUTF8 then ok else no
+/-- A part that another thread does begins tasks too, and waits for what they say. -/
 tsu part inside -> ok (n : nat) | no apart
-  ask.begin port=PORT it=a
-  ask.begin port=PORT it=b
-  heavy.begin tenths=1 it=job
-  heavy.begin tenths=1 it=never
-  heavy.forget it=never
-  ask.await it=a
-    | failed => ask.forget it=b; heavy.forget it=job; return no
-    | done => ask.await it=b
-        | failed => heavy.forget it=job; return no
-        | done => heavy.await it=job; return ok
+  answers.open inbox=mine to=me
+  asking.spawn port=PORT to=me
+  asking.spawn port=PORT to=me
+  results.open
+  heavily.spawn tenths=1
+  answers.receive inbox=mine data=one
+  answers.receive inbox=mine data=two
+  answers.close inbox=mine
+  results.receive data=n
+  results.close
+  same
+    | ok => return ok
+    | no => return no
 tsu main (outside : outside)
   openSignals
     | err => exit status=1
@@ -175,14 +201,11 @@ tsu main (outside : outside)
         | no => say text="nobody "
     | reads =>
       few
-      mix.begin n=3 it=job
+      results.open
+      mixing.spawn n=3
       receive most=9
-        | got => mix.await it=job
-            | even | odd => numbers
-        | again => mix.await it=job
-            | even | odd => numbers
-        | eof => mix.forget it=job; close it=conn; finish
-        | err => mix.forget it=job; close it=conn; finish
+        | got | again => results.receive data=n; results.close; numbers
+        | eof | err => results.close; close it=conn; finish
     | bad => say text="what? "
   net.sendAll seconds=20
     | failed => close it=conn; finish
@@ -256,7 +279,7 @@ if __name__ == "__main__":
             ok, one, two = times(PORT, lambda one, two: two < 1.6 * one); say(ok, f"two at once from one task: {two:.2f} s, and one alone {one:.2f} s")
             ok, one, two = times(PORT + 1, lambda one, two: two > 1.4 * one); say(ok, f"with one thread, one after the other: {two:.2f} s, and one alone {one:.2f} s")
             r = many([lambda i=i: ask(["swap", "drop", "early", "inside", "reads"][i % 5], PORT + i % 2) for i in range(100)]); same = [set(x[0].split()[0] for x in r[i::5]) for i in range(5)]
-            say(all(len(x) == 1 for x in same) and all(x.isdigit() and x != "0" for i in (0, 2, 3, 4) for x in same[i]) and same[1] == {"dropped"} and int(min(same[0])) + 2 == int(min(same[4])), f"futures that are handed on, dropped, ready early, and within a thread: {same}")
+            say(all(len(x) == 1 for x in same) and all(x.isdigit() and x != "0" for i in (0, 2, 3, 4) for x in same[i]) and same[1] == {"dropped"} and int(min(same[0])) + 2 == int(min(same[4])), f"tasks whose answers come to an inbox: two inboxes, one that is closed, ready early, and from within a thread: {same}")
             fds = lambda: len(os.listdir(f"/proc/{ps[1].pid}/fd")); n = fds()
             many([lambda i=i: ask(["ask", "child", "save 1", "mix 5"][i % 4], PORT + 1) for i in range(40)])
             say(fds() == n, f"nothing is left open: {n}")
@@ -274,12 +297,11 @@ tsu part store -> done apart
   saveFile name=".end"
     | ok | err => return done
 tsu main
-  store.begin
-  store.forget
+  store.spawn
   after seconds=4
   sleepUntil
   finish
 """)
         if ok: subprocess.run([d + "/end"], cwd=d, timeout=20)
-        say(ok and os.path.getsize(d + "/.end") == 3000000, "what was forgotten is done" + ("" if ok else text[-600:]))
+        say(ok and os.path.getsize(d + "/.end") == 3000000, "a task for which nobody waits is done" + ("" if ok else text[-600:]))
     sys.exit(failed > 0)

@@ -78,7 +78,7 @@ tsu main
   finish
 ```
 
-One task has a connection and does all the sending and taking for it: `grpc.serveOn`. The calls over all connections come to whoever does `grpc.waitCall`, and each gets a task of its own. So a slow call holds up no other, also over the same connection.
+One task has a connection and does all the sending and taking for it: `grpc.serveOn`. The calls over all connections come to whoever does `grpc.waitCall`, and each gets a task of its own. So a slow call holds up no other, also over the same connection. These tasks go on in whichever thread has time, several at once, so look at a cell and change it in one `tsu update`, and not in two steps.
 
 `grpc.call` is a call that still needs its end. Lean refuses a way through the program on which it has none, or two. These end it:
 

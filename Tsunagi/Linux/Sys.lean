@@ -96,6 +96,7 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_reports"] opaque reports {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List answer)
 @[extern "tsunagi_linux_enlist"] opaque enlist {job answer letter : Type} (crew : @& Crew job answer letter) : Out UInt32
 @[extern "tsunagi_linux_open_box"] opaque openBox {job answer letter : Type} (crew : @& Crew job answer letter) (most : UInt32) : Out (UInt32 × Nat)
+@[extern "tsunagi_linux_end_box"] opaque endBox {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (List letter)
 @[extern "tsunagi_linux_close_box"] opaque closeBox {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out UInt32
 @[extern "tsunagi_linux_post"] opaque post {job answer letter : Type} (crew : @& Crew job answer letter) (to : @& Nat) (what : letter) : Out UInt32
 @[extern "tsunagi_linux_poll"] opaque poll {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) : Out (Option letter)
@@ -218,13 +219,14 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .enlist line => Sys.enlist line
   | _, .openBox line most => Sys.openBox line most
   | _, .closeBox line box => Sys.closeBox line box
-  | _, .post line to what => Sys.post line to what
+  | _, @Call.endBox _ _ _ _ line box => Sys.endBox line box
+  | _, @Call.post _ _ _ _ line to what => Sys.post line to what
   | _, .common first => Sys.common first
   | _, .update place writes f => Sys.update place writes f
   | _, .attempt place writes f => Sys.attempt place writes f
   | _, @Call.parkAt _ _ _ _ _ line place uses seen what => Sys.parkAt line place uses seen what
   | _, .watch line place uses seen bell => Sys.watch line place uses seen bell
-  | _, .poll line box => Sys.poll line box
+  | _, @Call.poll _ _ _ _ line box => Sys.poll line box
   | _, .expect line box bell => Sys.expect line box bell
   | _, .news line bell => Sys.news line bell
   | _, @Call.park _ _ _ _ line box what => Sys.park line box what

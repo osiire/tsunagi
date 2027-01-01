@@ -10,8 +10,7 @@ def change (p : RawProg) : IO RawProg := do
   if b.nodes.isEmpty then return p
   -- Another thread is to do it.
   if (← IO.rand 0 9) == 0 then
-    let bodies := p.bodies.set body { b with apart := !b.apart }
-    return { p with bodies, names := { p.names with futures := (bodies.zipIdx.filter (·.1.apart)).map fun (b, i) => (b.name, i) } }
+    return { p with bodies := p.bodies.set body { b with apart := !b.apart } }
   let i ← IO.rand 0 (b.nodes.length - 1)
   let n := b.nodes[i]?.getD default
   -- Now and then from another part, which may belong to a library.

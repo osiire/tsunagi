@@ -17,7 +17,7 @@ instance : Carried Load := ⟨Load.opens⟩
 structure Box where
   fd : UInt32
   to : Nat
-  letters : List Nat := []
+  letters : List (Nat × List UInt32) := []
   /-- Whether the bell is to ring for the next letter. -/
   expected : Bool := false
   /-- Whether a job lies there until there is a letter. -/
@@ -34,7 +34,7 @@ structure World where
   other program has it, and the next with this number looks watched. `Children.lean` closes them at once and never watches them. -/
   lent : List UInt32 := []
   /-- Two threads: how many jobs they got, the sum of what they should answer, and what they have answered. -/
-  crew : Option (Crew Load Load Nat × UInt32) := none
+  crew : Option (Crew Load Load Load × UInt32) := none
   boxes : List Box := []
   /-- What lies in the shared value, and what it must be. -/
   common : Option (Common (List Nat) × List Nat) := none
@@ -70,7 +70,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .openTerminal => "openTerminal" | _, .windowSize _ => "windowSize" | _, .rawOn _ => "rawOn" | _, .rawOff _ => "rawOff"
   | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
   | _, .crew .. => "crew" | _, .thread _ => "thread" | _, @Call.hand .. => "hand" | _, @Call.nextJob .. => "nextJob" | _, @Call.report .. => "report" | _, @Call.reports .. => "reports"
-  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, .post .. => "post" | _, .poll .. => "poll" | _, .expect .. => "expect" | _, .common _ => "common" | _, .update .. => "update" | _, .attempt .. => "attempt" | _, @Call.parkAt .. => "parkAt" | _, .watch .. => "watch" | _, .news .. => "news" | _, @Call.park .. => "park"
+  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, @Call.endBox .. => "endBox" | _, @Call.post .. => "post" | _, @Call.poll .. => "poll" | _, .expect .. => "expect" | _, .common _ => "common" | _, .update .. => "update" | _, .attempt .. => "attempt" | _, @Call.parkAt .. => "parkAt" | _, .watch .. => "watch" | _, .news .. => "news" | _, @Call.park .. => "park"
   | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
   | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
 
@@ -81,7 +81,8 @@ def given : {α : Type} → Call α → α → List UInt32
   | _, .udp _, fd | _, .localSocket, fd | _, .openTerminal, fd | _, .notices, fd => [fd]
   | _, .pipe, (r, w) => [r, w]
   | _, .crew .., (_, bell) => [bell] | _, .enlist _, bell => [bell] | _, .openBox .., (box, _) => [box]
-  | _, @Call.reports _ _ _ _ _ _, l => (l.flatMap Carried.opens).map (·.1)
+  | _, @Call.reports _ _ _ _ _ _, l | _, @Call.endBox _ _ _ _ _ _, l => (l.flatMap Carried.opens).map (·.1)
+  | _, @Call.poll .., letter => (Carried.opens letter).map (·.1)
   | _, _, _ => []
 
 def closes : {α : Type} → Call α → Option UInt32 | _, .close fd | _, .closeBox _ fd => some fd | _, _ => none
@@ -116,7 +117,8 @@ def expected (broken : Nat) {α : Type} (c : Call α) : List UInt32 := match bro
   | _, _ => errors c
 def afterwards (k : Kernel) : {α : Type} → Nat → Call α → α → Option Kernel
   | _, 23, .epollCtl _ .remove .., _ => some k
-  | _, 4, .setNonblocking _, _ | _, 5, .epollCtl .., _ | _, 13, .pipe, _ | _, 10, .outcome _, _ | _, 21, .crew .., _ | _, 26, .enlist _, _ => some k
+  | _, 4, .setNonblocking _, _ | _, 5, .epollCtl .., _ | _, 13, .pipe, _ | _, 10, .outcome _, _ | _, 21, .crew .., _ | _, 26, .enlist _, _ | _, 31, @Call.endBox .., _ => some k
+  | _, 30, @Call.post _ _ _ _ _ _ what, _ => some (k.without (Carried.opens what))
   | _, _, c, a => after k c a
 def afterError (broken : Nat) (k : Kernel) {α : Type} (c : Call α) (e : UInt32) : Kernel := match broken, c with
   | 6, .connect .. => k
@@ -285,14 +287,14 @@ def more (broken : Nat) (port : UInt16) : Test Unit := do
   | _ => ask broken (.watchDir (← inState (·.phase == .notices)) (← inState (·.phase == .dir)))
 
 /-- Threads that do nothing but answer. Whatever they do, what is open must be just as the table says. -/
-partial def twice (crew : Crew Load Load Nat) (bell : UInt32) : BaseIO Unit := do
+partial def twice (crew : Crew Load Load Load) (bell : UInt32) : BaseIO Unit := do
   match ← (Call.nextJob crew bell true).run with
   | .ok (some l) => discard (Call.report crew { l with n := 2 * l.n }).run
   -- The bell is for epoll, and this has none: that would be something open which nobody here knows of.
   | _ => IO.sleep 1
   twice crew bell
 def beginThreads (broken : Nat) : Test Unit := do
-  let c : Call (Crew Load Load Nat × UInt32) := .crew Load Load Nat
+  let c : Call (Crew Load Load Load × UInt32) := .crew Load Load Load
   let .ok (crew, bell) ← c.run | fail "there are no threads"
   let some k := afterwards (← get).k broken c (crew, bell) | fail "the table says that crew never answers this"
   modify fun w => { w with k, mine := w.mine.push bell, crew := some (crew, bell), seen := ("crew ok", 1) :: w.seen }
@@ -349,16 +351,44 @@ def together (broken : Nat) : Test Unit := do
     count "update ok"
 def change (box : UInt32) (f : Box → Box) : Test Unit := modify fun w => { w with boxes := w.boxes.map fun b => if b.fd == box then f b else b }
 /-- A letter for this address, which must have this answer. -/
-def send (broken : Nat) (crew : Crew Load Load Nat) (to : Nat) : Test Unit := do
+def send (broken : Nat) (crew : Crew Load Load Load) (to : Nat) (plain : Bool := false) : Test Unit := do
   let n ← IO.rand 0 1000
-  let .ok a ← (Call.post crew to n).run | fail "post has an error"
+  let w ← get
+  let fd ← pick (w.mine.filter fun fd => w.k.is fd fun o => o.phase.portable && o.phase.closable && !o.watched)
+  let some_ := if plain || (← IO.rand 0 2) == 0 then [] else (w.k fd).toList.map (fd, { · with six := false })
+  let c : Call UInt32 := .post crew to { n, opens := some_ }
+  unless allowed broken w.k c do return
+  let .ok a ← c.run | fail "post has an error"
+  let some k := afterwards w.k broken c a | fail "the table says that post never answers this"
+  let fds := some_.map (·.1)
+  modify fun w => { w with k, mine := w.mine.filter fun fd => (k fd).isSome, away := if a == 0 then fds ++ w.away else w.away }
+  modify World.tidy
+  if !some_.isEmpty then count s!"postOpen {a}"
   let b := (← get).boxes.find? (·.to == to)
   let right := match b with | none => if broken == 25 then 0 else 2 | some b => if b.letters.length < (if broken == 24 then 4 else 3) then 0 else 1
   if a != right then fail s!"post says {a}, but it must be {right}"
   count s!"post {a}"
   if let (some b, 0) := (b, a) then
     if b.expected then modify fun w => { w with news := b.fd :: w.news }
-    change b.fd ({ · with letters := b.letters ++ [n], expected := false, parked := false })
+    change b.fd ({ · with letters := b.letters ++ [(n, fds)], expected := false, parked := false })
+/-- What comes out of an inbox is ours again. -/
+def takes {α : Type} (broken : Nat) (c : Call α) (a : α) : Test Unit := do
+  let some k := afterwards (← get).k broken c a | fail "something in an inbox has the number of something that is open"
+  let back := given c a
+  modify fun w => { w with k, mine := w.mine ++ back.toArray, away := w.away.filter (!back.contains ·) }
+  modify World.tidy
+def Load.plain (l : Load) : Nat × List UInt32 := (l.n, l.opens.map (·.1))
+/-- All that lay there comes out, nobody gets into it any more, and then it is closed. -/
+def shut (broken : Nat) (crew : Crew Load Load Load) (b : Box) : Test Unit := do
+  let c : Call (List Load) := .endBox crew b.fd
+  unless allowed broken (← get).k c do return
+  let .ok l ← c.run | fail "endBox has an error"
+  if l.map Load.plain != b.letters then fail s!"endBox gives {l.map Load.plain}, but there is {b.letters}"
+  takes broken c l
+  modify fun w => { w with boxes := w.boxes.filter (·.fd != b.fd), old := b.to :: w.old.take 20 }
+  count "endBox ok"
+  send broken crew b.to
+  ask broken (.closeBox crew b.fd) s!"{b.fd}"
 /-- What was sent comes out in its order, there is room for just so many, nothing gets into an inbox that was closed, and who waits for a letter hears of it once. -/
 def boxes (broken : Nat) : Test Unit := do
   let some (crew, bell) := (← get).crew | return
@@ -374,13 +404,15 @@ def boxes (broken : Nat) : Test Unit := do
       modify fun w => { w with k, mine := w.mine.push fd, boxes := ⟨fd, to, [], false, false⟩ :: w.boxes }
       count "openBox ok"
   | 1 => if here then
-      ask broken (.closeBox crew b.fd) s!"{b.fd}"
-      modify fun w => { w with boxes := w.boxes.filter (·.fd != b.fd), old := b.to :: w.old.take 20 }
+      shut broken crew b
   | 2 | 3 | 4 | 5 => if let some b := (← pick (w.boxes.map some).toArray) then send broken crew b.to
   | 6 => unless w.old.isEmpty do send broken crew (← pick w.old.toArray)
-  | 7 | 8 => if here && allowed broken w.k (.poll crew b.fd) then
-      let .ok a ← (Call.poll crew b.fd).run | fail "poll has an error"
-      if a != b.letters.head? then fail s!"poll gives {a}, but there is {b.letters}"
+  | 7 | 8 =>
+    let c : Call (Option Load) := .poll crew b.fd
+    if here && allowed broken w.k c then
+      let .ok a ← c.run | fail "poll has an error"
+      if a.map Load.plain != b.letters.head? then fail s!"poll gives {a.map Load.plain}, but there is {b.letters}"
+      takes broken c a
       change b.fd ({ · with letters := b.letters.tail })
       count (if a.isSome then "poll ok" else "pollNone ok")
   | 9 => if here && allowed broken w.k (.expect crew b.fd bell) then
@@ -400,7 +432,7 @@ def boxes (broken : Nat) : Test Unit := do
       change b.fd ({ · with parked := b.letters.isEmpty, expected := false })
       modify fun w => { w with jobs := w.jobs + 1, want := w.want + 2 * n }
 /-- Takes the answers, and has again what comes with them. -/
-def fetch (broken : Nat) (crew : Crew Load Load Nat) (bell : UInt32) : Test Unit := do
+def fetch (broken : Nat) (crew : Crew Load Load Load) (bell : UInt32) : Test Unit := do
   let c : Call (List Load) := .reports crew bell
   unless allowed broken (← get).k c do return
   let .ok l ← c.run | fail "reports has an error"
@@ -430,7 +462,7 @@ def threads (broken : Nat) : Test Unit := do
 def endThreads (broken : Nat) : Test Unit := do
   let some (crew, bell) := (← get).crew | return
   -- What still waits for a letter gets one.
-  for b in (← get).boxes do if b.parked then send broken crew b.to
+  for b in (← get).boxes do if b.parked then send broken crew b.to true
   if let some (c, _) := (← get).common then
     -- One at least lies there now.
     let .ok (_, seen) ← (Call.attempt c 15 fun l => ((none : Option Unit), l)).run | fail "attempt has an error"
@@ -445,6 +477,7 @@ def endThreads (broken : Nat) : Test Unit := do
       modify fun w => { w with k := w.k.change bell ({ · with watched := true }) }
       let .ok ids ← (Call.epollWait (← get).epoll 1000).run | fail "epoll does not wait"
       if ids.contains 77 then fetch broken crew bell
+  for b in (← get).boxes do shut broken crew b
   let w ← get
   unless w.got == (w.jobs, w.want) do fail s!"threads: {w.jobs} jobs and {w.want}, but the answers are {w.got}"
   unless w.away.isEmpty do fail s!"{w.away} did not come back"

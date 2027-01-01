@@ -84,7 +84,13 @@ tsu function refuse (outcomes : Outcomes, why : reason) -> ok writes answers :=
 /-- Whether most of the file is old. `least`: how long it was when it was written anew. -/
 tsu function tooOld (size : nat, least : nat) -> yes | no := if size > 1000000 + 4 * least then yes else no
 tsu function everything -> ok (kept : room.All) reads room.all := ok all
-tsu function fileOf (kept : room.All) -> ok (data : bytes) apart := ok kept.file
+tsu function fileOf (kept : room.All) -> ok (data : bytes) := ok kept.file
+tsu queue files of bytes most 1
+/-- Puts the new file together, which takes long, and sends it. -/
+tsu part maker (kept : room.All, to : files.to) -> done
+  fileOf
+  files.send
+    | ok | full | gone => return done
 tsu function sizeOf (data : bytes) -> ok (size : nat, least : nat) := ok data.size data.size
 tsu function justOpened (size : nat) -> ok (least : nat) := ok (size / 4)
 tsu function grown (longer : nat) -> ok (size : nat) := ok longer
@@ -156,9 +162,10 @@ tsu part keep -> failed (why : text)
       | idle => continue
     tooOld
       | no => continue
-    -- Another thread puts the new file together. Until then all goes on, and what is written meanwhile is remembered.
+    -- Another task, and so another thread, puts the new file together. Until then all goes on, and what is written meanwhile is remembered.
     everything
-    fileOf.begin it=job
+    files.open inbox=made
+    maker.spawn
     nothing
     after seconds=3
     repeat
@@ -168,7 +175,8 @@ tsu part keep -> failed (why : text)
       isOver
         | yes => break
         | no => continue
-    fileOf.await it=job data=file
+    files.receive inbox=made data=file
+    files.close inbox=made
     whole
     -- If this fails, the old file is still there and right.
     anew data=file

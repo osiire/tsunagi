@@ -26,16 +26,15 @@ inductive Ask (P : Prog T) : Type → Type
   | serve (listener : Handle) (most : Nat) : Ask P (Handle ⊕ Reason)
   /-- `()`: there are no other threads, so it has to do it itself. -/
   | apart (job : Job P) : Ask P (Did T P.world.sigs[job.part] ⊕ Unit)
-  | begin (job : Job P) : Ask P Unit
-  | await (id : Nat) (part : Fin P.world.sigs.size) : Ask P (Did T P.world.sigs[part])
-  | forget (id : Nat) : Ask P Unit
+
+
   | openBox (queue most : Nat) : Ask P (Handle × To)
   | closeBox (box : Handle) : Ask P Unit
   /-- 0: ok, 1: full, 2: gone. -/
   | post (to : Nat) (what : Letter P) : Ask P (Fin 3)
-  | receive (box : Handle) (queue : Fin P.world.queues.length) : Ask P (P.world.queues[queue].val.den T)
+  | receive (box : Handle) (queue : Fin P.world.queues.length) : Ask P (Env T P.world.queues[queue].gives)
   /-- `none`: it is late. -/
-  | receiveBy (box : Handle) (queue : Fin P.world.queues.length) (until_ : Nat) : Ask P (Option (P.world.queues[queue].val.den T))
+  | receiveBy (box : Handle) (queue : Fin P.world.queues.length) (until_ : Nat) : Ask P (Option (Env T P.world.queues[queue].gives))
   | when_ (t : Tries P) : Ask P (Did T t.f.sig)
   /-- `none`: something can be read. -/
   | whenRead (t : Tries P) : Ask P (Option (Did T t.f.sig))
@@ -47,9 +46,8 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
   | _, .count, g => .count g
   | _, .serve listener most, g => .serve listener most (fun c => g (.inl c)) (fun why => g (.inr why))
   | _, .apart job, g => .apart job (fun d => g (.inl d)) (g (.inr ()))
-  | _, .begin job, g => .begin job (g ())
-  | _, .await id part, g => .await id part g
-  | _, .forget id, g => .forget id (g ())
+
+
   | _, .openBox q most, g => .openBox q most fun box to => g (box, to)
   | _, .closeBox box, g => .closeBox box (g ())
   | _, .post to what, g => .post to what (g 0) (g 1) (g 2)
@@ -67,9 +65,8 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .count a => .count fun n => f (a n)
   | .apart job back here => .apart job (fun d => f (back d)) (f here)
   | .report r => .report r
-  | .begin job a => .begin job (f a)
-  | .await id part back => .await id part fun d => f (back d)
-  | .forget id a => .forget id (f a)
+
+
   | .openBox q most back => .openBox q most fun box to => f (back box to)
   | .closeBox box a => .closeBox box (f a)
   | .post to what a b c => .post to what (f a) (f b) (f c)

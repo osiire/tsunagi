@@ -25,10 +25,10 @@ end lib
 tsu function own (port : nat) -> ok (address : address) := ok ⟨.here, port.toUInt16⟩
 tsu function five -> ok (left : nat) := ok 5
 tsu function withStatus (data : bytes, status : nat, n : nat) -> ok (data : bytes) := ok (s!"{status} {n} ".toUTF8 ++ data)
-tsu function command (data : bytes) -> chat | half | halfway | state | file | child | udp | future | bye | inside | bad :=
+tsu function command (data : bytes) -> chat | half | halfway | state | file | child | udp | bye | inside | inbox | lies | bad :=
   match ((String.fromUTF8? data).getD "").trimAscii.toString with
   | "chat" => chat | "half" => half | "halfway" => halfway | "state" => state | "file" => file | "child" => child | "udp" => udp
-  | "future" => future | "bye" => bye | "inside" => inside | _ => bad
+  | "bye" => bye | "inside" => inside | "inbox" => inbox | "lies" => lies | _ => bad
 tsu function much -> ok (data : bytes) := ok (big SIZE)
 tsu function say (text : text) -> ok (data : bytes) := ok text.toUTF8
 tsu function number (n : nat) -> ok (data : bytes) := ok s!"{n}".toUTF8
@@ -115,14 +115,63 @@ tsu part goodbye (conn : connection) -> gone apart
     | failed => close it=conn; return gone
   close it=conn
   return gone
-/-- In another thread already, so these are tasks there, and nothing changes its epoll. -/
+/-- In another thread already, so these are ordinary calls. -/
 tsu part within (conn : connection) -> ok (conn : connection) | failed (why : reason) apart
-  echo.begin
-  echo.await
+  echo
     | failed => return failed
   echo
     | failed => return failed
   return ok
+tsu queue back of connection most 1
+namespace lib
+/-- A connection, and where it is to go afterwards. -/
+tsu state asked of connection with to : back.to
+tsu part wrap (conn : connection, to : back.to) -> ok (conn : asked)
+  asked.make it=conn
+  return ok
+tsu part unwrap (conn : asked) -> ok (conn : connection)
+  asked.open it=conn
+  return ok
+/-- Takes connections out of its inbox, and sends each back when it is done. -/
+tsu queue asks of asked most 2
+tsu part echoer (inbox : asks.inbox, most : nat) -> done
+  first
+  repeat
+    atMost number=n most=most
+      | no => asks.close; return done
+    asks.receive it=conn
+    asked.open it=conn
+    echo
+      | failed => next; continue
+    back.send it=conn
+      | ok => next; continue
+      | full | gone => close it=conn; next; continue
+end lib
+tsu queue files of file most 2
+/-- Three files for an inbox with room for two. What does not get in is still ours, and what lies there is closed with the inbox. -/
+tsu part lying -> ok (data : bytes) | no
+  files.open
+  openFile path="f.txt" file=one
+    | missing | err => files.close; return no
+  files.send it=one
+    | full | gone => close it=one; files.close; return no
+    | ok => openFile path="f.txt" file=two
+        | missing | err => files.close; return no
+  files.send it=two
+    | full | gone => close it=two; files.close; return no
+    | ok => openFile path="f.txt" file=three
+        | missing | err => files.close; return no
+  files.send it=three
+    | ok => files.close; return no
+    | gone => close it=three; files.close; return no
+    | full => five
+  files.close
+  files.send it=three
+    | ok => return no
+    | full => close it=three; return no
+    | gone => readFile file=three
+        | got => close it=three; return ok
+        | done | short | err => close it=three; return no
 tsu part ready (conn : connection) -> ok (conn : connection) | gone
   say text="+"
   net.sendAll seconds=40
@@ -209,18 +258,32 @@ tsu part client (conn : connection, outside : outside) -> ok (conn : connection)
             | failed => close it=second; close it=conn; return gone
       close it=second
       close it=udp
-    | future =>
-      ready
-        | gone => return gone
-      echo.begin it=job
-      own port=PORT
-      echo.await it=job
-        | failed => return gone
-      net.receiveSome seconds=40
-        | eof | failed => close it=conn; return gone
     | bye =>
       goodbye
       return gone
+    | lies => lying
+        | no => close it=conn; return gone
+    | inbox =>
+      ready
+        | gone => return gone
+      back.open
+      lib.asks.open inbox=theirs to=asks
+      lib.echoer.spawn inbox=theirs most=6
+      -- Epoll here still looks at it when it goes.
+      afterMilliseconds milliseconds=20
+      waitRead
+        | ready | timeout | err => lib.wrap
+      lib.asks.send to=asks it=conn
+        | full | gone => back.close; lib.unwrap; close it=conn; return gone
+      after seconds=40
+      back.receiveBy it=conn
+        | late => back.close; return gone
+      lib.wrap
+      lib.asks.send to=asks it=conn
+        | full | gone => back.close; lib.unwrap; close it=conn; return gone
+      back.receive it=conn
+      back.close
+      say text="out"
     | inside =>
       ready
         | gone => return gone
@@ -271,8 +334,10 @@ BIG = hashlib.sha256(bytes(i // 1000 % 256 for i in range(SIZE)) + b"end").diges
 def large(kind):
     c = Client(True); c.send(kind); time.sleep(.3)
     return hashlib.sha256(c.get(SIZE + 3)).digest() == BIG and c.ask("state", 1) == "7"
-def future():
-    c = Client(); return c.ask("future", 1) == "+" and c.two() and c.ask("last", 4) == "last"
+def inbox():
+    c = Client(); return c.ask("inbox", 1) == "+" and c.two() and c.two() and c.get(3) == b"out" and c.ask("state", 1) == "7"
+def lies():
+    c = Client(); return [c.ask("lies", 5) for _ in range(3)] == ["01234"] * 3
 def inside():
     c = Client(); return c.ask("inside", 1) == "+" and c.two() and c.two() and c.get(3) == b"out"
 def bye():
@@ -297,10 +362,10 @@ if __name__ == "__main__":
             try:
                 time.sleep(.4); fds = lambda: sorted(os.listdir(f"/proc/{p.pid}/fd")); bye(); n = fds()
                 for f, what in ((chat, "a connection goes there and comes back, three times"), (lambda: large("half"), "another thread sends the rest of what the first one began"),
-                    (lambda: large("halfway"), "the first one sends the rest of what another thread began"), (future, "with `begin` and `await`"), (inside, "a task within a thread gets it"),
-                    (bye, "it is closed there"), (files, "a file, read on where the other one stopped"), (child, "a child and its output"), (udp, "UDP"), (gone, "the client goes away")):
+                    (lambda: large("halfway"), "the first one sends the rest of what another thread began"), (inside, "a part within a part that another thread does"),
+                    (inbox, "an actor gets it, and sends it back"), (lies, "an inbox with files is full, and then closed"), (bye, "it is closed there"), (files, "a file, read on where the other one stopped"), (child, "a child and its output"), (udp, "UDP"), (gone, "the client goes away")):
                     say(f(), f"{name}: {what}")
-                many_ = many([f for f in (chat, future, inside, bye, files, child, lambda: large("half"), lambda: large("halfway")) for _ in range(3 if name == "one" else 8)])
+                many_ = many([f for f in (chat, inside, inbox, lies, bye, files, child, lambda: large("half"), lambda: large("halfway")) for _ in range(3 if name == "one" else 8)])
                 say(all(x[0] is True for x in many_), f"{name}: many at the same time {[x[0] for x in many_ if x[0] is not True][:3]}")
                 time.sleep(.3); say(fds() == n, f"{name}: nothing is left open: {len(n)}")
                 p.send_signal(signal.SIGTERM); say(p.wait(5) == -15 and p.stderr.read() == b"", f"{name}: no complaints")

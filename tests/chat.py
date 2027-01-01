@@ -36,19 +36,6 @@ class Client:
             self.got += p
         return text in self.got
 
-# --- what the types refuse
-def types():
-    POOL = 'tsu pool idle of connection most 2\n'
-    def refused(name, text, why, head=POOL): ok, out = tools.check(d.name, "bad", head + text, tools.HEAD.replace("import Tsunagi ", "import Tsunagi public import Front.Lines ")); check(name, not ok and why in out, out)
-    def main(body): return f"tsu main\n  net.listenOn port={PORT}\n    | failed => exit status=1\n  serve most=9\n    | err => close it=socket; exit status=1\n" + body
-    refused("a connection in the pool and still used", main("  idle.put it=conn key=0\n    | full => close it=conn; finish\n  net.sendAll data=\"x\" seconds=1\n    | failed => finish\n  close it=conn\n  finish\n"), "there is no 'conn'")
-    refused("put twice", main("  idle.put it=conn key=0\n    | full => close it=conn; finish\n  idle.put it=conn key=0\n    | full => close it=conn; finish\n  finish\n"), "there is no 'conn'")
-    refused("a full pool forgotten", main("  idle.put it=conn key=0\n    | full => finish\n  finish\n"), "would leave open: conn")
-    refused("taken and not closed", main("  idle.take it=back key=0\n    | none => close it=conn; finish\n  close it=conn\n  finish\n"), "would leave open: back")
-    refused("something else in a pool", main("  endSending\n    | err => close it=conn; finish\n  idle.put it=conn key=0\n    | full => close it=conn; finish\n  finish\n"), "needs it: connection, but 'conn' is receiving")
-    refused("the pool of a library", "tsu main\n  lines.idle.take it=conn key=0\n    | none => finish\n  close it=conn\n  finish\n", "only the library 'lines' can use 'lines.idle.take'", "")
-    refused("a value in a pool", "tsu main\n  finish\n", "'nat' is a value", "tsu pool numbers of nat most 3\n")
-
 # --- the chat
 STORM = f'''tsu cell turn : nat := 0
 /-- Each time that it has changed, it is changed again. -/
@@ -170,5 +157,5 @@ def pool():
         out = ask("slow"); check("an answer that comes too late", out == b"502 no answer", out); time.sleep(1.2)
         check("is not taken for the next one", [ask("a"), ask("b")] == [b"200 you said a", b"200 you said b"])
     finally: r.p.kill(); r.p.wait(); back.stop()
-{'chat': lambda: chat(), 'pool': lambda: (types(), pool())}[WHAT]()
+{'chat': lambda: chat(), 'pool': lambda: pool()}[WHAT]()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

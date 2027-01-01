@@ -130,9 +130,6 @@ def Res.le (a b : Res) : Bool := a == b || (b == .handle && a.closable)
 inductive Ty
   | val (v : Val)
   | res (r : Res)
-  /-- The outcome of a part that another thread does, by the place of the part in the program. Nothing of it is open in the kernel, but
-  like something open it is there once, and somebody has to wait for it or say that nobody will. -/
-  | later (part : Nat)
   /-- Something that a library wants done, by its place in the list of these, such as an answer to a call. Linux knows nothing of it. It may
   have a value with it. Only its library can make it, and take it as done. -/
   | duty (kind : Nat) (value : Option Val)
@@ -290,14 +287,12 @@ theorem Res.thing_pass {r r' : Res} (le : r.le r' = true) (a : r.den T) :
 abbrev Ty.den (T : Types) : Ty → Type
   | .val v => v.den T
   | .res r => r.den T
-  -- The number that the machine gave it.
-  | .later _ => Nat
   | .duty _ none => Unit
   | .duty _ (some v) => v.den T
 
 /-- What of a thing is open. -/
 def Ty.handles : (t : Ty) → t.den T → List Handle
-  | .val _, _ | .later _, _ | .duty _ _, _ => []
+  | .val _, _ | .duty _ _, _ => []
   | .res r, a => [r.thing a]
 
 /-- The things that a context promises. -/
@@ -308,7 +303,7 @@ def Ty.handles : (t : Ty) → t.den T → List Handle
 /-- The kernel's things in an environment, in order. -/
 def Env.handles : {Γ : Ctx} → Env T Γ → List Handle
   | [], _ => []
-  | (_, .val _) :: _, (_, rest) | (_, .later _) :: _, (_, rest) | (_, .duty _ _) :: _, (_, rest) => handles rest
+  | (_, .val _) :: _, (_, rest) | (_, .duty _ _) :: _, (_, rest) => handles rest
   | (_, .res r) :: _, (a, rest) => r.thing a :: handles rest
 
 def Ctx.noRes (Γ : Ctx) : Bool := Γ.all fun (_, t) => !t.isOpen
@@ -318,7 +313,7 @@ theorem Env.handles_noRes : {Γ : Ctx} → (h : Ctx.noRes Γ = true) → (e : En
   | (_, .val _) :: _, h, (_, rest) => by
     simp only [Ctx.noRes, List.all_cons, Ty.isOpen, Bool.not_false, Bool.true_and] at h
     exact handles_noRes h rest
-  | (_, .res _) :: _, h, _ | (_, .later _) :: _, h, _ | (_, .duty _ _) :: _, h, _ => by simp [Ctx.noRes, Ty.isOpen] at h
+  | (_, .res _) :: _, h, _ | (_, .duty _ _) :: _, h, _ => by simp [Ctx.noRes, Ty.isOpen] at h
 
 /-- What a name stands for. -/
 def Env.find (y : String) : {Γ : Ctx} → Env T Γ → Option (Sigma (Ty.den T))
@@ -329,14 +324,13 @@ def Env.find (y : String) : {Γ : Ctx} → Env T Γ → Option (Sigma (Ty.den T)
 inductive Get : Ctx → String → Ty → Ctx → Type
   | val {x v Γ} : Get ((x, .val v) :: Γ) x (.val v) ((x, .val v) :: Γ)
   | res {x r r' Γ} (le : r.le r' = true) : Get ((x, .res r) :: Γ) x (.res r') Γ
-  | later {x i Γ} : Get ((x, .later i) :: Γ) x (.later i) Γ
   | duty {x i v Γ} : Get ((x, .duty i v) :: Γ) x (.duty i v) Γ
   | skip {x t Γ Γ' y s} (other : y ≠ x) (g : Get Γ x t Γ') : Get ((y, s) :: Γ) x t ((y, s) :: Γ')
 
 def Get.run : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → Get Γ x t Γ' → Env T Γ → t.den T × Env T Γ'
   | _, _, _, _, .val, (a, rest) => (a, a, rest)
   | _, _, _, _, .res le, (a, rest) => (Res.pass le a, rest)
-  | _, _, _, _, .later, (a, rest) | _, _, _, _, .duty, (a, rest) => (a, rest)
+  | _, _, _, _, .duty, (a, rest) => (a, rest)
   | _, _, _, _, .skip _ g, (b, rest) => let (a, rest) := g.run rest; (a, b, rest)
 
 /-- Values that are written in the program. -/
@@ -404,9 +398,9 @@ theorem Env.renameJoin_eq (f : String → String) : {Γ Δ : Ctx} → (a : Env T
 
 theorem Get.handles : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → (g : Get Γ x t Γ') → (e : Env T Γ) →
     (t.handles (g.run e).1 ++ (g.run e).2.handles).Perm e.handles
-  | _, _, _, _, .val, (_, _) | _, _, _, _, .later, (_, _) | _, _, _, _, .duty, (_, _) => .refl _
+  | _, _, _, _, .val, (_, _) | _, _, _, _, .duty, (_, _) => .refl _
   | _, _, _, _, .res le, (a, _) => by simp [Get.run, Ty.handles, Env.handles, Res.thing_pass]
-  | (_, .val _) :: _, _, _, _, .skip _ g, (_, rest) | (_, .later _) :: _, _, _, _, .skip _ g, (_, rest) | (_, .duty _ _) :: _, _, _, _, .skip _ g, (_, rest) => Get.handles g rest
+  | (_, .val _) :: _, _, _, _, .skip _ g, (_, rest) | (_, .duty _ _) :: _, _, _, _, .skip _ g, (_, rest) => Get.handles g rest
   | (_, .res r) :: _, _, _, _, .skip _ g, (b, rest) =>
     (List.perm_middle (a := r.thing b)).trans ((Get.handles g rest).cons (r.thing b))
 
@@ -444,19 +438,19 @@ theorem Fits.handles : {Γ needs : Ctx} → (f : Fits Γ needs) → (e : Env T �
 theorem Env.handles_join : {Γ Δ : Ctx} → (a : Env T Γ) → (b : Env T Δ) →
     (a.join b).handles = a.handles ++ b.handles
   | [], _, _, _ => rfl
-  | (_, .val _) :: _, _, (_, rest), b | (_, .later _) :: _, _, (_, rest), b | (_, .duty _ _) :: _, _, (_, rest), b => handles_join rest b
+  | (_, .val _) :: _, _, (_, rest), b | (_, .duty _ _) :: _, _, (_, rest), b => handles_join rest b
   | (_, .res r) :: _, _, (h, rest), b => congrArg (r.thing h :: ·) (handles_join rest b)
 
 theorem Env.handles_rename (f : String → String) : {Γ : Ctx} → (a : Env T Γ) →
     (a.rename f).handles = a.handles
   | [], _ => rfl
-  | (_, .val _) :: _, (_, rest) | (_, .later _) :: _, (_, rest) | (_, .duty _ _) :: _, (_, rest) => handles_rename f rest
+  | (_, .val _) :: _, (_, rest) | (_, .duty _ _) :: _, (_, rest) => handles_rename f rest
   | (_, .res r) :: _, (h, rest) => congrArg (r.thing h :: ·) (handles_rename f rest)
 
 theorem Get.other {y : String} : {Γ Γ' : Ctx} → {x : String} → {t : Ty} → (g : Get Γ x t Γ') →
     (e : Env T Γ) → x ≠ y → (g.run e).2.find y = e.find y
   | _, _, _, _, .val, (_, _), _ => rfl
-  | _, _, _, _, .res _, (_, _), h | _, _, _, _, .later, (_, _), h | _, _, _, _, .duty, (_, _), h => by simp [Get.run, Env.find, h]
+  | _, _, _, _, .res _, (_, _), h | _, _, _, _, .duty, (_, _), h => by simp [Get.run, Env.find, h]
   | _, _, _, _, .skip _ g, (_, rest), h => by simp [Get.run, Env.find, g.other rest h]
 
 def Take.names : {Γ needs rest : Ctx} → Take Γ needs rest → List String

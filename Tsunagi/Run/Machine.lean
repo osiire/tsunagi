@@ -23,7 +23,7 @@ abbrev Post (P : Prog T) := Crew (Errand P) (Report P) (Letter P)
 
 /-- What a task waits for that wants a letter, or something of cells. -/
 inductive Wanted (P : Prog T)
-  | letter (box : UInt32) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → Live P)
+  | letter (box : UInt32) (queue : Fin P.world.queues.length) (got : Env T P.world.queues[queue].gives → Live P)
   | cells (t : Tries P) (got : Did T t.f.sig → Live P)
 
 /-- Under which key stand those who wait for a letter of this inbox. -/
@@ -62,17 +62,6 @@ def Live.free : Live P → Option { a : At P // a.goes = true }
   | .fn .. => none
 /-- Another thread is never late: it takes as long as it takes. In milliseconds, this is after the end of the world. -/
 def never : Nat := 2 ^ 62
-
-/-- What became of something that a task has asked for and not yet taken. -/
-inductive Future (P : Prog T)
-  | running
-  /-- The task with this number waits for it. -/
-  | awaited (task : Nat)
-  /-- What is open in it belongs to nobody else. -/
-  | done (r : Report P)
-  /-- Nobody wants to know. -/
-  | forgotten
-abbrev Futures (P : Prog T) := Std.HashMap Nat (Future P)
 
 /-- Who waits with which key. -/
 abbrev Ears := Std.HashMap Nat (Std.HashSet Nat)
@@ -123,12 +112,12 @@ structure Machine (P : Prog T) where
   ears : Ears := ∅
   /-- Whom somebody has told something. They run in the next round, so that nobody else has to wait for ever. -/
   told : List Nat := []
-  /-- All that other threads do for this one, or tasks for each other. -/
-  futures : Futures P := ∅
-  /-- What is done and awaited: its number, and that of the task. -/
-  came : List (Nat × Nat) := []
+  /-- What other threads have done and nobody has taken yet, by the number of the task that waits for it. What is open in it belongs to nobody else. -/
+  answers : Std.HashMap Nat (Report P) := ∅
+  /-- The numbers of these, in their order. -/
+  came : List Nat := []
 
-inductive Next (P : Prog T) | go (m : Machine P) | over (left : Store T P.world.pools) | exit (status : UInt8)
+inductive Next (P : Prog T) | go (m : Machine P) | over | exit (status : UInt8)
 
 /-- What cannot happen as long as the table is right and each number is used once. To go on would lose something that is open. -/
 def broken (what : String) : Talk (Next P) := .call (.print s!"Tsunagi: {what}. This is a mistake in Tsunagi.\n".toUTF8) fun _ => .done (.exit 1)
@@ -139,117 +128,99 @@ def Role.with (role : Role P) (f : Post P → UInt32 → Talk (Next P)) : Talk (
   | none => broken "there is no post"
 
 
-/-- The epoll of this thread forgets all that is open there, and then the call is made that gives it away. -/
-def giveAway (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Next P) : Talk (Next P) :=
+/-- The epoll of this thread forgets all that is open there, and then the call is made that gives it away. That may not be taken, and then it stays here. -/
+def offer (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Except UInt32 UInt32 → Talk (Next P)) : Talk (Next P) :=
   (unwatch epoll l).bind fun
-    | true => .call c fun | .ok _ => .done next | .error _ => broken "a thread cannot take something"
+    | true => .call c next
     | false => broken "epoll cannot forget something"
+/-- The same for who always takes it. -/
+def giveAway (epoll : UInt32) (l : List Handle) (c : Call UInt32) (next : Next P) : Talk (Next P) :=
+  offer epoll l c fun | .ok _ => .done next | .error _ => broken "a thread cannot take something"
+
+/-- What nobody has taken out of an inbox. -/
+def closeAll : List UInt32 → Talk (Next P) → Talk (Next P)
+  | [], next => next
+  | fd :: l, next => .call (.close fd) fun _ => closeAll l next
 
 /-- The machine is taken apart here and in the next functions so that its tables can be changed in place. -/
 def Machine.settle : Machine P → Report P → Option (Machine P)
-  | ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, futures, came⟩, r =>
-    match futures[r.id]? with
-    | some .running => some ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, futures.insert r.id (.done r), came⟩
-    | some (.awaited task) => some ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, futures.insert r.id (.done r), (r.id, task) :: came⟩
-    | some .forgotten => if r.did.env.handles.isEmpty then
-        some ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, futures.erase r.id, came⟩ else none
-    | _ => none
-/-- An answer came. -/
-def Machine.hear (m : Machine P) (r : Report P) : Talk (Next P) := match m.settle r with
-  | some m => .done (.go m)
-  | none => broken "there is an answer that nobody has asked for"
-
+  | ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, answers, came⟩, r =>
+    match answers[r.id]? with
+    | some _ => none
+    | none => some ⟨epoll, role, all, loop, id, server, current, todo, knock, ears, told, answers.insert r.id r, r.id :: came⟩
 /-- What becomes of the machine after what its task did. -/
 def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
-  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, whose, turn => match role, turn with
+  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, answers, came⟩, whose, turn => match role, turn with
     | .first crew _, .apart job back _ =>
       giveAway epoll job.env.handles (.hand crew (.job job))
-        (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give job.part back, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures.insert id (.awaited id), came⟩)
-    | .first crew _, .begin job a =>
-      giveAway epoll job.env.handles (.hand crew (.job job))
-        (.go ⟨epoll, role, all, loop, id + 1, server, some (a, whose), todo, knock, ears, told, futures.insert id .running, came⟩)
+        (.go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give job.part back, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, answers, came⟩)
     | .other crew _ _, .report r =>
-      if r.here then Machine.hear ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ r else
       giveAway epoll r.did.env.handles (.report crew r)
-        (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+        (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
     | _, turn => match turn with
-      | .go a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩
+      | .go a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩
       | .wait until_ ready timeout => .done <|
-        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout, fun _ => none, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures, came⟩
+        .go ⟨epoll, role, all, loop.park id until_ ⟨onEvent ready timeout, fun _ => none, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, answers, came⟩
       -- All others wait now, so they are all there.
       | .count a => .done <|
-        .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.whose == .client then n + 1 else n) 0), whose), todo, knock, ears, told, futures, came⟩
+        .go ⟨epoll, role, all, loop, id, server, some (a (loop.tasks.fold (fun n _ w => if w.task.whose == .client then n + 1 else n) 0), whose), todo, knock, ears, told, answers, came⟩
       | .serve listener most connection after_ => .done <|
-        .go ⟨epoll, role, all, loop, id, some { listener, most, connection, after_, whose }, none, todo, knock, ears, told, futures, came⟩
-      | .apart _ _ here => .done <| .go ⟨epoll, role, all, loop, id, server, some (here, whose), todo, knock, ears, told, futures, came⟩
-      | .report r => Machine.hear ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ r
-      -- Without other threads, or in one of them, it is a task of its own here.
-      | .begin job a =>
-        let new := Live.graph (job.start true)
-        .done <| .go ⟨epoll, role, all, loop.park (id + 1) 0 ⟨onEvent new new, fun _ => none, none, .main, none⟩, id + 1 + 1, server, some (a, whose), todo, knock, ears, told, futures.insert id .running, came⟩
-      | .await future part back => match futures[future]? with
-        | some .running => .done <|
-          .go ⟨epoll, role, all, loop.park id never ⟨fun _ => none, Report.give part back, none, whose, none⟩, id + 1, server, none, todo, knock, ears, told, futures.insert future (.awaited id), came⟩
-        | some (.done r) => match r.give part back with
-          | some a => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures.erase future, came⟩
-          | none => broken "an answer is for somebody else"
-        | _ => broken "a task waits for nothing"
-      | .forget future a => match futures[future]? with
-        | some .running => .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures.insert future .forgotten, came⟩
-        | some (.done r) => if r.did.env.handles.isEmpty then
-            .done <| .go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures.erase future, came⟩
-          else broken "a task forgets something open"
-        | _ => broken "a task forgets nothing"
+        .go ⟨epoll, role, all, loop, id, some { listener, most, connection, after_, whose }, none, todo, knock, ears, told, answers, came⟩
+      | .apart _ _ here => .done <| .go ⟨epoll, role, all, loop, id, server, some (here, whose), todo, knock, ears, told, answers, came⟩
+      -- Jobs are for the other threads.
+      | .report _ => broken "nobody has asked for an answer"
       | .openBox queue most back => role.with fun crew _ => .call (.openBox crew most.toUInt32) fun
-        | .ok (box, to) => .done (.go ⟨epoll, role, all, loop, id, server, some (back { fd := box } ⟨queue, to⟩, whose), todo, knock, ears, told, futures, came⟩)
+        | .ok (box, to) => .done (.go ⟨epoll, role, all, loop, id, server, some (back { fd := box } ⟨queue, to⟩, whose), todo, knock, ears, told, answers, came⟩)
         | .error _ => broken "there is no inbox"
-      | .closeBox box a => role.with fun crew _ => .call (.closeBox crew box.fd) fun _ =>
-        .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩)
-      | .post to what ok full gone => role.with fun crew _ => .call (.post crew to what) fun n =>
-        .done (.go ⟨epoll, role, all, loop, id, server, some (match n with | .ok 0 => ok | .ok 1 => full | _ => gone, whose), todo, knock, ears, told, futures, came⟩)
+      | .closeBox box a => role.with fun crew _ => .call (.endBox crew box.fd) fun
+        | .ok l => closeAll ((l.flatMap Carried.opens).map (·.1)) <| .call (.closeBox crew box.fd) fun _ =>
+          .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
+        | .error _ => broken "there is no inbox"
+      | .post to what ok full gone => role.with fun crew _ => offer epoll what.what.handles (.post crew to what) fun n =>
+        .done (.go ⟨epoll, role, all, loop, id, server, some (match n with | .ok 0 => ok | .ok 1 => full | _ => gone, whose), todo, knock, ears, told, answers, came⟩)
       | .receive box queue got late self => role.with fun crew bell => .call (.poll crew box.fd) fun
         | .error _ => broken "there is no inbox"
         | .ok (some letter) => match letter.give queue got with
-          | some a => .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩)
+          | some a => .done (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
           | none => broken "a letter is for somebody else"
         | .ok none => match self.bind Live.free, role.shares && whose != .client with
           -- It goes on in whichever thread has time when there is a letter.
           | some ⟨a, goes⟩, true => giveAway epoll a.handles (.park crew box.fd (.task a goes))
-            (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+            (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
           | _, _ => .call (.expect crew box.fd bell) fun there =>
             .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), whose, some (.letter box.fd queue got)⟩, id + 1, server, none, todo, knock,
-              ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, futures, came⟩)
+              ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, answers, came⟩)
       | .when_ t got ready self => match Shared.place all.common t.slots with
         | none => broken "a cell is not where others can change it"
         | some c => role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
           | .error _ => broken "nobody can look into a cell"
           -- Another number: epoll may still say under this one that something can be read.
-          | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id + 1, server, some (got d, whose), todo, knock, ears, told, futures, came⟩)
+          | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id + 1, server, some (got d, whose), todo, knock, ears, told, answers, came⟩)
           | .ok (none, seen) => match (t.f.late t.needs), self.bind Live.free, role.shares && whose != .client with
             -- As for a letter.
             | none, some ⟨a, goes⟩, true => giveAway epoll a.handles (.parkAt crew c t.f.uses seen (.task a goes))
-              (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+              (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
             | late, _, _ => .call (.watch crew c t.f.uses seen bell) fun there =>
               .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)) ready, fun _ => none, some cellsKey, whose, some (.cells t got)⟩, id + 1, server, none, todo, knock,
-                ears.add cellsKey id, if there matches .ok false then told else id :: told, futures, came⟩)
+                ears.add cellsKey id, if there matches .ok false then told else id :: told, answers, came⟩)
       | .spawn new a => match if P.stays.getD new.part false then none else role.post, Live.free (.graph new) with
         | some (crew, _), some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))
-          (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩)
+          (.go ⟨epoll, role, all, loop, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
         -- Without other threads, or if it uses what only the first one has, it is a task of its own here.
         | _, _ => .done <|
-          .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new), fun _ => none, none, .spawned, none⟩, id + 1, server, some (a, whose), todo, knock, ears, told, futures, came⟩
+          .go ⟨epoll, role, all, loop.park id 0 ⟨onEvent (.graph new) (.graph new), fun _ => none, none, .spawned, none⟩, id + 1, server, some (a, whose), todo, knock, ears, told, answers, came⟩
       | .finish =>
         -- The program is over with `main`. Linux closes what the others have.
-        if whose == .main && !(loop.tasks.isEmpty && futures.isEmpty && server.isNone) then .done (.exit 0) else .done <|
+        if whose == .main && !(loop.tasks.isEmpty && answers.isEmpty && server.isNone) then .done (.exit 0) else .done <|
         .go ⟨epoll, role, all, loop, id, if whose == .client then server.map fun s => { s with live := s.live - 1, paused := false } else server,
-          none, todo, knock, ears, told, futures, came⟩
+          none, todo, knock, ears, told, answers, came⟩
       | .exit status => .done (.exit status)
 
 /-- One node after the other, but in the graph not without end, so that each step of it is known to end. The same task goes on then: others have their turn only when it waits. -/
 def Machine.run : Machine P → Live P × Whose → Talk (Next P)
-  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, futures, came⟩, (a, whose) =>
+  | ⟨epoll, role, all, loop, id, server, _, todo, knock, ears, told, answers, came⟩, (a, whose) =>
     (Live.turns epoll id server.isSome all a).bind fun (all, turn) =>
-      Machine.take ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ whose turn
+      Machine.take ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩ whose turn
 
 /-- The task goes on that wanted to serve, and has the listener again. Epoll does not look at it any more. -/
 def Machine.stop (m : Machine P) (s : Server P) (why : Reason) : Talk (Next P) :=
@@ -333,27 +304,27 @@ def Machine.search (m : Machine P) (n : Nat) (key : Option Nat) (whose : Whose) 
 
 def Machine.step (m : Machine P) : Talk (Next P) :=
   match m with
-  | ⟨epoll, role, all, loop, id, server, some task, todo, knock, ears, told, futures, came⟩ =>
-    Machine.run ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ task
-  | ⟨epoll, role, all, loop, id, server, none, (n, how) :: todo, knock, ears, told, futures, came⟩ =>
+  | ⟨epoll, role, all, loop, id, server, some task, todo, knock, ears, told, answers, came⟩ =>
+    Machine.run ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩ task
+  | ⟨epoll, role, all, loop, id, server, none, (n, how) :: todo, knock, ears, told, answers, came⟩ =>
     match loop.tasks[n]?.bind fun w => (w.task.go how).map fun a => (a, w.task.key, w.task.whose) with
     | none => match loop.tasks[n]? with
-      | some ⟨_, ⟨_, _, key, whose, some w⟩⟩ => Machine.search ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩ n key whose w
-      | _ => .done (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+      | some ⟨_, ⟨_, _, key, whose, some w⟩⟩ => Machine.search ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩ n key whose w
+      | _ => .done (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, answers, came⟩)
     | some (a, key, whose) =>
       let ears := match key with | some key => ears.drop key n | none => ears
-      .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, whose), todo, knock, ears, told, futures, came⟩)
-  | ⟨epoll, role, all, loop, id, server, none, [], knock, ears, told, futures, (future, n) :: came⟩ =>
-    match futures[future]?, loop.tasks[n]? with
-    | some (.done r), some w => match w.task.back r with
-      | some a => .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, w.task.whose), [], knock, ears, told, futures.erase future, came⟩)
+      .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, whose), todo, knock, ears, told, answers, came⟩)
+  | ⟨epoll, role, all, loop, id, server, none, [], knock, ears, told, answers, n :: came⟩ =>
+    match answers[n]?, loop.tasks[n]? with
+    | some r, some w => match w.task.back r with
+      | some a => .done (.go ⟨epoll, role, all, (loop.wake n).2, id, server, some (a, w.task.whose), [], knock, ears, told, answers.erase n, came⟩)
       | none => broken "an answer is for somebody else"
     | _, _ => broken "nobody waits for an answer"
   | m => match m.server with
     | some s => if 0 < m.knock && s.live < s.most then m.welcome s else m.look.bind Machine.sleep
     | none => match m.role with
       | .other crew bell took => work m crew bell took
-      | _ => if m.loop.tasks.isEmpty && m.futures.isEmpty then .done (.over m.all.pools) else m.look.bind Machine.sleep
+      | _ => if m.loop.tasks.isEmpty && m.answers.isEmpty then .done .over else m.look.bind Machine.sleep
 where
   /-- A thread that does jobs takes the next one. If it has tasks that wait for something, epoll has its turn after each job. -/
   work (m : Machine P) (crew : Post P) (bell : UInt32) (took : Bool) : Talk (Next P) :=
@@ -400,7 +371,7 @@ def Prog.other (P : Prog T) (cells : Cells P) (crew : Post P) : Talk (Option (Ma
 partial def drive : Talk (Next P) → IO Unit
   | .call c next => do drive (next (← c.run))
   | .done (.go m) => drive m.step
-  | .done (.over _) => return
+  | .done .over => return
   | .done (.exit status) => IO.Process.exit status
 def driveAll (else_ : IO Unit) : Talk (Option (Machine P)) → IO Unit
   | .call c next => do driveAll else_ (next (← c.run))
