@@ -28,45 +28,43 @@ structure Server where
 
 abbrev MaybeServer := Option Server
 tsu cell server : MaybeServer := none
-/-- How many there are, idle ones and used ones, and those that are just being made. -/
-tsu cell connections : nat := 0
 tsu pool idle of ready most 100
 
 /-- before all else, and once. It does not connect yet -/
 tsu function setUpPool (server_ : Server) -> ok writes server := ok (some server_)
 
-/-! Whoever wants a connection takes a ticket, and only the one with the lowest may take a connection or make one. So they are served as they came, and nobody is woken for nothing.
-Whoever gives something back wakes the first, and whoever leaves the line wakes the next, for there may be more. -/
+/-! Whoever wants a connection takes a ticket, and only the one with the lowest gets one. So they are served as they came. -/
 
 structure Line where
   next : Nat := 0
   waiting : Std.TreeSet Nat := ∅
+  /-- How many connections there are, idle ones and used ones, and those that are just being made. -/
+  connections : Nat := 0
+  /-- How many of them lie in `idle`. It is counted after one was put there, and before one is taken. -/
+  free : Nat := 0
 tsu cell line : Line := {}
-/-- The first in the line is told with this number and the ticket. If somebody else takes the same, the one or the other is only woken for nothing. -/
-def bell : Nat := 5432_5432_0000_0000
-def Line.first (l : Line) : Nat := bell + l.waiting.min?.getD l.next
-tsu function comeIn -> ok (ticket : nat) writes line := ok line.next ⟨line.next + 1, line.waiting.insert line.next⟩
-/-- to the old place -/
-tsu function comeBack (ticket : nat) -> ok writes line := ok { line with waiting := line.waiting.insert ticket }
-tsu function myTurn (ticket : nat) -> yes | no (key : nat) reads line := if line.waiting.min? == some ticket then yes else no (bell + ticket)
-tsu function myBell (ticket : nat) -> ok (key : nat) := ok (bell + ticket)
-tsu function goOut (ticket : nat) -> ok (key : nat) writes line :=
-  let line := { line with waiting := line.waiting.erase ticket }; ok line.first line
-tsu function theBell -> ok (key : nat) reads line := ok line.first
-tsu function oneMore -> ok (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | full | bad (why : text) reads server writes connections :=
+tsu function comeIn -> ok (ticket : nat) writes line := ok line.next { line with next := line.next + 1, waiting := line.waiting.insert line.next }
+/-- waits until it is the turn of `ticket` and there is a connection for it: one that lies there, or the place for a new one. With that it is out of the line -/
+tsu updateWhenBy myTurn (ticket : nat) -> lies | make (place : Where, user : text, database : text, password : text, settings : Settings, most : nat) | bad (why : text) of line reads server :=
+  let out := { line with waiting := line.waiting.erase ticket }
   match server with
-  | none => bad "postgres.setUpPool was not called" connections
-  | some s => if connections ≥ min s.most 100 then full connections else ok s.place s.user s.database s.password s.settings s.answer (connections + 1)
-tsu function oneLess -> ok writes connections := ok (connections - 1)
-tsu function noneFree -> ok (why : text) := ok "all connections to the database are in use"
+  | none => bad "postgres.setUpPool was not called" out
+  | some s =>
+    if line.waiting.min? != some ticket then wait
+    else if line.free > 0 then lies { out with free := line.free - 1 }
+    else if line.connections < min s.most 100 then make s.place s.user s.database s.password s.settings s.answer { out with connections := line.connections + 1 }
+    else wait
+tsu function goOut (ticket : nat) -> ok (why : text) writes line := ok "all connections to the database are in use" { line with waiting := line.waiting.erase ticket }
+/-- one that lay there was broken: it is not counted any more, and who had it is in the line again, at the old place -/
+tsu function comeBack (ticket : nat) -> ok writes line := ok { line with connections := line.connections - 1, waiting := line.waiting.insert ticket }
+tsu function oneLess -> ok writes line := ok { line with connections := line.connections - 1 }
+tsu function oneFree -> ok writes line := ok { line with free := line.free + 1 }
 
 /-! The next three are for the parts below, and not for programs. -/
 
 /-- one is closed, so another may be made -/
 tsu part poolLess -> done
   oneLess
-  theBell
-  tell
   return done
 tsu part poolGive (conn : ready) -> done
   idle.put it=conn key=0
@@ -74,45 +72,28 @@ tsu part poolGive (conn : ready) -> done
       postgres.close
       poolLess
       return done
-  theBell
-  tell
+  oneFree
   return done
 
 tsu function usedBefore -> ok (old : Bool) := ok true
 tsu function justMade -> ok (old : Bool) := ok false
 tsu function wasOld (old : Bool) -> yes | no := if old then yes else no
-/-- out of the line, and the next one may look -/
-tsu part leave (ticket : nat) -> done
-  goOut
-  tell
-  return done
 /-- `old`: it was used before, so it may have broken without anybody knowing -/
 tsu part poolTake (wait : nat) -> ok (conn : ready, old : Bool) | none (why : text)
   after seconds=wait
   comeIn
   repeat
     myTurn
-      | no =>
-        isOver
-          | yes => leave; noneFree; return none
-        waitTold
-          | told | timeout => continue
-    idle.take it=conn key=0
-      | ok =>
-        leave
+      | bad => return none
+      | late => goOut; return none
+      | lies =>
+        idle.take it=conn key=0
+          -- This does not happen, as `free` counts them.
+          | none => comeBack; continue
         postgres.look
-          | gone => comeBack; poolLess; continue
+          | gone => comeBack; continue
           | ok => usedBefore; return ok
-      | none =>
-        oneMore
-          | bad => leave; return none
-          | full =>
-            isOver
-              | yes => leave; noneFree; return none
-            myBell
-            waitTold
-              | told | timeout => continue
-        leave
+      | make =>
         postgresDoor.go seconds=wait
           | failed => poolLess; return none
         agreeWith seconds=wait

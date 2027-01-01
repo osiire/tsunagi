@@ -484,6 +484,11 @@ tsu part both -> done | not
             l = list(many.map(say, "qtbr" * 30)); check("120 at once", all(x.split()[0] in ("rows", "kept", "refused", "given") for x in l), l); check("never more than 3 connections", base.most == 3, base.most)
             base.answer = lambda c, sql: time.sleep(1.2) or good(sql); t = time.time(); l = list(many.map(say, "q" * 9)); t = time.time() - t
             check("who waits too long is told that nothing was done", l.count("rows SELECT 2") >= 3 and any("in use" in x for x in l) and all(x.startswith("rows") or "in use" in x or "in time" in x for x in l) and t < 6, (l, t))
+        # Three at a time, as they came. The pause is so long that they come in this order.
+        base.answer = lambda c, sql: time.sleep(.5) or good(sql); order = []
+        def nth(i): time.sleep(.05 * i); x = say("q"); order.append(i); return x
+        with concurrent.futures.ThreadPoolExecutor(9) as many: l = list(many.map(nth, range(9)))
+        check("who came first is served first", [sorted(order[i:i + 3]) for i in (0, 3, 6)] == [[0, 1, 2], [3, 4, 5], [6, 7, 8]] and all(x == "rows SELECT 2" for x in l), (order, l))
         base.answer = lambda c, sql: None
         l = [say("q") for _ in range(8)]; check("broken off 8 times", all(x.startswith("lost") for x in l), l)
         l = [say("t") for _ in range(8)]; check("nothing was begun 8 times", all(x.startswith("none") for x in l), l)
