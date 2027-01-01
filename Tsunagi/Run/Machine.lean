@@ -21,14 +21,15 @@ def atOnce : Nat := 64
 /-- Where jobs, reports and letters lie. -/
 abbrev Post (P : Prog T) := Crew (Errand P) (Report P) (Letter P)
 
-/-- What a task waits for that wants a letter. -/
-structure Wanted (P : Prog T) where
-  box : UInt32
-  queue : Fin P.world.queues.length
-  got : P.world.queues[queue].val.den T → Live P
+/-- What a task waits for that wants a letter, or something of cells. -/
+inductive Wanted (P : Prog T)
+  | letter (box : UInt32) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → Live P)
+  | cells (t : Tries P) (got : Did T t.f.sig → Live P)
 
 /-- What programs take as a key is mostly small, or a hash of 64 bits. If one of them is that of an inbox all the same, a task looks once more than it must. -/
 def boxKey (box : UInt32) : Nat := 2 ^ 64 + box.toNat
+/-- The key of all in a thread that wait for cells. No inbox has this number. -/
+def cellsKey : Nat := boxKey 0
 
 structure Parked (P : Prog T) where
   /-- Where it goes on. `none`: this is not what it waits for. -/
@@ -39,14 +40,14 @@ structure Parked (P : Prog T) where
   key : Option Nat := none
   /-- Whether it began with a connection of the server. -/
   counts : Bool
-  /-- If somebody tells it something, it looks there, and goes on only if there is a letter. -/
+  /-- If somebody tells it something, it looks there, and goes on only if there is what it wants. -/
   wants : Option (Wanted P) := none
 
 def onEvent (ready timeout told : Live P) : How → Option (Live P)
   | .ready => some ready
   | .late => some timeout
   | .told => some told
-/-- What waits for a letter goes on without one only when it is late. -/
+/-- What waits for a letter or for cells goes on without one only when it is late. -/
 def onLate (late : Option (Live P)) : How → Option (Live P) | .late => late | _ => none
 /-- If it can go on in another thread. What is a function cannot: nobody but itself knows what is open in it. -/
 def Live.free : Live P → Option { a : At P // a.goes = true }
@@ -224,8 +225,20 @@ def Machine.take : Machine P → Bool → Turn P (Live P) → Talk (Next P)
           | some ⟨a, goes⟩, true => giveAway epoll a.handles (.park crew box.fd (.task a goes))
             (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
           | _, _ => .call (.expect crew box.fd bell) fun there =>
-            .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), counts, some ⟨box.fd, queue, got⟩⟩, id + 1, server, none, todo, knock,
+            .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), counts, some (.letter box.fd queue got)⟩, id + 1, server, none, todo, knock,
               ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, futures, came⟩)
+      | .when_ t got self => match Shared.place all.common t.slots with
+        | none => broken "a cell is not where others can change it"
+        | some c => role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
+          | .error _ => broken "nobody can look into a cell"
+          | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id, server, some (got d, counts), todo, knock, ears, told, futures, came⟩)
+          | .ok (none, seen) => match (t.f.late t.needs), self.bind Live.free, role.shares && !counts with
+            -- As for a letter.
+            | none, some ⟨a, goes⟩, true => giveAway epoll a.handles (.parkAt crew c t.f.uses seen (.task a goes))
+              (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+            | late, _, _ => .call (.watch crew c t.f.uses seen bell) fun there =>
+              .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)), fun _ => none, some cellsKey, counts, some (.cells t got)⟩, id + 1, server, none, todo, knock,
+                ears.add cellsKey id, if there matches .ok false then told else id :: told, futures, came⟩)
       | .spawn new a => match role.post, Live.free (.graph new) with
         | some (crew, _), some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))
           (.go ⟨epoll, role, all, loop, id, server, some (a, counts), todo, knock, ears, told, futures, came⟩)
@@ -306,14 +319,22 @@ def Machine.sleep (m : Machine P) (rest : Bool := true) : Talk (Next P) :=
       loop, knock := if ids.contains 0 then atOnce else 0, told := []
       todo := (ids.filter (· > 1)).map (·, .ready) ++ late.map (·, .late) ++ m.told.map (·, .told) } (ids.contains 1)
 
-/-- The task `n` waits for a letter, and there may be one. -/
-def Machine.search (m : Machine P) (n : Nat) (key : Option Nat) (counts : Bool) (w : Wanted P) : Talk (Next P) := m.role.with fun crew bell => .call (.poll crew w.box) fun
+/-- The task `n` waits for a letter or for cells, and it may be there now. -/
+def Machine.search (m : Machine P) (n : Nat) (key : Option Nat) (counts : Bool) : Wanted P → Talk (Next P)
+ | .cells t got => match Shared.place m.all.common t.slots with
+  | none => broken "a cell is not where others can change it"
+  | some c => m.role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
+    | .error _ => broken "nobody can look into a cell"
+    | .ok (some d, _) => .done (.go { m with loop := (m.loop.wake n).2, current := some (got d, counts), ears := match key with | some key => m.ears.drop key n | none => m.ears })
+    | .ok (none, seen) => .call (.watch crew c t.f.uses seen bell) fun there =>
+      .done (.go { m with ears := m.ears.add cellsKey n, told := if there matches .ok false then m.told else n :: m.told })
+ | .letter box queue got => m.role.with fun crew bell => .call (.poll crew box) fun
   | .error _ => broken "there is no inbox"
-  | .ok (some letter) => match letter.give w.queue w.got with
+  | .ok (some letter) => match letter.give queue got with
     | some a => .done (.go { m with loop := (m.loop.wake n).2, current := some (a, counts), ears := match key with | some key => m.ears.drop key n | none => m.ears })
     | none => broken "a letter is for somebody else"
-  | .ok none => .call (.expect crew w.box bell) fun there =>
-    .done (.go { m with ears := m.ears.add (boxKey w.box) n, told := if there matches .ok false then m.told else n :: m.told })
+  | .ok none => .call (.expect crew box bell) fun there =>
+    .done (.go { m with ears := m.ears.add (boxKey box) n, told := if there matches .ok false then m.told else n :: m.told })
 
 def Machine.step (m : Machine P) : Talk (Next P) :=
   match m with

@@ -718,9 +718,21 @@ lean_obj_res tsunagi_linux_reports(b_lean_obj_arg o, uint32_t bell) {
 
 // What is shared. Lean changes a value in its place only if just one has it, and never one that was marked for more threads. So what lies here is not marked:
 // whoever has the lock is the only one that touches it. What goes in and what comes out is marked, with all below it, since others have that too.
+// For each of 64 bits it knows when a part with that bit was last changed. Who waits says which bits it is about, and when it has looked. So a change between
+// the look and the wait is not missed.
+struct waiter { // the first that came goes on first
+  struct waiter *next;
+  uint64_t uses;
+  struct crew *crew;
+  lean_object *parked; // who goes on then
+  struct thread_ *t;   // or whose bell rings. There is only one of these for each thread, as all of its tasks look again
+};
 struct common {
   pthread_mutex_t lock;
   lean_object *value;
+  uint64_t stamp, changed[64];
+  struct waiter *first, **last; // the parked ones
+  struct waiter *bells;
 };
 static void mark(lean_object *o) {
   if (lean_is_scalar(o)) return;
@@ -732,12 +744,32 @@ lean_obj_res tsunagi_linux_common(lean_obj_arg first) {
   struct common *c = calloc(1, sizeof *c);
   if (!c) lean_internal_panic_out_of_memory();
   pthread_mutex_init(&c->lock, NULL);
+  c->last = &c->first;
   mark(first);
   c->value = first;
   return wrap(1, lean_alloc_external(crews, c));
 }
-lean_obj_res tsunagi_linux_update(b_lean_obj_arg o, lean_obj_arg f) {
-  struct common *c = lean_get_external_data(o);
+static void tell(struct thread_ *t, uint32_t what) {
+  if (t->many == t->room) t->news = more(t->news, (t->room = t->room ? 2 * t->room : 16) * sizeof *t->news);
+  t->news[t->many++] = what;
+  ring(t);
+}
+// Takes those out of a list whom it concerns, and puts them behind `end`. It gives the new end of the list.
+static struct waiter **wake(struct waiter **p, uint64_t writes, struct waiter ***end) {
+  for (struct waiter *w; (w = *p);) {
+    if (!(w->uses & writes)) {
+      p = &w->next;
+      continue;
+    }
+    *p = w->next;
+    w->next = NULL;
+    **end = w;
+    *end = &w->next;
+  }
+  return p;
+}
+// What it gives is marked, and nobody has the lock any more. `early`: `f` may say that it is too early.
+static lean_object *change(struct common *c, uint64_t writes, lean_obj_arg f, bool early, uint64_t *seen) {
   mark(f);
   pthread_mutex_lock(&c->lock);
   lean_object *both = lean_apply_1(f, c->value), *out = lean_ctor_get(both, 0);
@@ -746,8 +778,76 @@ lean_obj_res tsunagi_linux_update(b_lean_obj_arg o, lean_obj_arg f) {
   lean_inc(c->value);
   lean_dec(both);
   mark(out);
+  struct waiter *woken = NULL, **end = &woken;
+  if (writes && !(early && lean_is_scalar(out))) {
+    c->stamp++;
+    for (uint64_t w = writes; w; w &= w - 1) c->changed[__builtin_ctzll(w)] = c->stamp;
+    c->last = wake(&c->first, writes, &end);
+    wake(&c->bells, writes, &end);
+  }
+  if (seen) *seen = c->stamp;
   pthread_mutex_unlock(&c->lock);
-  return wrap(1, out);
+  for (struct waiter *w = woken, *next; w; w = next) {
+    next = w->next;
+    pthread_mutex_lock(&w->crew->lock);
+    if (w->parked) job(w->crew, w->parked);
+    else tell(w->t, 0);
+    pthread_mutex_unlock(&w->crew->lock);
+    free(w);
+  }
+  return out;
+}
+static bool changed(struct common *c, uint64_t uses, uint64_t seen) {
+  for (; uses; uses &= uses - 1) if (c->changed[__builtin_ctzll(uses)] > seen) return true;
+  return false;
+}
+static struct waiter *waiter(struct waiter w) {
+  struct waiter *new = more(NULL, sizeof *new);
+  *new = w;
+  return new;
+}
+lean_obj_res tsunagi_linux_update(b_lean_obj_arg o, uint64_t writes, lean_obj_arg f) {
+  return wrap(1, change(lean_get_external_data(o), writes, f, false, NULL));
+}
+lean_obj_res tsunagi_linux_attempt(b_lean_obj_arg o, uint64_t writes, lean_obj_arg f) {
+  uint64_t seen;
+  lean_object *out = change(lean_get_external_data(o), writes, f, true, &seen);
+  return wrap(1, pair(out, lean_box_uint64(seen)));
+}
+lean_obj_res tsunagi_linux_park_at(b_lean_obj_arg o, b_lean_obj_arg p, uint64_t uses, uint64_t seen, lean_obj_arg what) {
+  struct crew *w = crew(o);
+  struct common *c = lean_get_external_data(p);
+  lean_mark_mt(what);
+  pthread_mutex_lock(&c->lock);
+  bool there = changed(c, uses, seen);
+  if (!there) {
+    *c->last = waiter((struct waiter){.uses = uses, .crew = w, .parked = what});
+    c->last = &(*c->last)->next;
+  }
+  pthread_mutex_unlock(&c->lock);
+  if (there) {
+    pthread_mutex_lock(&w->lock);
+    job(w, what);
+    pthread_mutex_unlock(&w->lock);
+  }
+  return number(0);
+}
+lean_obj_res tsunagi_linux_watch(b_lean_obj_arg o, b_lean_obj_arg p, uint64_t uses, uint64_t seen, uint32_t bell) {
+  struct crew *w = crew(o);
+  struct common *c = lean_get_external_data(p);
+  pthread_mutex_lock(&w->lock);
+  struct thread_ *t = whose(w, bell);
+  pthread_mutex_unlock(&w->lock);
+  pthread_mutex_lock(&c->lock);
+  bool there = changed(c, uses, seen);
+  if (!there) {
+    struct waiter *old = c->bells;
+    while (old && old->t != t) old = old->next;
+    if (old) old->uses |= uses;
+    else c->bells = waiter((struct waiter){.next = c->bells, .uses = uses, .crew = w, .t = t});
+  }
+  pthread_mutex_unlock(&c->lock);
+  return wrap(1, lean_box(there));
 }
 
 // What is sent.
@@ -808,9 +908,7 @@ lean_obj_res tsunagi_linux_post(b_lean_obj_arg o, b_lean_obj_arg to, lean_obj_ar
       } else if (b->waits) {
         struct thread_ *t = b->waits;
         b->waits = NULL;
-        if (t->many == t->room) t->news = more(t->news, (t->room = t->room ? 2 * t->room : 16) * sizeof *t->news);
-        t->news[t->many++] = BOX | n;
-        ring(t);
+        tell(t, BOX | n);
       }
     }
   }

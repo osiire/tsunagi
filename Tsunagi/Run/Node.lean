@@ -150,10 +150,21 @@ def Cells.start (c : Cells P) : Shared P := ⟨c.own, .empty _, c.common⟩
 def Shared.run (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) : Shared P → Talk (Did T f.sig × Shared P)
   | ⟨cells, pools, common⟩ => match Shared.place common slots with
     | none => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
-    | some c => .call (.update c (f.within slots e)) fun
+    | some c => .call (.update c f.writes (f.within slots e)) fun
       | .ok d => .done (d, ⟨cells, pools, common⟩)
       -- The table says that there is no such answer.
       | .error _ => let (d, cells) := f.within slots e cells; .done (d, ⟨cells, pools, common⟩)
+
+/-- Something that a task wants to do with cells, and it may be too early for that. -/
+structure Tries (P : Prog T) where
+  f : When T
+  slots : Slots P.world.cells f.cells
+  needs : Env T f.sig.needs
+/-- Like `Fn.within`. -/
+@[inline] def Tries.once (t : Tries P) (cells : Env T P.world.cells) : Option (Did T t.f.sig) × Env T P.world.cells :=
+  let (mine, others) := t.slots.open cells
+  let (d, new) := t.f.run t.needs mine
+  (d, t.slots.close new others)
 
 /-- What a task did, and where it goes on. `A` says how that is written: as a place in the graph, or as `Live` in `Tsunagi/Run/Live.lean`. -/
 inductive Turn (P : Prog T) (A : Type u)
@@ -177,6 +188,8 @@ inductive Turn (P : Prog T) (A : Type u)
   | post (to : Nat) (what : Letter P) (ok full gone : A)
   /-- `late`: how long it waits, and what then. `self`: the same task before it has looked into the inbox. So it can go on in another thread. What is a function has none. -/
   | receive (box : Handle) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → A) (late : Option (Nat × A)) (self : Option A)
+  /-- `self`: as for `receive`. It is used if there is no deadline. -/
+  | when_ (t : Tries P) (got : Did T t.f.sig → A) (self : Option A)
   | spawn (new : At P) (here : A)
   | finish
   | exit (status : UInt8)
@@ -215,6 +228,7 @@ where
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>
       (all.run f slots e).bind fun (d, all) => .done (all, .go ((same ▸ d : Did T block.sig).go block rest stack))
+    | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) (some self))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)
@@ -290,7 +304,7 @@ def At.turns (epoll : UInt32) (id : Nat) (busy : Bool) : Nat → Shared P → At
     (go : Shared P → (part : Fin P.world.sigs.size) → (target : Target (P.body part).ctxs.size P.world.sigs[part].outs.length) →
       Env T (there (P.body part).ctxs P.world.sigs[part].outs target) → Stack P P.world.sigs[part] → α) (other : Unit → α) :
     {s : Sig} → (op : Op P.world (P.world.homes part) s) → s = block.sig → (op.wholeTask = true → P.world.sigs[part].outs.isEmpty = true) → α
-  | _, .fn ⟨sig, [], run, _⟩ _, same, _ =>
+  | _, .fn ⟨sig, [], run, _, _⟩ _, same, _ =>
     have same : sig = block.sig := same
     let (d, _) := run (same ▸ block.needs.1.run () env : Env T sig.needs) ()
     let d : Did T block.sig := same ▸ d
@@ -348,7 +362,7 @@ theorem At.quick_eq (epoll : UInt32) (id : Nat) (busy : Bool) (all : Shared P) {
   have left := block.left.2 env
   cases op with
   | fn g slots =>
-    obtain ⟨sig, cells, run, plain⟩ := g
+    obtain ⟨sig, cells, run, plain, writes⟩ := g
     change sig = block.sig at same
     subst same
     cases cells with

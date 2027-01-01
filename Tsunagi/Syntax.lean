@@ -22,6 +22,14 @@ namespace Tsunagi.Core
 /-! ## What was said so far, also in imported files. All names are whole. -/
 
 abbrev Named' := List (String × String)
+/-- What else there is to say of a function. -/
+inductive Manner
+  | plain
+  | within (steps : Nat)
+  /-- It may say `wait`. With `by_` it has a deadline. -/
+  | waits (by_ : Bool)
+  deriving Inhabited
+def Manner.waits? : Manner → Bool | .waits _ => true | _ => false
 inductive Item
   | type (name : String)
   | state (name base field : String)
@@ -31,7 +39,7 @@ inductive Item
   | queue (name of : String) (most : Nat)
   /-- `lean` is the prefix of the Lean name: a copy by `tsu use` has the same as the first. -/
   | cell (name lean type : String)
-  | fn (name lean needs : String) (outs : Named') (reads writes : List String) (steps : Option Nat)
+  | fn (name lean needs : String) (outs : Named') (reads writes : List String) (manner : Manner)
   /-- `apart`: another thread does it. -/
   | part (name needs : String) (exits : Named') (entry : String) (nodes : List RawNode) (apart : Bool)
   | threads (number : Nat)
@@ -62,9 +70,13 @@ def namesOf (l : List Item) : Except String Names := do
 /-- The part of `shrink.future`, `shrink.begin` and so on. -/
 def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
-  | .fn n _ needs outs _ _ steps => do
+  | .fn n _ needs outs _ _ manner => do
     let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
-    return some (n, ⟨← readCtx names needs, if steps.isSome then outs ++ [("tooLong", [])] else outs⟩)
+    let needs ← readCtx names needs
+    return some (n, match manner with
+      | .plain | .waits false => ⟨needs, outs⟩
+      | .within _ => ⟨needs, outs ++ [("tooLong", [])]⟩
+      | .waits true => ⟨needs ++ [("deadline", .val .time)], outs ++ [("late", [])]⟩)
   | _ => pure none
 def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
   | .part n needs exits entry nodes apart =>
@@ -123,6 +135,11 @@ syntax (name := tsuCell) (docComment)? "tsu " &"cell " ident " : " term " := " t
 syntax (name := tsuFn) (docComment)? "tsu " &"function " tsuSig (&" apart")? (&" reads " ident,+)? (&" writes " ident,+)? (&" steps " num)? " := " term : command
 /-- Changes cells: `tsu update next -> ok (n : nat) of count := ok count (count + 1)`. All cells after `of` are changed at once, and in between nobody else sees them, whichever thread they are in. -/
 syntax (name := tsuUpdate) (docComment)? "tsu " &"update " tsuSig &" of " ident,+ (&" reads " ident,+)? (&" steps " num)? " := " term : command
+/-- The same, but the function may say `wait`: then nothing is changed, and the task sleeps until somebody has changed one of these cells. Then it is asked again.
+`tsu updateWhen takeOne -> ok of free := if free > 0 then ok (free - 1) else wait`. With `reads` alone it only waits. -/
+syntax (name := tsuUpdateWhen) (docComment)? "tsu " &"updateWhen " tsuSig (&" of " ident,+)? (&" reads " ident,+)? " := " term : command
+/-- As `tsu updateWhen`, but not for ever: it needs `deadline : time` too, and has one more outcome, `late`. -/
+syntax (name := tsuUpdateWhenBy) (docComment)? "tsu " &"updateWhenBy " tsuSig (&" of " ident,+)? (&" reads " ident,+)? " := " term : command
 /-- Takes a library once more, with states of its own: `tsu use counts as shopCount`. With `with`, other libraries or
 kinds of things take the place of those that it uses: `tsu use http as https with net as tlsServer, connection as served`. -/
 syntax tsuInstead := ident " as " ident
@@ -376,7 +393,10 @@ def inject (n i : Nat) (x : String) : String :=
 def lastPart (s : String) : String := (s.splitOn ".").getLast!
 def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
 
-@[command_elab tsuFn] def elabFn : CommandElab := fun stx => do
+/-- Where a term speaks of `wait`. -/
+def waitIn (t : Syntax) : Option Syntax := t.find? fun s => s.isIdent && s.getId == `wait
+/-- `by_`: for a function that may wait, whether it has a deadline. -/
+def addFn (stx : Syntax) (by_ : Option Bool := none) : CommandElabM Unit := do
   let `($[$_:docComment]? tsu function $sig:tsuSig $[apart%$apart]? $[reads $rs,*]? $[writes $ws,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
   orBroken sig do
   let (x, needs, outs) ← readSig sig
@@ -389,6 +409,13 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
         | throwErrorAt c "there is no cell '{c.getId}'"
       return n
   let reads ← cells rs; let writes ← cells ws
+  if let some by_ := by_ then
+    if reads.isEmpty && writes.isEmpty then throwErrorAt x "say for which cells it waits: `of` those that it changes, and `reads` those that it only looks at"
+    if outs.any (·.1 == "wait") then throwErrorAt x "`wait` already says that it is too early. Take another name for this outcome"
+    if (waitIn body).isNone then throwErrorAt x "this never waits. Write `wait` where it is too early, or make it a `tsu update`"
+    if by_ then
+      if outs.any (·.1 == "late") then throwErrorAt x "`late` is there already: it is what comes after the deadline"
+      if (← say x (readCtx (← say x (namesOf l)) needs)).any (·.1 == "deadline") then throwErrorAt x "`deadline` is there already: it is how long this waits"
   let names ← say x (namesOf l)
   let cellTypes ← say x (cellsOf names l)
   let val (Γ : Ctx) := say x (Γ.mapM fun (y, t) => return (y, ← valText names t))
@@ -397,12 +424,20 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
   let cell (c : String) := do say x (return (written (lastPart c), ← valText names ((cellTypes.lookup c).getD (.val .nat))))
   let readTypes ← reads.mapM cell; let writeTypes ← writes.mapM cell
   let results := outTypes.map fun (_, Γ) => product (Γ.map (·.2))
-  let result := product [product' results, product (writeTypes.map (·.2))]
+  let some' (x : String) := if by_.isSome then s!"(_root_.Option.some {x})" else x
+  let result := product [if by_.isSome then s!"(_root_.Option {product' results})" else product' results, product (writeTypes.map (·.2))]
   let mut inner := body
+  if by_.isSome then
+    -- It gives back the cells that it got, whatever their names mean by then. Written out at each place, and not once before: then nobody else has them where they are changed, and a table is not copied.
+    let old ← writeTypes.toArray.mapM fun _ => return mkIdent (← liftCoreM <| mkFreshUserName `old)
+    let value ← old.foldrM (fun o t => `(($o, $t))) (← `(()))
+    let wait ← `(((_root_.Option.none, $value, ()) : $(← term result)))
+    inner := ⟨← inner.raw.replaceM fun s => return if s.isIdent && s.getId == `wait then some wait else none⟩
+    for (o, y, _) in old.toList.zip writeTypes do inner ← `(let $o := $(mkIdent (Name.mkSimple y)); $inner)
   for ((o, Γ), i) in outTypes.zipIdx.reverse do
     let all := Γ ++ writeTypes
     let vars := (List.range all.length).map (s!"x{·}")
-    let value := tuple' [inject outs.length i (tuple' (vars.take Γ.length)), tuple' (vars.drop Γ.length)]
+    let value := tuple' [some' (inject outs.length i (tuple' (vars.take Γ.length))), tuple' (vars.drop Γ.length)]
     let value := if all.isEmpty then value else s!"fun {" ".intercalate vars} => {value}"
     let type := " → ".intercalate (all.map (·.2) ++ [result])
     inner ← `(let $(mkIdent (Name.mkSimple o)) : $(← term type) := $(← term value); $inner)
@@ -414,21 +449,31 @@ def underDot (x : String) (last : Name) : Name := (x.toName) ++ last
     -- The outcomes give what one has without the limit. `tooLong` comes after them.
     inner ← `(_root_.Option.elim (_root_.Tsunagi.Work.within (show _root_.Tsunagi.Work $(← term result) from $inner) $(Lean.quote n))
       $(← term s!"(_root_.Sum.inr (), {old}, ())") $(← term s!"fun r => ({some' "r.1"}, r.2)"))
+  let manner := match by_, steps with | some by_, _ => Manner.waits by_ | _, some n => .within n | _, _ => .plain
   let result := if steps.isSome then product [s!"({product' results} ⊕ _root_.Unit)", product (writeTypes.map (·.2))] else result
   if let some a := apart then
     unless reads.isEmpty && writes.isEmpty do throwErrorAt a "nobody else could use these cells for as long as this calculates. Give it what it needs as a value, and let a `tsu update` put in what comes back"
     -- A part with this function as its only node, so that a thread has something to do.
     let work := name ++ ".apart"
     let outs' := if steps.isSome then outs ++ [("tooLong", "")] else outs
-    add (.fn work (written name) needs outs reads writes steps)
+    add (.fn work (written name) needs outs reads writes manner)
     add (.part name needs outs' "it" [⟨"it", work, [], outs'.map fun (o, _) => (o, s!"exit.{o}")⟩] true)
-  else add (.fn name (written name) needs outs reads writes steps)
+  else add (.fn name (written name) needs outs reads writes manner)
   elabCommand (← `(set_option linter.unusedVariables false in
     public def $(mkIdentFrom x (x.getId ++ `run)) $binders* : $(← term result) := $inner))
+  if by_.isNone && (← get).messages.hasErrors then if let some w := waitIn body then
+    unless (args ++ readTypes ++ writeTypes).any (·.1 == "wait") || outs.any (·.1 == "wait") do logErrorAt w "only `tsu updateWhen` and `tsu updateWhenBy` can `wait`"
   checked x ((← getCurrNamespace) ++ x.getId ++ `run)
+@[command_elab tsuFn] def elabFn : CommandElab := fun stx => addFn stx
 @[command_elab tsuUpdate] def elabUpdate : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu update $sig:tsuSig of $ws,* $[reads $rs,*]? $[steps $steps]? := $body:term) := stx | throwUnsupportedSyntax
-  elabFn (← `(tsu function $sig:tsuSig $[reads $rs,*]? writes $ws,* $[steps $steps]? := $body:term))
+  addFn (← `(tsu function $sig:tsuSig $[reads $rs,*]? writes $ws,* $[steps $steps]? := $body:term))
+@[command_elab tsuUpdateWhen] def elabUpdateWhen : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu updateWhen $sig:tsuSig $[of $ws,*]? $[reads $rs,*]? := $body:term) := stx | throwUnsupportedSyntax
+  addFn (← `(tsu function $sig:tsuSig $[reads $rs,*]? $[writes $ws,*]? := $body:term)) false
+@[command_elab tsuUpdateWhenBy] def elabUpdateWhenBy : CommandElab := fun stx => do
+  let `($[$_:docComment]? tsu updateWhenBy $sig:tsuSig $[of $ws,*]? $[reads $rs,*]? := $body:term) := stx | throwUnsupportedSyntax
+  addFn (← `(tsu function $sig:tsuSig $[reads $rs,*]? $[writes $ws,*]? := $body:term)) true
 
 @[command_elab tsuCell] def elabCell : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu cell $x:ident : $t:term := $init:term) := stx | throwUnsupportedSyntax
@@ -769,16 +814,31 @@ def reached (l : List Item) : List Item := Id.run do
 
 def ctxText (Γ : Ctx) : String := "[" ++ ", ".intercalate (Γ.map fun (x, t) => s!"({quote x}, {reprStr t})") ++ "]"
 
+/-- What it is called with itself, and how many outcomes it says itself. The others come from Tsunagi. -/
+def Manner.own (m : Manner) (sig : Sig) : List String × Nat :=
+  let by_ := m matches .waits true
+  ((List.range (if by_ then sig.needs.length - 1 else sig.needs.length)).map (s!"a{·}"), if by_ then sig.outs.length - 1 else sig.outs.length)
+/-- From what the function gives to what Tsunagi takes: `each` is the pattern of an outcome and its value. -/
+def Manner.arms (m : Manner) (outs : Nat) (each : Nat → String × String) (new after : String) : List String :=
+  if m.waits? then (List.range outs).map (fun i => let (p, v) := each i; s!" | (_root_.Option.some {p}, {new}) => (_root_.Option.some {v}, {after})") ++ [s!" | (_root_.Option.none, {new}) => (_root_.Option.none, {after})"]
+  else (List.range outs).map fun i => let (p, v) := each i; s!" | ({p}, {new}) => ({v}, {after})"
+def Manner.kind (m : Manner) : String := if m.waits? then "When" else "Fn"
+/-- The fields after `plain`. -/
+def Manner.more (m : Manner) (sig : Sig) (reads writes : List String) : String :=
+  let bits (l : List String) := s!"({cellBits l} : _root_.UInt64)"
+  if m.waits? then
+    let late := if m matches .waits true then s!"fun {tuple' ((List.range sig.needs.length).map (s!"d{·}"))} => _root_.Option.some (_root_.Tsunagi.Time.ms d{sig.needs.length - 1}, ⟨{sig.outs.length - 1}, ()⟩)" else "fun _ => _root_.Option.none"
+    s!"{bits writes}, {bits (reads ++ writes)}, {late}"
+  else bits writes
 /-- A function of the program, as the graph wants it. -/
-def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List String) : String :=
+def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List String) (manner : Manner) : String :=
   let vars (p : String) (n : Nat) := (List.range n).map (s!"{p}{·}")
-  let a := vars "a" sig.needs.length; let r := vars "r" reads.length; let w := vars "w" writes.length
+  let (a, outs) := manner.own sig; let r := vars "r" reads.length; let w := vars "w" writes.length
   let call := " ".intercalate (s!"_root_.{(underDot lean `run)}" :: a ++ r ++ w)
-  let arms := (List.range sig.outs.length).map fun i =>
-    s!" | ({inject sig.outs.length i "g"}, {tuple' (vars "n" writes.length)}, ()) => (⟨{i}, g⟩, {tuple' (r ++ vars "n" writes.length)})"
+  let arms := manner.arms outs (fun i => (inject outs i "g", s!"⟨{i}, g⟩")) (tuple' (vars "n" writes.length) ++ ", ()") (tuple' (r ++ vars "n" writes.length))
   let arms := arms.map (·.replace ", ()) => " ", _) => ")
   s!"({quote name}, (⟨⟨{ctxText sig.needs}, [{", ".intercalate (sig.outs.map fun (o, Γ) => s!"({quote o}, {ctxText Γ})")}]⟩, {
-    ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' a} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl⟩ : _root_.Tsunagi.Core.Fn tsuTypes))"
+    ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' (a ++ vars "_d" (sig.needs.length - a.length))} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl, {manner.more sig reads writes}⟩ : _root_.Tsunagi.Core.{manner.kind} tsuTypes))"
 
 @[command_elab tsuWithout] def elabWithout : CommandElab := fun _ => do
   elabCommand (← `(public def $(mkIdent `_root_.tsuWithoutMain) : _root_.Unit := ()))
@@ -821,10 +881,10 @@ def withoutLibuv : CommandElabM Unit := do
   unless problems.isEmpty do return
   unless (readProg p.text).toOption == some p do throwErrorAt x "the graph would not come back from its text"
   let types ← term s!"[{", ".intercalate (names.types.map ("_root_." ++ written ·))}]"
-  let own ← l.filterMapM fun
-    | .fn n l _ _ reads writes _ => return some (← term (wrapped cells ((fns.lookup n).getD ⟨[], []⟩) n l reads writes))
-    | _ => pure none
-  let own := own.toArray
+  let wraps (waits : Bool) := return (← l.filterMapM fun
+    | .fn n l _ _ reads writes m => if m.waits? == waits then return some (← term (wrapped cells ((fns.lookup n).getD ⟨[], []⟩) n l reads writes m)) else pure none
+    | _ => pure none).toArray
+  let own ← wraps false; let whens ← wraps true
   let init ← term (tuple' (l.filterMap fun | .cell _ l _ => some s!"_root_.{underDot l `init}" | _ => none))
   let t := mkIdent `tsuTypes
   elabCommand (← `(public abbrev $t : _root_.Tsunagi.Core.Types := $types))
@@ -832,9 +892,11 @@ def withoutLibuv : CommandElabM Unit := do
   let g := mkIdent `tsuGraph; let f := mkIdent `tsuFunctions
   elabCommand (← `(public def $g : _root_.String := $(Syntax.mkStrLit p.text)))
   elabCommand (← `(public def $f : _root_.List (_root_.String × _root_.Tsunagi.Core.Fn $t) := [$own,*]))
+  let w := mkIdent `tsuWhens
+  elabCommand (← `(public def $w : _root_.List (_root_.String × _root_.Tsunagi.Core.When $t) := [$whens,*]))
   let name := if (← getEnv).contains `tsuWithoutMain then `tsuMain else `main
   elabCommand (← `(public def $(mkIdent name) : _root_.IO _root_.UInt32 :=
-    _root_.Tsunagi.Core.serveText $t $f $(← term (ctxText cells)) $init $g))
+    _root_.Tsunagi.Core.serveText $t $f $w $(← term (ctxText cells)) $init $g))
   if name == `main then withoutLibuv
 end Tsunagi.Core
 end

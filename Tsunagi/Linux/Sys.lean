@@ -102,7 +102,10 @@ def give {α : Type} (f : Bool → UInt64 → UInt64 → UInt32 → α) : Ip →
 @[extern "tsunagi_linux_expect"] opaque expect {job answer letter : Type} (crew : @& Crew job answer letter) (box bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_news"] opaque news {job answer letter : Type} (crew : @& Crew job answer letter) (bell : UInt32) : Out (List UInt32)
 @[extern "tsunagi_linux_common"] opaque common {α : Type} (first : α) : Out (Common α)
-@[extern "tsunagi_linux_update"] opaque update {α β : Type} (common : @& Common α) (f : α → β × α) : Out β
+@[extern "tsunagi_linux_update"] opaque update {α β : Type} (common : @& Common α) (writes : UInt64) (f : α → β × α) : Out β
+@[extern "tsunagi_linux_attempt"] opaque attempt {α β : Type} (common : @& Common α) (writes : UInt64) (f : α → Option β × α) : Out (Option β × UInt64)
+@[extern "tsunagi_linux_park_at"] opaque parkAt {α job answer letter : Type} (crew : @& Crew job answer letter) (common : @& Common α) (uses seen : UInt64) (what : job) : Out UInt32
+@[extern "tsunagi_linux_watch"] opaque watch {α job answer letter : Type} (crew : @& Crew job answer letter) (common : @& Common α) (uses seen : UInt64) (bell : UInt32) : Out Bool
 @[extern "tsunagi_linux_park"] opaque park {job answer letter : Type} (crew : @& Crew job answer letter) (box : UInt32) (what : job) : Out UInt32
 @[extern "tsunagi_linux_tls_trust"] opaque tlsTrust (pem : @& ByteArray) : Out Trust
 @[extern "tsunagi_linux_tls_begin"] opaque tlsBegin (trust : @& Trust) (host : @& String) : Out Session
@@ -217,7 +220,10 @@ def Call.run : {α : Type} → Call α → BaseIO (Except UInt32 α)
   | _, .closeBox line box => Sys.closeBox line box
   | _, .post line to what => Sys.post line to what
   | _, .common first => Sys.common first
-  | _, .update place f => Sys.update place f
+  | _, .update place writes f => Sys.update place writes f
+  | _, .attempt place writes f => Sys.attempt place writes f
+  | _, @Call.parkAt _ _ _ _ _ line place uses seen what => Sys.parkAt line place uses seen what
+  | _, .watch line place uses seen bell => Sys.watch line place uses seen bell
   | _, .poll line box => Sys.poll line box
   | _, .expect line box bell => Sys.expect line box bell
   | _, .news line bell => Sys.news line bell

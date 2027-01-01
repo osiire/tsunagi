@@ -22,19 +22,30 @@ abbrev What := Nat × List String
 @[extern "tsunagi_linux_news"] opaque news (crew : @& Crew) (bell : UInt32) : Out (List UInt32)
 @[extern "tsunagi_linux_park"] opaque park (crew : @& Crew) (box : UInt32) (what : What) : Out UInt32
 @[extern "tsunagi_linux_common"] opaque common (first : What) : Out Crew
-@[extern "tsunagi_linux_update"] opaque update (common : @& Crew) (f : What → What × What) : Out What
+@[extern "tsunagi_linux_update"] opaque update (common : @& Crew) (writes : UInt64) (f : What → What × What) : Out What
+@[extern "tsunagi_linux_attempt"] opaque attempt (common : @& Crew) (writes : UInt64) (f : What → Option What × What) : Out (Option What × UInt64)
+@[extern "tsunagi_linux_park_at"] opaque parkAt (crew common : @& Crew) (uses seen : UInt64) (what : What) : Out UInt32
+@[extern "tsunagi_linux_watch"] opaque watch (crew common : @& Crew) (uses seen : UInt64) (bell : UInt32) : Out Bool
 /-- Whether Lean counts with atomic instructions who uses this. It is in `races.sh`. -/
 @[extern "counted_for_all"] opaque counted (what : @& What) : Bool
 
-/-- Jobs from 1000000 on are actors: they take a letter out of their inbox, count it in the next job, and lie there again. All of them have the same number of letters to get. -/
-partial def work (c shared : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine : UInt32 × Nat) (each : Nat) : BaseIO Unit := do
+/-- Jobs from 1000000 on are actors: they take a letter out of their inbox, count it in the next job, and lie there again. All of them have the same number of letters to get.
+Those from 500 on do the same with `gate`: each job before puts one more there, and they take it out, or lie there until there is one. -/
+partial def work (c shared gate : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) (mine : UInt32 × Nat) (each : Nat) : BaseIO Unit := do
   if let .ok (some job) ← nextJob c bell true then
     -- All of them change it, and each keeps a part of what lies there.
-    let good := match ← update shared fun (n, l) => ((n, l), (n + 1, (toString job.1 :: l ++ job.2).take 9)) with | .ok x => counted x && x.2.length ≤ 9 | _ => false
+    let good := match ← update shared 1 fun (n, l) => ((n, l), (n + 1, (toString job.1 :: l ++ job.2).take 9)) with | .ok x => counted x && x.2.length ≤ 9 | _ => false
     let good := good && counted job
     let (n, l) := job
     if n ≥ 1000000 then
       let i := n % 1000; let got := n / 1000000
+      if i ≥ 500 then
+        match ← attempt gate 1 fun (n, l) => if n = 0 then (none, (n, l)) else (some (n, l), (n - 1, (toString n :: l).take 9)) with
+        | .ok (some x, _) =>
+          if !counted x then discard (report c (1, [])) else if got == each then discard (report c (0, [])) else discard (hand c (n + 1000000, l))
+        | .ok (none, seen) => discard (parkAt c gate 1 seen job)
+        | _ => discard (report c (1, []))
+        return (← work c shared gate bell own mine each)
       let (box, to) := own.getD i (0, 0)
       match ← poll c box with
       | .ok (some x) =>
@@ -49,7 +60,10 @@ partial def work (c shared : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) 
       -- If there is no room, somebody does this job later. To wait here could take the last thread from those who receive.
       if let .ok 1 ← post c to (n, (toString n :: l).take 5) then
         discard (hand c job)
-        return (← work c shared bell own mine each)
+        return (← work c shared gate bell own mine each)
+      discard (update gate 1 fun (n, l) => ((n, l), (n + 1, l)))
+      -- Somebody else changes it, and then this bell rings too.
+      discard (watch c gate 1 0x4000000000000000 bell)
       -- An inbox that this thread has for itself, for the bell and the news.
       discard (expect c mine.1 bell)
       discard (post c mine.2 (n, l))
@@ -58,22 +72,23 @@ partial def work (c shared : Crew) (bell : UInt32) (own : List (UInt32 × Nat)) 
       discard (report c (if good then n + 1 else 0, (toString n :: l).take 5))
   -- Each call gives something new, and here no memory is used twice.
   else IO.sleep 1
-  work c shared bell own mine each
+  work c shared gate bell own mine each
 def main (arguments : List String) : IO UInt32 := do
   let .ok (c, bell) ← crew | return 1
   let most := 30000; let actors := 5
   let .ok shared ← common (0, ["0"]) | return 1
+  let .ok gate ← common (0, [toString arguments.length]) | return 1
   let mut own := []
   for _ in [0:actors] do if let .ok b ← openBox c 5 then own := own ++ [b]
   for _ in [0:6] do
     let .ok bell ← enlist c | return 1
     let .ok mine ← openBox c 1 | return 1
-    discard (thread (work c shared bell own mine (most / actors)))
+    discard (thread (work c shared gate bell own mine (most / actors)))
   -- Not a constant: Lean does not count who uses one, and then there is nothing to see.
   let some_ := (List.range (5 + arguments.length)).map toString
-  for i in [0:actors] do discard (hand c (1000000 + i, some_))
+  for i in [0:actors] do discard (hand c (1000000 + i, some_)); discard (hand c (1000500 + i, some_))
   let mut got := 0; let mut sum := 0; let mut given := 0
-  while got < most + actors do
+  while got < most + 2 * actors do
     let before := got
     -- Not all at once: the actors get their turn after what lies there already.
     if given < got + 15 then for _ in [0:7] do if given < most then discard (hand c (given, some_)); given := given + 1

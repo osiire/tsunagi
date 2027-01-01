@@ -138,7 +138,7 @@ theorem Kept.after {α : Type} (h : Kept k s) (c : Call α) (allowed : may k c =
     split at e <;> cases e
     next few => exact h.sends allowed _ few
   case close | closeBox => subst e; exact h.close _
-  case hand | report | park => subst e; exact h.without _
+  case hand | report | park | parkAt => subst e; exact h.without _
   case nextJob | reports => exact h.come e
   case recv | read | write | readAt | writeAt | output | random | sendTo | receiveFrom => split at e <;> cases e; exact h
   all_goals first

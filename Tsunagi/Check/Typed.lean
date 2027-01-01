@@ -89,6 +89,7 @@ def tabulate {β : Fin n → Type} (f : (i : Fin n) → Try (β i)) : Try (Table
 /-- Everything that has a name in a program. -/
 structure Named (T : Types) where
   fns : List (String × Fn T)
+  whens : List (String × When T)
   cells : Ctx
   index : Std.HashMap String Nat
   /-- The parts that another thread does. -/
@@ -107,6 +108,8 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
   let mut found := (acts.filter (·.1 == name)).map fun (_, ⟨s, a⟩) => (⟨s, .act a⟩ : Sigma (Op W home))
   if let some f := named.fns.lookup name then
     found := ⟨_, .fn f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
+  if let some f := named.whens.lookup name then
+    found := ⟨_, .when_ f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
   if let some i := named.index[name]? then
     if h : i < W.sigs.size then
       -- What never comes back is not asked of another thread. Called like this, it goes on where it is.
@@ -274,9 +277,9 @@ partial def RawProg.wrongApart (p : RawProg) (b : RawBody) : List String := Id.r
     out := s!"{label}{n.name}: another thread does this part, and it uses {e}" :: out
   return out.reverse
 
-/-- The cells that other threads use, if `fns` are the functions and their cells. A function has either only such or none: what it changes, it changes at once. So
+/-- The cells that other threads use, if `fns` are the functions and their cells, and those for which somebody waits: `whens` are the functions that do so. A function has either only such or none: what it changes, it changes at once. So
 if one of its cells is used there, all are, and so on. -/
-partial def RawProg.common (p : RawProg) (fns : List (String × List String)) : List String := Id.run do
+partial def RawProg.common (p : RawProg) (fns : List (String × List String)) (whens : List String) : List String := Id.run do
   let bodies := Std.HashMap.ofList (p.bodies.map fun b => (b.name, b.nodes.map (·.op))); let cells := Std.HashMap.ofList fns
   let rec below (seen : Std.HashMap String Unit) : List String → Std.HashMap String Unit
     | [] => seen
@@ -285,7 +288,7 @@ partial def RawProg.common (p : RawProg) (fns : List (String × List String)) : 
   let rec whole (found : List String) : List String :=
     let more := (fns.filter fun (_, l) => l.any found.contains).flatMap (·.2) |>.eraseDups.filter (!found.contains ·)
     if more.isEmpty then found else whole (found ++ more)
-  return whole ((used.keys.flatMap fun op => (cells[op]?).getD []).eraseDups)
+  return whole (((used.keys ++ whens).flatMap fun op => (cells[op]?).getD []).eraseDups)
 
 /-- What is wrong with a program, if one knows the types of its functions. -/
 def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
@@ -300,19 +303,19 @@ def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String ×
       | none => ["there is no main graph"])
     ++ p.strangers ++ (p.bodies.filter (·.apart)).flatMap p.wrongApart ++ found.flatMap (·.2.problems), found)
 
-/-- Letters lie where jobs do, so without any `apart` there is one more thread all the same. -/
-def RawProg.hired (p : RawProg) : Nat := if p.bodies.any (·.apart) then p.threads else if p.names.queues.isEmpty then 0 else 1
+/-- Letters lie where jobs do, and who waits for a cell is woken from there, so without any `apart` there is one more thread all the same. -/
+def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if p.bodies.any (·.apart) then p.threads else if p.names.queues.isEmpty && !waits then 0 else 1
 
-def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map fun (n, f) => (n, f.sig))
+def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (whens : List (String × When T) := []) : Except (List String) (Prog T) := do
+  let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.map fun (n, f) => (n, f.sig))
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with
     | some t => pure t
     | none => throw [s!"state {s.name} is made of another state"]
   let W : World T := { states, duties := p.names.duties.map (·.duty), pools := p.names.pools.map (·.pool), queues := p.names.queues.map (·.queue), homes := fun i => homeOf ((bodies[i]?.map (·.name)).getD ""), cells, sigs := bodies.map (·.sig) }
-  let shared := p.common (fns.map fun (n, f) => (n, f.cells.map (·.1)))
-  let named : Named T := ⟨fns, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.pools.map (·.name), p.names.queues.map (·.name)⟩
+  let shared := p.common (fns.map (fun (n, f) => (n, f.cells.map (·.1))) ++ whens.map fun (n, f) => (n, f.cells.map (·.1))) (whens.map (·.1))
+  let named : Named T := ⟨fns, whens, cells, Std.HashMap.ofList (p.bodies.map (·.name)).zipIdx, (p.bodies.filter (·.apart)).map (·.name), p.names.states.map (·.name), p.names.duties.map (·.name), p.names.pools.map (·.name), p.names.queues.map (·.name)⟩
   let body ← (tabulate fun i =>
     let b := bodies[i.val]?.getD default
     bodyIn named W rfl b ((found.lookup b.name).getD {}) (W.homes i) W.sigs[i]).mapError ([·])
@@ -320,7 +323,7 @@ def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) : Exc
   if h : main < W.sigs.size then
     for far in [false, true] do
       if plain : W.sigs[(⟨main, h⟩ : Fin _)] = mainSig far then
-        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired, common := cells.map (shared.contains ·.1) }
+        return { world := W, body, main := ⟨main, h⟩, far, plain, threads := p.hired !whens.isEmpty, common := cells.map (shared.contains ·.1) }
   throw ["there is no main graph"]
 
 end Tsunagi.Core

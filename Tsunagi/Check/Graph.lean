@@ -400,6 +400,25 @@ structure Fn (T : Types) where
   run : Env T sig.needs → Env T cells → Did T sig × Env T cells
   /-- It gets and gives only values. So it cannot invent something open. -/
   plain : sig.plain = true
+  /-- The cells that it changes, by the bits of `cellBit`. Who waits for one of them looks again. Nothing else depends on it, and no proof does. -/
+  writes : UInt64 := 0
+
+/-- A bit for a cell. Two can have the same, and then somebody looks once more than they must. It comes from the name, as the place of a cell is not known before the program is. -/
+def cellBit (name : String) : UInt64 := 1 <<< (name.foldl (fun h c => 31 * h + c.val.toUInt64) 7 % 64)
+def cellBits (names : List String) : UInt64 := names.foldl (fun b n => b ||| cellBit n) 0
+
+/-- A function that may say that it is too early: `none`. Then its task waits until somebody has changed one of its cells, and it is asked again. -/
+structure When (T : Types) where
+  sig : Sig
+  cells : Ctx
+  /-- With `none` the cells come back as they were. -/
+  run : Env T sig.needs → Env T cells → Option (Did T sig) × Env T cells
+  plain : sig.plain = true
+  /-- As in `Fn`, and the same for all its cells. -/
+  writes : UInt64
+  uses : UInt64
+  /-- How long it waits, in milliseconds of the clock of `now`, and what it says then. -/
+  late : Env T sig.needs → Option (Nat × Did T sig) := fun _ => none
 
 variable {T : Types}
 
@@ -629,6 +648,7 @@ abbrev World.bases (W : World T) : List Res := W.states.map (·.base)
 inductive Op (W : World T) (home : String) : Sig → Type
   | act {s} (act : Act s) : Op W home s
   | fn (f : Fn T) (slots : Slots W.cells f.cells) : Op W home f.sig
+  | when_ (f : When T) (slots : Slots W.cells f.cells) : Op W home f.sig
   | call (part : Fin W.sigs.size) : Op W home W.sigs[part]
   /-- The same on another thread, while the other tasks go on. What is open goes there and comes back, so until then the task does not
   have it. A part without exits would never come back. -/

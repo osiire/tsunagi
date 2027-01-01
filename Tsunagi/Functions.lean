@@ -102,7 +102,7 @@ def tupleS (l : List String) : String := "(" ++ String.join (l.map (· ++ ", "))
 inductive About
   | state (k : Nat) (opens : Bool) | duty (k : Nat) (opens : Bool) | pool (k : Nat) (takes : Bool) | queue (k : Nat) (word : String) | later (word : String) (part : Nat)
   deriving Inhabited
-inductive Kind | act | fn (name slots : String) (cells : Bool) | call (part : Nat) | apart (part : Nat) | other (about : About)
+inductive Kind | act | fn (name slots : String) (cells : Bool) | when_ (name slots : String) | call (part : Nat) | apart (part : Nat) | other (about : About)
 structure Out where
   /-- What there is on the way: the results by their names here, and what was left. -/
   there : Ctx
@@ -267,6 +267,8 @@ def reachedFrom (start : List String) (l : List Item) : List Item := Id.run do
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
 
+/-- The functions that may wait. -/
+def whensIn (l : List Item) : List String := l.filterMap fun | .fn n _ _ _ _ _ m => if m.waits? then some n else none | _ => none
 /-- All that is known of a program, or of some parts of a library. -/
 structure Collected where
   names : Names
@@ -284,6 +286,7 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
   let std := (standard (T := [])).map fun (n, f) => (n, f.sig)
   let fnSigs := std ++ fns
   let fnCells := l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none
+  let whens := whensIn l
   let (_, found) := p.problems fnSigs
   let bodies := p.bodies.toArray
   let _states := p.names.states.filterMap (·.state)
@@ -313,7 +316,8 @@ def collect (ref : Syntax) (l : List Item) (any : Bool) : CommandElabM Collected
         let slots ← say ref (slotsIn cells (used.map fun x => (x, (cells.lookup x).getD (.val .nat))))
         let k := (usedFns.idxOf? n.op).getD usedFns.length
         unless usedFns.contains n.op do usedFns := usedFns ++ [n.op]
-        cands := cands ++ [(s!".fn fn_{k} {slotsS slots}", .fn s!"fn_{k}" (slotsS slots) (!used.isEmpty), s, s!"(fn_{k}).sig")]
+        cands := cands ++ [if whens.contains n.op then (s!".when_ fn_{k} {slotsS slots}", .when_ s!"fn_{k}" (slotsS slots), s, s!"(fn_{k}).sig")
+          else (s!".fn fn_{k} {slotsS slots}", .fn s!"fn_{k}" (slotsS slots) (!used.isEmpty), s, s!"(fn_{k}).sig")]
       if let some k := index n.op then
         let s := bodies[k]!.sig
         cands := cands ++ [if apart.contains n.op && !s.outs.isEmpty then (s!".apart ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩ rfl rfl", .apart k, s, s!"sig_{k}") else (s!".call ⟨{k}, (Nat.le_of_ble_eq_true rfl)⟩", .call k, s, s!"sig_{k}")]
@@ -386,18 +390,20 @@ def shapeOf (made : Array Made) (entry : Out) : (Nat → List Nat) × Array Nat 
   return (targets, nodes, heads)
 
 /-- A function of a library where the numbers of the types are not known: at each value that has a type of its own the equation of `Keys` is used, which costs nothing when it runs. -/
-def wrappedOnce (type : Nat → String) (cells : Ctx) (sig : Sig) (lean : String) (reads writes : List String) : String :=
+def wrappedOnce (type : Nat → String) (cells : Ctx) (sig : Sig) (lean : String) (reads writes : List String) (manner : Manner) : String :=
   let vars (p : String) (n : Nat) := (List.range n).map (s!"{p}{·}")
-  let a := vars "a" sig.needs.length; let r := vars "r" reads.length; let w := vars "w" writes.length; let n := vars "n" writes.length
+  let (a, outs) := manner.own sig; let r := vars "r" reads.length; let w := vars "w" writes.length; let n := vars "n" writes.length
   let tyOf (c : String) : Ty := (cells.lookup c).getD (.val .nat)
   let cast (way : String) (t : Ty) (x : String) := match t with | .val (.own i) => s!"({type i}.{way} {x})" | _ => x
   let into (Γ : List Ty) (l : List String) := (Γ.zip l).map fun (t, x) => cast "mp" t x
   let call := " ".intercalate (s!"_root_.{(underDot lean `run)}" :: into (sig.needs.map (·.2)) a ++ into (reads.map tyOf) r ++ into (writes.map tyOf) w)
   let after := tupleS (r ++ (writes.zip n).map fun (c, x) => cast "mpr" (tyOf c) x)
-  let arms := sig.outs.zipIdx.map fun ((_, Γ), i) =>
+  let arms := manner.arms outs (new := tuple' n ++ ", ()") (after := after) fun i =>
+    let Γ := (sig.outs[i]?.map (·.2)).getD []
     let g := if Γ.any fun | (_, .val (.own _)) => true | _ => false then tupleS ((Γ.zip (fields "g" Γ)).map fun ((_, t), x) => cast "mpr" t x) else "g"
-    (s!" | ({inject sig.outs.length i "g"}, {tuple' n}, ()) => (⟨{i}, {g}⟩, {after})").replace ", ()) => " ", _) => "
-  s!"fun {tuple' a} {tuple' (r ++ w)} => match {call} with{String.join arms}"
+    (inject outs i "g", s!"⟨{i}, {g}⟩")
+  let arms := arms.map (·.replace ", ()) => " ", _) => ")
+  s!"fun {tuple' (a ++ vars "_d" (sig.needs.length - a.length))} {tuple' (r ++ w)} => match {call} with{String.join arms}"
 
 /-- What there is for each number, as a tree, so that it is found with few comparisons. -/
 partial def treeS (none_ : String) (l : Array (Nat × String)) : String :=
@@ -461,7 +467,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   let fnName (f : String) : String := (usedFns[((f.drop 3).toString.toNat?).getD 0]?).getD ""
   let kinds (i : Nat) := all[i]!.1.toList.map (·.kind)
   let mut keys : List Key := []
-  let fnsHere := (here.flatMap fun i => (kinds i).filterMap fun | .fn f .. => some f | _ => none).eraseDups
+  let fnsHere := (here.flatMap fun i => (kinds i).filterMap fun | .fn f .. | .when_ f _ => some f | _ => none).eraseDups
   for f in fnsHere do
     let sig := (fnSigs.lookup (fnName f)).getD ⟨[], []⟩
     let own (Γ : Ctx) := Γ.filterMap fun | (_, .val (.own i)) => some (Key.type (typeName i)) | _ => none
@@ -486,16 +492,18 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
   let needsOf (i : Nat) : List Key := ((kinds i).flatMap fun
     | .call c => [.part (nameOf c), .needs (nameOf c)] | .apart c => [.part (nameOf c), .goes (nameOf c), .needs (nameOf c)]
     | .other (.later w c) => if w == ".forget" || w == ".spawn" then [.part (nameOf c)] else [.part (nameOf c), .goes (nameOf c)]
-    | .fn f _ true => [.slots (cellsOf (fnName f))] | _ => []).eraseDups
+    | .fn f _ true | .when_ f _ => [.slots (cellsOf (fnName f))] | _ => []).eraseDups
   for i in here do write s!"structure Needs_{places[i]!.2} (W : World T) (N : Nat → Nat) where\n  k : Keys W N{lines (needsOf i)}"
   for f in fnsHere do
     let k := (f.drop 3).toString; let name := fnName f
     let sig := (fnSigs.lookup name).getD ⟨[], []⟩
-    let text := (l.findSome? fun | .fn n lean _ _ r w _ => if n == name && (fns.lookup name).isSome then some (wrappedOnce (fun i => s!"k.t{no_ (.type (typeName i))}") cells sig lean r w) else none | _ => none).getD s!"Fn.run (fnOf% {q name} T)"
+    let (text, manner, more) := (l.findSome? fun
+      | .fn n lean _ _ r w m => if n == name && (fns.lookup name).isSome then some (wrappedOnce (fun i => s!"k.t{no_ (.type (typeName i))}") cells sig lean r w m, m, m.more sig r w) else none
+      | _ => none).getD (s!"Fn.run (fnOf% {q name} T)", .plain, "0")
     let used := ctxText (cellCtx (cellsOf name))
     -- What it calculates is nobody's business in the proofs. Without this Lean would try to run it there.
-    write s!"@[inline, irreducible] def run_{k} : Env tsuTypes {ctxText sig.needs} → Env tsuTypes {used} → Did tsuTypes {sigText sig} × Env tsuTypes {used} := {text}"
-    write s!"abbrev fn_{k} : Fn tsuTypes := ⟨{sigText sig}, {used}, run_{k}, rfl⟩"
+    write s!"@[inline, irreducible] def run_{k} : Env tsuTypes {ctxText sig.needs} → Env tsuTypes {used} → {if manner.waits? then s!"Option (Did tsuTypes {sigText sig})" else s!"Did tsuTypes {sigText sig}"} × Env tsuTypes {used} := {text}"
+    write s!"abbrev fn_{k} : {manner.kind} tsuTypes := ⟨{sigText sig}, {used}, run_{k}, rfl, {more}⟩"
   let actsHere := here.flatMap fun i => all[i]!.1.toList.map (·.op)
   for k in usedActs do if actsHere.contains s!".act act_{k}" then plain s!"abbrev act_{k} := actOf% {k}"
   let mut opsSoFar := 0
@@ -537,6 +545,9 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       | .fn f slots cells_ =>
         let slots := if cells_ then s!"k.c{at' (.slots (cellsOf (fnName f)))}" else slots
         made' := made'.set! i { m with kind := .fn f slots cells_, op := s!".fn {f} {slots}" }
+      | .when_ f _ =>
+        let slots := s!"k.c{at' (.slots (cellsOf (fnName f)))}"
+        made' := made'.set! i { m with kind := .when_ f slots, op := s!".when_ {f} {slots}" }
       | _ =>
         unless ops.contains m.op do
           write s!"@[reducible] def op_{opsSoFar} : Op W {home} {m.sigName} := {opText m}"
@@ -551,11 +562,11 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       -- All types are written out. Lean knows them too, but needs longer to find them than to look at them.
       let ends : Nat ⊕ Nat → String | .inl t => s!"ctx_{p}_{t}" | .inr e => ctxText ((bodies[p]!.sig.outs[e]?.map (·.2)).getD [])
       let edges := ", ".intercalate (m.outs.zipIdx.map fun (o, j) => s!"⟨⟨{j}, (Nat.le_of_ble_eq_true rfl)⟩, ⟨{targetS o.target}, as% ({unsure o.fits} : Fits {ctxText o.there} {ends o.target})⟩⟩")
-      let sig := match m.kind with | .act | .fn .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
+      let sig := match m.kind with | .act | .fn .. | .when_ .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let (closed, whole) := match m.kind with
         | .call _ => ("no (by rw [forks_call]; rfl)", "no (whole_call _ _ rfl)")
         | .apart _ => ("no (forks_apart ..)", "no (whole_apart ..)")
-        | .act | .fn .. | .other (.pool ..) | .other (.later ".forget" _) => ("no rfl", "no rfl")
+        | .act | .fn .. | .when_ .. | .other (.pool ..) | .other (.later ".forget" _) => ("no rfl", "no rfl")
         | .other a => (s!"no (forks_{word a} {homed a}{with_ m.kind " rfl"})", s!"no (whole_{word a} {homed a}{with_ m.kind " rfl"})")
       write s!"def block_{p}_{i} : Block W {home} ctxs_{p} sig_{p}.outs ctx_{p}_{i} :=
   blockOf (s := {sig}) (rest := {ctxText m.rest}) ({m.op}) (as% ({unsure m.take} : Take ctx_{p}_{i} {ctxText m.sig.needs} {ctxText m.rest})) ({name}) [{edges}] same% ({if m.closed then "fun _ => rfl" else closed}) ({if m.whole then "fun _ => rfl" else whole})"
@@ -593,6 +604,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
           else on s!"(({f}).run {tupleS m.args} ()).1" "w'"
         | .call k => s!"(part_{k} c'{spaced m.args} w').andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
         | .apart k => s!"({apartText k m m.args}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes sig_{k})" "x'.1"}"
+        | .when_ f slots => s!"(Tsunagi.Fun.waits (P := P) ({f}) {slots} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
         | .act => s!"(Tsunagi.Fun.act (P := P) {m.sigName} {tupleS m.args} w').andThen fun x' => {on "x'.2" "x'.1"}"
         | .other _ => s!"({otherText m (tupleS m.args)}).andThen fun x' => {on s!"(x'.2 : Did tsuTypes {m.sigName})" "x'.1"}"
       -- A head is only used by its loop. Inside of it a loop calls itself at once, and C goes round without using up the stack.
@@ -628,7 +640,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let old := fields "e'" ctxs[i]!
       let args := tupleS (m.argsOf old)
       let there_ := s!"(follow (P := P) block_{p}_{i} (goOf (P := P) (fs_{p} c') j') e')"
-      let sig := match m.kind with | .act | .fn .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
+      let sig := match m.kind with | .act | .fn .. | .when_ .. => s!"({sigText m.sig} : Sig)" | _ => m.sigName
       let cases (d w : String) := if k == 0 then s!"on0_eq (α := {ret}) {d} (g := as% ({there_} (as% ({w}, {d}))))" else
         s!"on{k}_eq (α := {ret}) {d} (g := as% fun (d : Did tsuTypes {sig}) => {there_} (as% ({w}, d))){String.join (m.outs.zipIdx.map fun (o, n) => s!" (f{n} := fun e'' => {to (s!"(loop_{p}_{·} c' j')") o w old (fields "e''" o.names)})")}{String.join (List.replicate k " (fun _ => same%)")}"
       let then_ (t : String) :=
@@ -639,7 +651,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
           | .call c => s!"(does_call (home := {home}) (C c') {all_} {args} w').trans ({hC c} c' {args} w')"
           | .apart c => s!"(does_apart (home := {home}) (C c') {all_} {args} w').trans (congrArg (fun f => apartAt (P := P) {with_ m.kind ""} {args} f w') (funext fun w' => {hC c} c' {args} w'))"
           | .other (.later w _) => s!"does_{(w.drop 1).toString} (home := {home}) (C c') {all_} {args} w'"
-          | .other (.pool ..) | .act | .fn .. => ""
+          | .other (.pool ..) | .act | .fn .. | .when_ .. => ""
           | .other a => s!"does_{word a} {homed a}(C c') {all_} {args} w'"
         if eq.isEmpty then s!"as% ({b})" else
           s!"Eq.trans (b := Tsunagi.Fun.Task.andThen ({t}) {there_}) (as% ({b})) (congrArg (fun t => Tsunagi.Fun.Task.andThen t {there_}) (as% ({eq}) : Tsunagi.Fun.does (P := P) (home := {home}) (C c') {m.op} {args} w' = {t}).symm)"
@@ -650,6 +662,7 @@ def writeParts (space : String) (mine : List String) (l : List Item) (c : Collec
       let next := s!"fun d' w' => on{k} d'{String.join (m.outs.map fun o => s!" (fun e'' => {to (s!"(loop_{p}_{·} c' j')") o "w'" old (fields "e''" o.names)})")}"
       if shared then s!"as% (Eq.trans (c := Tsunagi.Fun.Task.andThen (Tsunagi.Fun.owns (P := P) ({f}) {slots} {args} w') (as% {there_})) (Tsunagi.Fun.owning_eq (P := P) ({f}) {slots} {args} w' (α := Around P × Did tsuTypes sig_{p}) ({next})) ({then_ s!"Tsunagi.Fun.owns (P := P) ({f}) {slots} {args} w'"}))"
       else "as% (" ++ cases s!"((({f}).run {args} ()).1 : Did tsuTypes {sigText m.sig})" "w'" ++ ")"
+    | .when_ f slots => then_ s!"Tsunagi.Fun.waits (P := P) ({f}) {slots} {args} w'"
     | .act => then_ s!"Tsunagi.Fun.act (P := P) {m.sigName} {args} w'"
     | .call k => then_ s!"part_{k} c'{spaced (m.argsOf old)} w'"
     | .apart k => then_ (apartText k m (m.argsOf old))
@@ -778,10 +791,10 @@ def functions (ref : Syntax) : CommandElabM Unit := do
     let (space, n) := places[i]!
     let needs := ((made.findSome? fun m => if m.space == space then m.parts[n]? else none).map (·.2)).getD []
     run s!"def needs_{i} : {space}.Needs_{n} W N where\n  k := keys_{space}{String.join (← needs.zipIdx.mapM fun (x, j) => value x j)}"
-  let shared := p.common (l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none)
+  let shared := p.common (l.filterMap fun | .fn n _ _ _ r w _ => some (n, r ++ w) | _ => none) (whensIn l)
   let main := p.bodies.findIdx (·.name == "main")
   let far := bodies[main]!.sig == mainSig true
-  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired}, common := {cells.map (shared.contains ·.1)} }"
+  write s!"def P : Prog tsuTypes := \{ world := W, body := {tableS ((List.range bodies.size).map (s!"as% body_{·}"))}, main := ⟨{main}, ({lt})⟩, far := {far}, plain := rfl, threads := {p.hired !(whensIn l).isEmpty}, common := {cells.map (shared.contains ·.1)} }"
   let partOf (k : Nat) := s!"fun n (e' : Env tsuTypes sig_{k}.needs) (w' : Around P) => part_{k} n{spaced (fields "e'" bodies[k]!.sig.needs)} w'"
   for i in order do
     let calls := callsOf all[i]!.1

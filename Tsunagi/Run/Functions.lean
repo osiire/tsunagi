@@ -94,7 +94,7 @@ def owns (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs
     | none => match slots.open own with
       | (mine, others) => match f.run e mine with
         | (did, mine) => next did ⟨epoll, ⟨slots.close mine others, pools, common⟩, id, busy⟩
-    | some c => .call (.update c (f.within slots e)) fun
+    | some c => .call (.update c f.writes (f.within slots e)) fun
       | .ok did => next did ⟨epoll, ⟨own, pools, common⟩, id, busy⟩
       | .error _ => let r := f.within slots e own; next r.1 ⟨epoll, ⟨r.2, pools, common⟩, id, busy⟩
 theorem owning_eq (f : Fn T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) {α : Type} (next : Did T f.sig → Around P → Task (Ask P) (Around P) (Except (Around P) α)) :
@@ -110,6 +110,8 @@ def _root_.Tsunagi.Core.Queue.sent (q : Queue) (i : Nat) : Fin 3 → Did T (q.se
 /-- What has come before the deadline. -/
 def _root_.Tsunagi.Core.Queue.came (q : Queue) (i : Nat) (box : Handle) : Option (q.val.den T) → Did T (q.receivingBy i)
   | some data => (⟨(0 : Fin 2), box, data, ()⟩ : Did T (q.receivingBy i)) | none => (⟨(1 : Fin 2), box, ()⟩ : Did T (q.receivingBy i))
+/-- A function that may wait for its cells. -/
+def waits (f : When T) (slots : Slots P.world.cells f.cells) (e : Env T f.sig.needs) (w : Around P) : Run P f.sig := .stop (.when_ ⟨f, slots, e⟩) w fun d w => .done (.ok (w, d))
 /-- `call` is what the other parts do. -/
 def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs → Around P → Run P P.world.sigs[p]) {home : String} :
     {s : Sig} → Op P.world home s → Env T s.needs → Around P → Run P s
@@ -130,6 +132,7 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .post i, (to, data, _), w => if to.queue = i then .stop (.post to.box ⟨i, data⟩) w fun n w => .done (.ok (w, P.world.queues[i].sent i n)) else .done (.ok (w, P.world.queues[i].sent i 2))
   | _, .receive i, (box, _), w => .stop (.receive box i) w fun data w => .done (.ok (w, (⟨(0 : Fin 1), box, data, ()⟩ : Did T (P.world.queues[i].receiving i))))
   | _, .receiveBy i, (box, deadline, _), w => .stop (.receiveBy box i deadline.ms) w fun data w => .done (.ok (w, P.world.queues[i].came i box data))
+  | _, .when_ f slots, e, w => waits f slots e w
   | _, .spawn p plain, e, w =>
     let entry := (P.body p).entry
     .stop (.spawn ⟨p, entry.target, entry.fits.run e, .alone p plain⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[p].spawning))))
@@ -180,6 +183,7 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .post to what a b c) => .stop (.post to what) { w with all } fun n w => on w (match n with | 0 => a | 1 => b | 2 => c)
   | (all, .receive box q got none _) => .stop (.receive box q) { w with all } fun x w => on w (got x)
   | (all, .receive box q got (some (until_, late)) _) => .stop (.receiveBy box q until_) { w with all } fun x w => on w (match x with | some x => got x | none => late)
+  | (all, .when_ t got _) => .stop (.when_ t) { w with all } fun d w => on w (got d)
   | (all, .spawn new a) => .stop (.spawn new) { w with all } fun _ w => on w a
   | (all, .finish) => .stop .finish { w with all } fun x => x.elim
   | (all, .exit status) => .stop (.exit status) { w with all } fun x => x.elim
@@ -619,6 +623,7 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | receive box q got late self => cases late with
           | none => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.receive box q) { w with all } got rfl fun i w' => ih _ _ _ (h i w')
           | some late => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.receiveBy box q late.1) { w with all } (fun x => match x with | some x => got x | none => late.2) rfl fun i w' => ih _ _ _ (h i w')
+        | when_ t got self => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.when_ t) { w with all } got rfl fun i w' => ih _ _ _ (h i w')
         | spawn new a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.spawn new) (fun _ => a) h
         | finish => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .finish (fun x => x.elim) fun x => x.elim
         | exit s => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.exit s) (fun x => x.elim) fun x => x.elim

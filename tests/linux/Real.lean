@@ -38,6 +38,12 @@ structure World where
   boxes : List Box := []
   /-- What lies in the shared value, and what it must be. -/
   common : Option (Common (List Nat) × List Nat) := none
+  /-- How often it changed, for each of four bits, and when it was looked at last. -/
+  changed : Array Nat := #[0, 0, 0, 0]
+  looked : Option (UInt64 × Array Nat) := none
+  /-- For which bits the bell rings, and those of all that lie there. -/
+  watched : UInt64 := 0
+  lies : List UInt64 := []
   /-- What `news` must say, and addresses of inboxes that were closed. -/
   news : List UInt32 := []
   old : List Nat := []
@@ -64,7 +70,7 @@ def Tsunagi.Linux.Call.name : {α : Type} → Call α → String
   | _, .openTerminal => "openTerminal" | _, .windowSize _ => "windowSize" | _, .rawOn _ => "rawOn" | _, .rawOff _ => "rawOff"
   | _, .setProcess _ => "setProcess" | _, .setLimit .. => "setLimit" | _, .confine => "confine" | _, .system => "system" | _, .usage => "usage"
   | _, .crew .. => "crew" | _, .thread _ => "thread" | _, @Call.hand .. => "hand" | _, @Call.nextJob .. => "nextJob" | _, @Call.report .. => "report" | _, @Call.reports .. => "reports"
-  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, .post .. => "post" | _, .poll .. => "poll" | _, .expect .. => "expect" | _, .common _ => "common" | _, .update .. => "update" | _, .news .. => "news" | _, @Call.park .. => "park"
+  | _, .enlist _ => "enlist" | _, .openBox .. => "openBox" | _, .closeBox .. => "closeBox" | _, .post .. => "post" | _, .poll .. => "poll" | _, .expect .. => "expect" | _, .common _ => "common" | _, .update .. => "update" | _, .attempt .. => "attempt" | _, @Call.parkAt .. => "parkAt" | _, .watch .. => "watch" | _, .news .. => "news" | _, @Call.park .. => "park"
   | _, .space _ => "space" | _, .notices => "notices" | _, .watchDir .. => "watchDir"
   | _, .tlsTrust _ | _, .tlsIdentity .. | _, .tlsGreet _ | _, .tlsBegin .. | _, .tlsShake _ | _, .tlsOffer .. | _, .tlsAgreed _ | _, .tlsGive .. | _, .tlsTake _ | _, .tlsRead _ | _, .tlsWrite .. | _, .tlsEnd _ | _, .tlsJoin .. | _, .tlsLists _ | _, .tlsRevoked .. => "not Linux"
 
@@ -79,7 +85,7 @@ def given : {α : Type} → Call α → α → List UInt32
   | _, _, _ => []
 
 def closes : {α : Type} → Call α → Option UInt32 | _, .close fd | _, .closeBox _ fd => some fd | _, _ => none
-def gives : {α : Type} → Call α → List UInt32 | _, @Call.hand _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what => (Carried.opens what).map (·.1) | _, _ => []
+def gives : {α : Type} → Call α → List UInt32 | _, @Call.hand _ _ _ _ _ what | _, @Call.park _ _ _ _ _ _ what | _, @Call.parkAt _ _ _ _ _ _ _ _ _ what => (Carried.opens what).map (·.1) | _, _ => []
 
 /-- The same, but as a list: a kernel is a function, and would get slower with each change. -/
 def World.tidy (w : World) : World :=
@@ -295,6 +301,14 @@ def beginThreads (broken : Nat) : Test Unit := do
     if let some bell := (← get).mine.back? then ask broken (.thread ⟨twice crew bell⟩)
 
 def count (key : String) (n : Nat := 1) : Test Unit := modify fun w => { w with seen := (key, ((w.seen.lookup key).getD 0) + n) :: w.seen.filter (·.1 != key) }
+/-- One of these bits has changed: the bell rings once for it, and who lies there goes on. -/
+def changes (writes : UInt64) : Test Unit := modify fun w => { w with
+  changed := w.changed.mapIdx fun i n => if writes &&& (1 <<< i.toUInt64) != 0 then n + 1 else n
+  news := if w.watched &&& writes != 0 then 0 :: w.news else w.news, watched := if w.watched &&& writes != 0 then 0 else w.watched
+  lies := w.lies.filter (· &&& writes == 0) }
+/-- Whether one of these has changed since the last look. -/
+def World.newer (w : World) (broken : Nat) (uses : UInt64) (was : Array Nat) : Bool :=
+  broken != 28 && (List.range 4).any fun i => uses &&& (1 <<< i.toUInt64) != 0 && w.changed.getD i 0 != was.getD i 0
 /-- A function gets just what the one before has left, and its answer comes back. -/
 def together (broken : Nat) : Test Unit := do
   let w ← get
@@ -305,8 +319,30 @@ def together (broken : Nat) : Test Unit := do
   | some (c, l) =>
     let n ← IO.rand 0 1000
     let f (l : List Nat) := (l.sum + n, (n :: l).take 9)
-    let call := Call.update c f
+    let bits := (← IO.rand 0 15).toUInt64
+    match ← IO.rand 0 3 with
+    | 1 =>
+      let early := n % 2 == 0
+      let .ok (a, seen) ← (Call.attempt c bits fun l => if early then (none, l) else (some (f l).1, (f l).2)).run | fail "attempt has an error"
+      if a != (if early then none else some (f l).1) then fail s!"attempt gives {a}"
+      unless early do changes bits; modify fun w => { w with common := some (c, (f l).2) }
+      modify fun w => { w with looked := some (seen, w.changed) }
+      count (if early then "attemptNone ok" else "attempt ok"); return
+    | 2 => if let (some (seen, was), some (crew, bell)) := (w.looked, w.crew) then
+        unless allowed broken w.k (.watch crew c bits seen bell) do return
+        let .ok a ← (Call.watch crew c bits seen bell).run | fail "watch has an error"
+        if a != w.newer broken bits was then fail s!"watch says {a}"
+        unless a do modify fun w => { w with watched := w.watched ||| bits }
+        count s!"watch {a}"; return
+    | 3 => if let (some (seen, was), some (crew, _)) := (w.looked, w.crew) then
+        -- One bit at least, or nothing would end it.
+        let bits := bits ||| 1
+        ask broken (.parkAt crew c bits seen { n, opens := [] })
+        modify fun w => { w with lies := if w.newer broken bits was then w.lies else bits :: w.lies, jobs := w.jobs + 1, want := w.want + 2 * n }; return
+    | _ => pure ()
+    let call := Call.update c bits f
     let .ok a ← call.run | fail "update has an error"
+    changes bits
     let right := if broken == 27 then l.sum else (f l).1
     if a != right then fail s!"update gives {a}, but it must be {right}"
     modify fun w => { w with common := some (c, (f l).2) }
@@ -395,6 +431,13 @@ def endThreads (broken : Nat) : Test Unit := do
   let some (crew, bell) := (← get).crew | return
   -- What still waits for a letter gets one.
   for b in (← get).boxes do if b.parked then send broken crew b.to
+  if let some (c, _) := (← get).common then
+    -- One at least lies there now.
+    let .ok (_, seen) ← (Call.attempt c 15 fun l => ((none : Option Unit), l)).run | fail "attempt has an error"
+    ask broken (.parkAt crew c 2 seen { n := 5, opens := [] })
+    modify fun w => { w with lies := 2 :: w.lies, jobs := w.jobs + 1, want := w.want + 10 }
+    if (← get).got.1 + (← get).lies.length > (← get).jobs then fail "somebody goes on for whom nothing has changed"
+    unless broken == 29 do discard <| (Call.update c 15 fun l => ((), l)).run
   let begun ← IO.monoMsNow
   -- Something else in epoll may be ready all the time. So this counts the time and not how often it has looked.
   while (← get).got.1 < (← get).jobs && (← IO.monoMsNow) < begun + 10000 do

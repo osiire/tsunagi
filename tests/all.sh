@@ -91,6 +91,8 @@ run actors python3 -B tests/actors.py 18306
 run actorsfunctions python3 -B tests/actors.py 18307 functions
 run cells python3 -B tests/cells.py
 run cellsfunctions python3 -B tests/cells.py functions
+run when python3 -B tests/when.py
+run whenfunctions python3 -B tests/when.py functions
 run crossing python3 -B tests/crossing.py 18258
 run both python3 -B tests/both.py 18271
 run bothtls python3 -B tests/both.py 18272 tls

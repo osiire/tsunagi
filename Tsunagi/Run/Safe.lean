@@ -437,6 +437,7 @@ def Turn.good (busy : Bool) (k : Kernel) (old : List UInt32) (k' : Kernel) : Tur
   | .post _ _ ok full gone => ok.good k old k' ∧ full.good k old k' ∧ gone.good k old k'
   | .receive box _ got late self => k' = k ∧ (box.fd ∈ old ∧ k.is box.fd (·.phase == .inbox) = true) ∧ (∀ a, (got a).all (Holds P.bases k) ∧ (got a).fds.Perm old) ∧
       (∀ x, late = some x → x.2.all (Holds P.bases k) ∧ x.2.fds.Perm old) ∧ ∀ a, self = some a → a.all (Holds P.bases k) ∧ a.fds.Perm old
+  | .when_ _ got self => k' = k ∧ (∀ d, (got d).all (Holds P.bases k) ∧ (got d).fds.Perm old) ∧ ∀ a, self = some a → a.all (Holds P.bases k) ∧ a.fds.Perm old
   | .spawn new here => k' = k ∧ old.Perm (new.fds ++ here.fds) ∧ new.all (Holds P.bases k) ∧ here.all (Holds P.bases k)
   | .exit _ => True
 
@@ -567,6 +568,14 @@ theorem At.node_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
       have := p.2 _ (List.get_mem f.sig.outs d.outcome)
       exact ⟨Env.all_noRes this _, by rw [Env.fds_noRes this, Env.fds_noRes p.1]; exact Changed.same k .nil⟩
     exact Talk.safe_bind.2 (all.run_safe f slots e fun _ same_ => .inl ⟨same_, goes _ (still _)⟩)
+  | when_ f slots =>
+    have p := f.plain
+    simp only [Sig.plain, Bool.and_eq_true, List.all_eq_true] at p
+    have none_ : e.fds = [] := Env.fds_noRes p.1 _
+    refine .inl ⟨rfl, rfl, fun d => ?_, fun a q => by cases q; exact me⟩
+    have := p.2 _ (List.get_mem f.sig.outs d.outcome)
+    have c := comes d (fun _ _ => rfl) (Env.all_noRes this _)
+    rw [Env.fds_noRes this] at c; rw [none_]; exact c
   | call callee =>
     refine .inl ⟨rfl, ⟨Fits.all Holds.mono _ _ h, r, st⟩, ?_⟩
     exact (Changed.same k once).perm (.refl _)
@@ -680,6 +689,7 @@ theorem At.turn_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
     | (_, .closeBox ..), g => exact ⟨g.1, p.symm.trans g.2.1, g.2.2⟩
     | (_, .post ..), g => exact ⟨⟨g.1.1, g.1.2.perm p (.refl _)⟩, ⟨g.2.1.1, g.2.1.2.perm p (.refl _)⟩, ⟨g.2.2.1, g.2.2.2.perm p (.refl _)⟩⟩
     | (_, .receive ..), g => exact ⟨g.1, ⟨p.mem_iff.1 g.2.1.1, g.2.1.2⟩, fun a => ⟨(g.2.2.1 a).1, (g.2.2.1 a).2.trans p⟩, fun x q => ⟨(g.2.2.2.1 x q).1, (g.2.2.2.1 x q).2.trans p⟩, fun a q => ⟨(g.2.2.2.2 a q).1, (g.2.2.2.2 a q).2.trans p⟩⟩
+    | (_, .when_ ..), g => exact ⟨g.1, fun d => ⟨(g.2.1 d).1, (g.2.1 d).2.trans p⟩, fun a q => ⟨(g.2.2 a q).1, (g.2.2 a q).2.trans p⟩⟩
     | (_, .spawn ..), g => exact ⟨g.1, p.symm.trans g.2.1, g.2.2⟩
     | (_, .exit _), _ => trivial
 
@@ -701,10 +711,13 @@ structure Server.good (k : Kernel) (mine : UInt32 → Prop) (s : Server P) : Pro
   connection : ∀ c, (s.connection c).at.fds = [c.fd] ∧ ∀ k, Holds P.bases k .connection c → (s.connection c).at.all (Holds P.bases k)
 
 /-- The inbox is one of the things that the task has, and with whatever comes it goes on with all of them. -/
-def Wanted.good (k : Kernel) (held : List UInt32) (w : Wanted P) : Prop :=
-  w.box ∈ held ∧ k.is w.box (·.phase == .inbox) = true ∧ ∀ a, (w.got a).at.all (Holds P.bases k) ∧ (w.got a).at.fds.Perm held
-theorem Wanted.good_same {k k' : Kernel} {held : List UInt32} {w : Wanted P} (g : w.good k held) (same : ∀ fd ∈ held, k' fd = k fd) : w.good k' held :=
-  ⟨g.1, by unfold Kernel.is; rw [same _ g.1]; exact g.2.1, fun a => ⟨(w.got a).at.all_same (g.2.2 a).1 fun fd n => same fd ((g.2.2 a).2.mem_iff.1 n), (g.2.2 a).2⟩⟩
+def Wanted.good (k : Kernel) (held : List UInt32) : Wanted P → Prop
+  | .letter box _ got => box ∈ held ∧ k.is box (·.phase == .inbox) = true ∧ ∀ a, (got a).at.all (Holds P.bases k) ∧ (got a).at.fds.Perm held
+  | .cells _ got => ∀ d, (got d).at.all (Holds P.bases k) ∧ (got d).at.fds.Perm held
+theorem Wanted.good_same {k k' : Kernel} {held : List UInt32} {w : Wanted P} (g : w.good k held) (same : ∀ fd ∈ held, k' fd = k fd) : w.good k' held := by
+  cases w with
+  | letter box _ got => exact ⟨g.1, by unfold Kernel.is; rw [same _ g.1]; exact g.2.1, fun a => ⟨(got a).at.all_same (g.2.2 a).1 fun fd n => same fd ((g.2.2 a).2.mem_iff.1 n), (g.2.2 a).2⟩⟩
+  | cells _ got => exact fun d => ⟨(got d).at.all_same (g d).1 fun fd n => same fd ((g d).2.mem_iff.1 n), (g d).2⟩
 
 /-- However the wait ends, a task that waits has the same. -/
 def Parked.good (k : Kernel) (mine : UInt32 → Prop) (w : Parked P) : Prop :=
@@ -1353,7 +1366,7 @@ theorem Machine.take_good (m : Machine P) (counts : Bool) {old : List UInt32} {k
     exact Role.with_safe fun crew bell _ => ⟨rfl, fun n k₁ e => by cases e; exact all (.ok n), fun e => all (.error e)⟩
   | .receive box queue got late self, ⟨same, ⟨here, is_⟩, gg, gl, gs⟩ =>
     subst same
-    let parked : Parked P := ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), counts, some ⟨box.fd, queue, got⟩⟩
+    let parked : Parked P := ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), counts, some (.letter box.fd queue got)⟩
     suffices Talk.safe (role.with fun crew bell => .call (.poll crew box.fd) fun
         | .error _ => broken "there is no inbox"
         | .ok (some letter) => match letter.give queue got with
@@ -1392,6 +1405,46 @@ theorem Machine.take_good (m : Machine P) (counts : Bool) {old : List UInt32} {k
               exact gl (x.1, x.2.at) rfl) (fun _ _ e => by cases e)
             (fun x e => by cases e; exact ⟨here, is_, gg⟩)).keep fun _ _ _ p => p
         exact ⟨Bool.and_eq_true_iff.2 ⟨is_, h.bell_is rb⟩, fun _ k₁ e => by cases e; exact w _, fun _ => w _⟩
+  | .when_ t got self, ⟨same, gg, gs⟩ =>
+    subst same
+    let parked : Parked P := ⟨onLate ((t.f.late t.needs).map (got ·.2)), fun _ => none, some cellsKey, counts, some (.cells t got)⟩
+    suffices Talk.safe (match Shared.place common' t.slots with
+        | none => broken "a cell is not where others can change it"
+        | some c => role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
+          | .error _ => broken "nobody can look into a cell"
+          | .ok (some d, _) => .done (.go ⟨epoll, role, ⟨cells', pools', common'⟩, loop, id, server, some (got d, counts), todo, knock, ears, told, futures, came⟩)
+          | .ok (none, seen) => match (t.f.late t.needs), self.bind Live.free, role.shares && !counts with
+            | none, some ⟨a, goes⟩, true => giveAway epoll a.handles (.parkAt crew c t.f.uses seen (.task a goes))
+              (.go ⟨epoll, role, ⟨cells', pools', common'⟩, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
+            | late, _, _ => .call (.watch crew c t.f.uses seen bell) fun there =>
+              .done (.go ⟨epoll, role, ⟨cells', pools', common'⟩, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)), fun _ => none, some cellsKey, counts, some (.cells t got)⟩, id + 1, server, none, todo, knock,
+                ears.add cellsKey id, if there matches .ok false then told else id :: told, futures, came⟩)) k' fun n k' => n.good k' by cases role <;> exact this
+    split
+    · exact broken_safe _ _
+    · next c _ =>
+    refine Role.with_safe fun crew bell rb => ⟨rfl, fun a k₁ e => ?_, fun _ => broken_safe _ _⟩
+    cases e
+    obtain ⟨a, seen⟩ := a
+    cases a with
+    | some d => exact ⟨(h.perm (gg d).2.symm).keep fun _ _ _ p => p, (gg d).1⟩
+    | none =>
+      dsimp only; split
+      · next a goes _ e _ =>
+        obtain ⟨l, el, e⟩ := Option.bind_eq_some_iff.1 e
+        have ga := gs l.at (by rw [el]; rfl)
+        have e : l.at = a := Live.free_eq e
+        rw [e] at ga
+        exact giveAway_safe (m := ⟨epoll, role, ⟨cells', pools', common'⟩, loop, id, server, none, todo, knock, ears, told, futures, came⟩) (l := []) (a.leaves goes ga.1)
+          (by rw [List.append_nil]; exact h.perm ga.2.symm) (fun _ => rfl) (fun _ _ => rfl) fun _ _ g => g
+      · have w (told : List Nat) : Next.good k' (.go ⟨epoll, role, ⟨cells', pools', common'⟩, loop.park id (((t.f.late t.needs).map (·.1)).getD never) parked, id + 1, server, none, todo, knock,
+              ears.add cellsKey id, told, futures, came⟩) :=
+          (Machine.Rest.park (l := []) (by rw [List.append_nil]; exact h) (((t.f.late t.needs).map (·.1)).getD never) parked
+            (fun how c e => by
+              cases how <;> try cases e
+              obtain ⟨x, _, rfl⟩ := Option.map_eq_some_iff.1 e
+              exact gg x.2) (fun _ _ e => by cases e)
+            (fun x e => by cases e; exact gg)).keep fun _ _ _ p => p
+        exact ⟨h.bell_is rb, fun _ k₁ e => by cases e; exact w _, fun _ => w _⟩
   | .spawn new a, ⟨same, p, na, aa⟩ =>
     subst same
     have h := h.perm p
@@ -1416,10 +1469,12 @@ theorem Machine.take_good (m : Machine P) (counts : Bool) {old : List UInt32} {k
 theorem Turn.at_graph (t : Turn P (At P)) : (t.map Live.graph).map Live.at = t := by
   cases t with
   | receive _ _ _ late self => cases late <;> cases self <;> rfl
+  | when_ _ _ self => cases self <;> rfl
   | _ => rfl
 theorem Turn.stays_good {busy : Bool} {k k' : Kernel} {old : List UInt32} {t : Turn P (At P)} (g : t.good busy k old k') : t.stays.good busy k old k' := by
   cases t with
   | receive => exact ⟨g.1, g.2.1, g.2.2.1, g.2.2.2.1, fun _ e => by cases e⟩
+  | when_ => exact ⟨g.1, g.2.1, fun _ e => by cases e⟩
   | _ => exact g
 /-- What a node does to the machine. -/
 theorem Machine.node_good (m : Machine P) (a : At P) {k : Kernel} (h : Machine.Rest { m with current := none } k a.fds) (all : a.all (Holds P.bases k)) :
@@ -1674,7 +1729,24 @@ theorem Machine.sleep_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none_
 theorem Machine.search_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none_ : m.current = none) {n : Nat} {x : Waiting (Parked P)} (f : m.loop.tasks[n]? = some x)
     {w : Wanted P} (e : x.task.wants = some w) (key : Option Nat) (counts : Bool) : (m.search n key counts w).safe k fun n k' => n.good k' := by
   obtain ⟨held, ⟨_, _, wants⟩, g⟩ := h.wake f
-  have ⟨_, is_, got⟩ := wants w e
+  have still (ears : Ears) (told : List Nat) : Next.good k (.go { m with ears, told }) := by
+    show Machine.Good _ _
+    unfold Machine.Good; dsimp only; rw [none_]; exact h.keep fun _ _ _ p => p
+  cases w with
+  | cells t got_ =>
+   have got := wants _ e
+   unfold Machine.search; dsimp only; split
+   · exact broken_safe _ _
+   · refine Role.with_safe fun crew bell rb => ⟨rfl, fun a k₁ e => ?_, fun _ => broken_safe _ _⟩
+     cases e
+     obtain ⟨a, seen⟩ := a
+     cases a with
+     | some d =>
+       rw [List.append_nil] at g
+       exact ⟨(g.perm (got d).2.symm).keep fun _ _ _ p => p, (got d).1⟩
+     | none => exact ⟨h.bell_is rb, fun _ k₁ e => by cases e; exact still _ _, fun _ => still _ _⟩
+  | letter box queue got_ =>
+  have ⟨_, is_, got⟩ := wants _ e
   refine Role.with_safe fun crew bell rb => ⟨is_, fun a k₁ e => ?_, fun _ => broken_safe _ _⟩
   cases e
   cases a with
@@ -1685,11 +1757,7 @@ theorem Machine.search_safe {m : Machine P} {k : Kernel} (h : m.Rest k []) (none
       rw [List.append_nil] at g
       exact ⟨(g.perm (got _).2.symm).keep fun _ _ _ p => p, (got _).1⟩
     · exact broken_safe _ _
-  | none =>
-    have still (ears : Ears) (told : List Nat) : Next.good k (.go { m with ears, told }) := by
-      show Machine.Good _ _
-      unfold Machine.Good; dsimp only; rw [none_]; exact h.keep fun _ _ _ p => p
-    exact ⟨Bool.and_eq_true_iff.2 ⟨is_, h.bell_is rb⟩, fun _ k₁ e => by cases e; exact still _ _, fun _ => still _ _⟩
+  | none => exact ⟨Bool.and_eq_true_iff.2 ⟨is_, h.bell_is rb⟩, fun _ k₁ e => by cases e; exact still _ _, fun _ => still _ _⟩
 
 /-- **Each step makes only calls that it may make, whatever Linux answers, and all that is open still
 belongs to someone.** -/
