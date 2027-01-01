@@ -20,6 +20,10 @@ def named(id): return struct.pack("!H", 0x80) + short(id)
 GONE = "broken " + ("the other side broke off" if TLS else "the server has ended the connection") + "\n"; ENDS = {"closed", "ended"}
 E = dict(exchanges=1); Q = dict(exchanges=1, queues=[(True, 1)]); full = takes(1, ack(1), then=Server.rest)
 def lines(out): return out.strip().split("\n")
+def seen(l):
+    """What the task that watches has said, and apart from it the rest, as the two may be in different threads. It sees only the last change, so a `connected` that broke at once may be missing, and is left out."""
+    w = [x for x in l if x == "connected" or x.startswith("broken ")]
+    return [x for i, x in enumerate(w) if x != "connected" or not w[i + 1:] or w[i + 1] == "connected"], [x for x in l if x not in w]
 with tempfile.TemporaryDirectory() as d:
     if TLS: fake.certificate(d)
     ok, out = build.build(d, "stay", open(HERE + "/rabbitmq/Stay.lean").read(), HEAD); check("the program", ok and "warning" not in out, out)
@@ -29,12 +33,12 @@ with tempfile.TemporaryDirectory() as d:
     jobs = []
     with concurrent.futures.ThreadPoolExecutor(24) as pool:
         def later(n, ok, row, **how): jobs.append((n, ok, pool.submit(stay, d, row, **how)))
-        def plain(*want, code=0, t=(0, 9), more=lambda s: True): return lambda out, c, s, r: lines(out)[:len(want)] == [w.strip() for w in want] and c == code and t[0] <= s <= t[1] and r.wrong is None and more(r.servers if isinstance(r, Row) else [r]) and (code != 0 or set(lines(out)[len(want):]) == ENDS)
+        def plain(*want, code=0, t=(0, 9), more=lambda s: True): return lambda out, c, s, r: seen([x for x in lines(out) if code or x not in ENDS]) == seen([w.strip() for w in want]) and c == code and t[0] <= s <= t[1] and r.wrong is None and more(r.servers if isinstance(r, Row) else [r]) and (code != 0 or set(lines(out)[-2:]) == ENDS)
         later("nothing breaks", plain("connected", "accepted m0", t=(.2, 3)), Row({**E, "after": full}))
         later("broken before the answer: it is sent again, with the same id", plain("connected", GONE, "connected", "accepted m0", t=(.5, 4), more=lambda s: ids(s[0]) == ids(s[1]) == ["m0"]), Row({**E, "after": takes(1)}, {**E, "after": full}))
         later("only those without an answer are sent again", plain("connected", GONE, "connected", "accepted m0,m1,m2", more=lambda s: ids(s[1]) == ["m0", "m2"]), Row({**E, "after": takes(3, ack(2))}, {**E, "after": takes(2, ack(2, True), then=Server.rest)}), size=3)
         later("one was refused before it broke", plain("connected", GONE, "connected", "left refused=m1 unknown= RabbitMQ could not take it", more=lambda s: ids(s[1]) == ["m0"]), Row({**E, "after": takes(2, nack(2))}, {**E, "after": full}), size=2)
-        later("not again if RabbitMQ did not like it", lambda out, c, s, r: (l := lines(out))[0] == l[3] == "connected" and sorted(l[1:3]) == ["broken 406 no", "left refused= unknown=m0 406 no"] and c == 0 and r.wrong is None and len(r.servers) == 2, Row({**E, "after": takes(1, close_channel(406, b"no"), then=lambda s: s.wants(20, 41, 1))}, E), tenths=20)
+        later("not again if RabbitMQ did not like it", lambda out, c, s, r: seen([x for x in lines(out) if x not in ENDS]) == (["broken 406 no", "connected"], ["left refused= unknown=m0 406 no"]) and c == 0 and r.wrong is None and len(r.servers) == 2, Row({**E, "after": takes(1, close_channel(406, b"no"), then=lambda s: s.wants(20, 41, 1))}, E), tenths=20)
         later("RabbitMQ is stopped while it has a message", plain("connected", "broken 320 stop", "connected", "accepted m0"), Row({**E, "after": takes(1, close(320, b"stop"), then=Server.heard)}, {**E, "after": full}))
         later("no answer, and then no connection", lambda out, c, s, r: "left refused= unknown=m0 " in out and c == 0 and 3 <= s <= 9, Row({**E, "after": takes(1)}), seconds=3)
         later("never sent", lambda out, c, s, r: "left refused=m0 unknown= there is no connection to RabbitMQ" in out and "connected" not in out.replace("the server has ended the connection", "") and c == 0 and 2 <= s <= 6, Row(closed=60), seconds=2)
@@ -43,7 +47,7 @@ with tempfile.TemporaryDirectory() as d:
         later("just being stopped", plain("broken 320 stop", "connected", "accepted m0", t=(.5, 4)), Row(dict(parts=[start(), close(320, b"stop")]), {**E, "after": full}))
         # Once all was right. So what is wrong now may be over soon.
         later("wrong only after it was right", plain("connected", GONE, "broken 403 no", "broken 404 no queue", "connected", "accepted m0", t=(2.5, 9)), Row({**E, "after": takes(1)}, dict(parts=[start(), close(403, b"no")]), dict(parts=[start(), tune(), OPEN, close_channel(404, b"no queue")], after=lambda s: s.wants(20, 41, 1), **E), {**E, "after": full}))
-        later("it comes later", lambda out, c, s, r: 2 <= out.count("broken ") <= 4 and lines(out)[-4:-2] == ["connected", "accepted m0"] and c == 0 and s < 9, Row({**E, "after": full}, closed=2))
+        later("it comes later", lambda out, c, s, r: 2 <= out.count("broken ") <= 4 and sorted(lines(out)[-4:-2]) == ["accepted m0", "connected"] and out.count("connected") == 1 and c == 0 and s < 9, Row({**E, "after": full}, closed=2))
         dead = socket.create_server(("127.0.0.1", 0)); gone = dead.getsockname()[1]; dead.close(); row = Row({**E, "after": full})
         later("the next one", lambda out, c, s, r: out.count("broken ") == 1 and "accepted m0" in out and c == 0 and s < 4, row, port=gone, others=str(row.port))
         later("silence", plain("connected", "broken the server has fallen silent", "connected", "accepted m0", t=(4, 12), more=lambda s: ids(s[1]) == ["m0"]), Row({**E, "after": takes(1, then=lambda s: s.read(1 << 20))}, {**E, "after": full}), seconds=15)

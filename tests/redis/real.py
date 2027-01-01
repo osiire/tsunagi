@@ -53,9 +53,11 @@ def test(d, pem, image, number):
             elif want.startswith("ended"): check(where, code == 3 and want in got, got)
             else: check(where, code == 0 and want in got and "broken" not in got, got)
         # The server is killed, and connections are cut. Whoever listens may miss something, but never without a word.
-        relays[:] = [Relay(6379, a), Relay(6380, a)]; ears = [hear(t, relays[t].port, channel="out", tenths=140) for t in (0, 1)]; until(lambda: all("missed" in p.said() for p in ears)); mouth = hear(0, relays[0].port, count=5000, pause=1, seconds=9, tenths=1)
+        relays[:] = [Relay(6379, a), Relay(6380, a)]; ears = [hear(t, relays[t].port, channel="out", tenths=200) for t in (0, 1)]; until(lambda: all("missed" in p.said() for p in ears)); mouth = hear(0, relays[0].port, count=5000, pause=1, seconds=9, tenths=1)
         time.sleep(1); ask(ports[0], ("CLIENT", "KILL", "TYPE", "pubsub")); time.sleep(3); docker("kill", a); time.sleep(.3); docker("start", a); alive(a); relays[0].to, relays[1].to = there.port(6379, a), there.port(6380, a)
         said, code = end(mouth); sent = {int(x) for x in re.findall(r"^sent m(\d+)$", said, re.M)}; check(f"it goes on to publish: {len(sent)} of 5000, {said.count('unknown m')} unknown", code == 0 and len(sent) > 4900 and said.count("\nconnected") >= 1, said[-500:])
+        # When they are there again is by chance, and may be after all has been sent. So one more, as soon as both are.
+        until(lambda: all(p.said().count("missed out") >= 3 for p in ears), 8); ask(relays[0].to, ("PUBLISH", "out", "m5000")); sent.add(5000)
         for p, where in zip(ears, ("", " over TLS")):
             got, code = end(p); last = -1; missed = gone = silent = 0; twice = 0
             for x in re.findall(r"^(missed out|heard out: out m\d+)$", got, re.M):
@@ -63,7 +65,7 @@ def test(d, pem, image, number):
                 n = int(x.rsplit("m", 1)[1]); between = [i for i in range(last + 1, n) if i in sent]; gone += len(between); twice += n <= last
                 if between and not free: silent += len(between)
                 last = n; free = False
-            check(f"nothing is missed in silence{where}: {gone} gone, missed said {missed} times", code == 0 and not silent and not twice and missed >= 3 and gone > 0 and last == 4999, (silent, twice, last, got[-500:]))
+            check(f"nothing is missed in silence{where}: {gone} gone, missed said {missed} times", code == 0 and not silent and not twice and missed >= 3 and gone > 0 and last == 5000, (silent, twice, last, got[-500:]))
         # The primary becomes a replica of another one. It keeps the connection, and says nothing.
         b = up("b"); port = there.port(6379, a); p = hear(0, port, channel="out", others=there.port(6379, b), tenths=60); until(lambda: "missed" in p.said()); t = time.monotonic(); ask(port, ("REPLICAOF", b, 6379))
         check("it notices that this is no primary any more", until(lambda: "broken this server is a replica" in p.said(), 4), p.said()); check(f"and takes the other one, after {time.monotonic() - t:.1f} s", until(lambda: p.said().count("missed out") == 2, 4), p.said()); ask(there.port(6379, b), ("PUBLISH", "out", "new")); got, code = end(p); check("and hears it", code == 0 and "heard out: out new" in got, got)
