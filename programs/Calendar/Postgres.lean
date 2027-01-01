@@ -161,7 +161,6 @@ tsu part fetch_ (key : text) -> yes (kept : room.Calendar) | no | failed (why : 
     | refused => whyOf; notRead; return failed
   store
     | no => return no
-  tell key=3
   return yes
 /-- a calendar as it is in the database, and from then on in memory -/
 tsu part load (key : text) -> yes (kept : room.Calendar) | no | failed (why : text)
@@ -200,7 +199,6 @@ tsu part settle (wish : desk.Wish) -> ok (outcome : desk.Outcome)
     | gap =>
       load
         | yes | no | failed => return ok
-  tell key=3
   return ok
 
 /-! ## What other programs change

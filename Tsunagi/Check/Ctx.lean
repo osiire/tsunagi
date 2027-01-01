@@ -247,6 +247,17 @@ def Res.thing : (r : Res) → r.den T → Handle
   | .own _ (some _), (h, _) => h
   | .own _ none, h | .base _, h => h
 
+/-- The same thing, and epoll knows it now. -/
+def Res.known : (r : Res) → r.den T → r.den T
+  | .own _ (some _), (h, v) => ({ h with known := true }, v)
+  | .own _ none, h | .base _, h => { h with known := true }
+theorem Res.thing_known : (r : Res) → (a : r.den T) → r.thing (r.known a) = { r.thing a with known := true }
+  | .own _ (some _), _ | .own _ none, _ | .base _, _ => rfl
+/-- Whether one can wait for it: a state is waited for like what it is made of. -/
+def Res.waits (bases : List Res) : Res → Bool
+  | .base t => t.waits
+  | .own i _ => match bases[i]? with | some (.base t) => t.waits | _ => false
+
 theorem inbox_of_le {r : Res} {i : Nat} (h : r.le (.base (.inbox i)) = true) : r = .base (.inbox i) := by
   simpa [Res.le] using h
 

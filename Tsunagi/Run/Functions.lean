@@ -132,9 +132,9 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .receive i, (box, _), w => .stop (.receive box i) w fun data w => .done (.ok (w, (⟨(0 : Fin 1), box, data, ()⟩ : Did T (P.world.queues[i].receiving i))))
   | _, .receiveBy i, (box, deadline, _), w => .stop (.receiveBy box i deadline.ms) w fun data w => .done (.ok (w, P.world.queues[i].came i box data))
   | _, .when_ f slots, e, w => waits f slots e w
-  | _, .whenRead f slots kind _, (h, e), w => (ask (perform.watch w.epoll w.id h .readable)).bind fun
-    | .ok _ => .stop (.whenRead ⟨f, slots, e⟩) w fun x w => .done (.ok (w, match x with | some d => f.did kind { h with known := true } d | none => f.ready kind { h with known := true }))
-    | .error why => .done (.ok (w, f.failed kind h (.of why)))
+  | _, .whenRead f slots r _, (a, e), w => (ask (perform.watch w.epoll w.id (r.thing a) .readable)).bind fun
+    | .ok _ => .stop (.whenRead ⟨f, slots, e⟩) w fun x w => .done (.ok (w, match x with | some d => f.did r (r.known a) d | none => f.ready r (r.known a)))
+    | .error why => .done (.ok (w, f.failed r a (.of why)))
   | _, .spawn p plain, e, w =>
     let entry := (P.body p).entry
     .stop (.spawn ⟨p, entry.target, entry.fits.run e, .alone p plain⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[p].spawning))))

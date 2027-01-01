@@ -23,9 +23,12 @@ tsu part client (conn : connection) -> done
           | over => return done
         repeat
           after seconds=30
-          http.waitTold key=1
-            | over => return done
-            | told | timeout => continue
+          httpEnd.comes.orRead
+            | ok | err => http.breakOff; return done
+            | late => continue
+            | ready =>
+              http.heard
+                | over => return done
     answer_
     http.reply seconds=5
       | over => return done
@@ -40,7 +43,6 @@ tsu part stopper -> never
     | failed => exit status=9
   print text="asked\\n"
   tell key=7
-  https.retire
   http.drain seconds=3
     | late => lateText; print; exit status=3
   exit status=0

@@ -112,7 +112,8 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
     found := ⟨_, .when_ f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
   if name.endsWith ".orRead" then if let some f := named.whens.lookup (name.dropEnd ".orRead".length).toString then
     let slots : Slots W.cells f.cells := cells ▸ (← slotsIn named.cells f.cells)
-    found := (Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ⟨_, .whenRead f slots t can⟩ else none) ++ found
+    let all : List Res := Thing.names.map (fun (_, t) => .base t) ++ W.states.zipIdx.map fun (s, i) => s.res i
+    found := (all.filterMap fun r => if can : r.waits W.bases = true then some ⟨_, .whenRead f slots r can⟩ else none) ++ found
   if let some i := named.index[name]? then
     if h : i < W.sigs.size then
       -- What never comes back is not asked of another thread. Called like this, it goes on where it is.
@@ -332,7 +333,7 @@ def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if !p.elsewhere.isEmpty 
 def RawProg.stays (p : RawProg) : Array Bool := let l := p.spawned; (p.bodies.map fun b => (l.lookup b.name).getD false).toArray
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (whens : List (String × When T) := []) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.flatMap fun (n, f) => (n, f.sig) :: f.sig.orReads n)
+  let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.flatMap fun (n, f) => (n, f.sig) :: f.sig.orReads p.names.kept n)
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with

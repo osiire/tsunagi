@@ -82,8 +82,8 @@ tsu function noText -> ok (answer : http.Answer) := ok (.text "This is no text.\
 tsu function listening (request : http.Request) -> ok (answer : http.Answer, seen : nat) reads said :=
   let seen := ((request.header "last-event-id").bind (·.toNat?)).getD said.count
   ok { type := "text/event-stream", headers := [("Cache-Control", "no-cache")], body := http.quietEvent } (min seen said.count)
-tsu function news (seen : nat) -> some (data : bytes, seen : nat) | none reads said :=
-  if seen ≥ said.count then none else
+tsu updateWhenBy news (seen : nat) -> some (data : bytes, seen : nat) | over reads said, httpEnd.ending :=
+  if ending then over else if seen ≥ said.count then wait else
   let first := max seen (said.count - said.last.size)
   some (http.event (said.last[first - (said.count - said.last.size)]!) (id := toString (first + 1))) (first + 1)
 tsu function quiet -> ok (data : bytes) := ok http.quietEvent
@@ -94,13 +94,14 @@ tsu part events (conn : http.owing, request : http.Request) -> over
   http.replyStream seconds=5
     | over => return over
   repeat
-    news
-      | none =>
-        after seconds=2
-        http.waitTold key=1
-          | told => continue
+    after seconds=2
+    news.orRead
+      | over | err => http.breakOff; return over
+      | ready =>
+        http.heard
           | over => return over
-          | timeout => quiet
+        continue
+      | late => quiet
     http.more seconds=5
       | tooMuch => http.breakOff; return over
       | failed => return over
@@ -132,7 +133,6 @@ tsu main
           | over => finish
         keep
           | noText => noText
-          | ok => tell key=1
       | large => large
       | small => small
       | echo =>

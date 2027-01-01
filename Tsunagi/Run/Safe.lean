@@ -473,14 +473,30 @@ theorem Shared.run_safe (all : Shared P) (f : Fn T) (slots : Slots P.world.cells
   | some => exact ⟨rfl, fun _ _ e => by cases e; exact h _ rfl, fun _ => h _ rfl⟩
 
 /-- What comes back from a wait for both is what was there, and what the cells gave. -/
-theorem Did.beside_all {needs : Ctx} {kind : Thing} {more : List (String × Ctx)} {h : Handle} {φ : Res → Handle → Prop} : (outs : List (String × Ctx)) → (i : Fin outs.length) → (e : Env T (outs.get i).2) →
-    ((Did.beside (needs := needs) (kind := kind) (more := more) h outs i e).env.all φ ↔ φ (.base kind) h ∧ e.all φ)
+theorem Did.beside_all {needs : Ctx} {r : Res} {more : List (String × Ctx)} {a : r.den T} {φ : Res → Handle → Prop} : (outs : List (String × Ctx)) → (i : Fin outs.length) → (e : Env T (outs.get i).2) →
+    ((Did.beside (needs := needs) (r := r) (more := more) a outs i e).env.all φ ↔ φ r (r.thing a) ∧ e.all φ)
   | _ :: _, ⟨0, _⟩, _ => .rfl
   | _ :: outs, ⟨i + 1, p⟩, e => Did.beside_all outs ⟨i, Nat.lt_of_succ_lt_succ p⟩ e
-theorem Did.beside_fds {needs : Ctx} {kind : Thing} {more : List (String × Ctx)} {h : Handle} : (outs : List (String × Ctx)) → (i : Fin outs.length) → (e : Env T (outs.get i).2) →
-    (Did.beside (needs := needs) (kind := kind) (more := more) h outs i e).env.fds = h.fd :: e.fds
+theorem Did.beside_fds {needs : Ctx} {r : Res} {more : List (String × Ctx)} {a : r.den T} : (outs : List (String × Ctx)) → (i : Fin outs.length) → (e : Env T (outs.get i).2) →
+    (Did.beside (needs := needs) (r := r) (more := more) a outs i e).env.fds = (r.thing a).fd :: e.fds
   | _ :: _, ⟨0, _⟩, _ => rfl
   | _ :: outs, ⟨i + 1, p⟩, e => Did.beside_fds outs ⟨i, Nat.lt_of_succ_lt_succ p⟩ e
+theorem Res.waits_watchable {bases : List Res} {r : Res} (c : r.waits bases = Bool.true) {o : Open} (h : r.true bases o = Bool.true) : o.phase.watchable = Bool.true := by
+  cases r with
+  | base t => exact Thing.watchable_of c h
+  | own i v =>
+    simp only [Res.waits] at c; simp only [Res.true] at h
+    split at c
+    · next q => rw [q] at h; exact Thing.watchable_of c h
+    · cases c
+theorem Res.true_watched {bases : List Res} {r : Res} {o : Open} (h : r.true bases o = Bool.true) : r.true bases { o with watched := Bool.true } = Bool.true := by
+  cases r with
+  | base t => exact tr_watched h
+  | own i v =>
+    simp only [Res.true] at h ⊢
+    split at h
+    · exact tr_watched h
+    · cases h
 theorem Did.past_all {needs : Ctx} {c : String × Ty} {more : List (String × Ctx)} {φ : Res → Handle → Prop} (d : Did T ⟨needs, more⟩) : (outs : List (String × Ctx)) → ((d.past (c := c) outs).env.all φ ↔ d.env.all φ)
   | [] => .rfl
   | _ :: outs => Did.past_all d outs
@@ -582,37 +598,38 @@ theorem At.node_safe {k : Kernel} {epoll : UInt32} {eo : Open} (he : k epoll = s
     have := p.2 _ (List.get_mem f.sig.outs d.outcome)
     have c := comes d (fun _ _ => rfl) (Env.all_noRes this _)
     rw [Env.fds_noRes this] at c; rw [none_]; exact c
-  | whenRead f slots kind can =>
+  | whenRead f slots res can =>
     have p := f.plain
     simp only [Sig.plain, Bool.and_eq_true, List.all_eq_true] at p
-    obtain ⟨h', e⟩ := e
+    obtain ⟨a', e⟩ := e
     have whole_ := h
     obtain ⟨⟨o', ho, tr, w⟩, _⟩ := h
-    have mine : Env.fds (Γ := (Sig.orRead f.sig kind).needs) ((h', e) : Env T (Sig.orRead f.sig kind).needs) = [h'.fd] := congrArg (h'.fd :: ·) (Env.fds_noRes p.1 _)
+    have mine : Env.fds (Γ := (Sig.orRead f.sig res).needs) ((a', e) : Env T (Sig.orRead f.sig res).needs) = [(res.thing a').fd] := congrArg ((res.thing a').fd :: ·) (Env.fds_noRes p.1 _)
     have plain (d : Did T f.sig) : d.env.fds = [] ∧ ∀ k', d.env.all (Holds P.bases k') :=
       have := p.2 _ (List.get_mem f.sig.outs d.outcome); ⟨Env.fds_noRes this _, fun _ => Env.all_noRes this _⟩
-    have ho : k h'.fd = some o' := ho
-    simp only [Res.true] at tr
+    have ho : k (res.thing a').fd = some o' := ho
     simp only [At.turn.node, Talk.safe_bind, perform.watch, Call.safe_ask]
-    refine ⟨watchable he ep ho w.1 (Thing.watchable_of can tr), fun r k' x => ?_, fun why => .inl ⟨rfl, goes _ ?_⟩⟩
+    refine ⟨watchable he ep ho w.1 (Res.waits_watchable can tr), fun r k' x => ?_, fun why => .inl ⟨rfl, goes _ ?_⟩⟩
     · simp only [after.eq_def, change_at ho, watches] at x
       cases x
-      have c := Changed.one k h'.fd (some { o' with watched := true })
+      have c := Changed.one k (res.thing a').fd (some { o' with watched := true })
       rw [← mine] at c
-      have keep : ∀ fd ∈ rest.fds ++ stack.fds, k.set h'.fd (some { o' with watched := true }) fd = k fd := fun fd m =>
+      have keep : ∀ fd ∈ rest.fds ++ stack.fds, k.set (res.thing a').fd (some { o' with watched := true }) fd = k fd := fun fd m =>
         have := c.apart once there fd m; c.others fd this.1 this.2
-      have now : Holds P.bases (k.set h'.fd (some { o' with watched := true })) (.base kind) { h' with known := true } := ⟨_, Kernel.set_same .., tr_watched tr, rfl, w.2⟩
+      have now : Holds P.bases (k.set (res.thing a').fd (some { o' with watched := true })) res (res.thing (res.known a')) := by
+        rw [Res.thing_known]; exact ⟨_, Kernel.set_same .., Res.true_watched tr, rfl, w.2⟩
+      have same_ : (res.thing (res.known a')).fd = (res.thing a').fd := by rw [Res.thing_known]
       refine .inl ⟨rfl, ⟨c.frame once there, fun fd m => ?_⟩, fun d => ?_, fun _ q => ?_, fun _ q => (nomatch q)⟩
       · rcases List.mem_append.1 m with m | m
         · rw [mine] at m; rw [List.mem_singleton.1 m, Kernel.set_same]; exact nofun
         · rw [keep fd m]; exact there fd m
-      · have g := comes (f.did kind { h' with known := true } d) keep ((Did.beside_all ..).2 ⟨now, (plain d).2 _⟩)
+      · have g := comes (f.did res (res.known a') d) keep ((Did.beside_all ..).2 ⟨now, (plain d).2 _⟩)
         refine ⟨g.1, g.2.trans (.append_right _ (.of_eq ?_))⟩
-        rw [mine]; exact (Did.beside_fds ..).trans (congrArg _ (plain d).1)
+        rw [mine]; rw [show (f.did res (res.known a') d).env.fds = _ from Did.beside_fds .., (plain d).1, same_]
       · cases q
-        have g := comes (f.ready kind { h' with known := true }) keep ((Did.past_all ..).2 ⟨now, trivial⟩)
+        have g := comes (f.ready res (res.known a')) keep ((Did.past_all ..).2 ⟨now, trivial⟩)
         refine ⟨g.1, g.2.trans (.append_right _ (.of_eq ?_))⟩
-        rw [mine]; exact Did.past_fds ..
+        rw [mine, ← same_]; exact Did.past_fds ..
     · exact good_same fine ((Did.past_fds ..).trans mine.symm) ((Did.past_all ..).2 ⟨whole_.1, trivial⟩)
   | call callee =>
     refine .inl ⟨rfl, ⟨Fits.all Holds.mono _ _ h, r, st⟩, ?_⟩

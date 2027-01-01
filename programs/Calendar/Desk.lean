@@ -27,14 +27,14 @@ tsu cell visits : nat := 0
 def names (all : Visitors) (key : String) : String := json.Value.line (.list ((((all.filter (·.key == key)).reverse.map (·.name)).take 100).map .text))
 tsu function enter (key : text, name : text) -> ok (visitor : nat) writes visitors, visits := ok visits (⟨visits, key, name⟩ :: visitors) (visits + 1)
 tsu function leave (visitor : nat) -> ok writes visitors := ok (visitors.filter (·.number != visitor))
-/-- what a browser has to hear that knows all up to change `seen`, and that `shown` are here. To look and then to wait is safe: no other task runs in between -/
-tsu function news (key : text, seen : nat, shown : text) -> some (data : bytes, seen : nat, shown : text) | none | gone reads all, visitors :=
-  match all[key]? with
+/-- what a browser has to hear that knows all up to change `seen`, and that `shown` are here, as soon as there is something. `gone`: the calendar, or the server is to end -/
+tsu updateWhenBy news (key : text, seen : nat, shown : text) -> some (data : bytes, seen : nat, shown : text) | gone reads all, visitors, httpEnd.ending :=
+  if ending then gone else match all[key]? with
   | .none => gone
   | .some c =>
     let here := names visitors key
     let data := c.since seen ++ (if here == shown then .empty else http.event here "people")
-    if data.isEmpty then none else some data c.seq here
+    if data.isEmpty then wait else some data c.seq here
 end room
 
 /-! ## Who keeps them -/
@@ -60,7 +60,7 @@ tsu log notSaved error "changes could not be saved, and those who wanted them we
 tsu log rewritten info "the file .calendars was written anew" (bytes : nat)
 tsu log notRewritten warn "the file .calendars could not be written anew. The old one stays, and is right" (why : reason)
 
-/-! ## Who keeps them. Key 1: there are wishes. Key 2: there are outcomes. Key 3: there is something new to see. -/
+/-! ## Who keeps them -/
 
 tsu function restore (data : bytes) -> ok (size : nat, cut : bytes) | bad writes room.all :=
   match calendar.readFile data with
@@ -72,9 +72,9 @@ tsu function whole (file : bytes, since : bytes) -> ok (file : bytes) := ok (fil
 tsu function empty -> ok (data : bytes) := ok calendar.firstRecord
 tsu function isOpen -> ok writes isRead := ok 1
 tsu function anyCut (cut : bytes) -> yes | no := if cut.isEmpty then no else yes
-/-- `quiet`: nothing changes -/
-tsu function gathered (size : nat) -> some (new : room.All, bytes : bytes, outcomes : Outcomes, longer : nat) | quiet (outcomes : Outcomes) | none reads room.all writes wishes :=
-  if wishes.isEmpty then none [] else
+/-- all wishes that are there, as soon as there is one. `quiet`: nothing changes -/
+tsu updateWhenBy gathered (size : nat) -> some (new : room.All, bytes : bytes, outcomes : Outcomes, longer : nat) | quiet (outcomes : Outcomes) of wishes reads room.all :=
+  if wishes.isEmpty then wait else
   let (new, bytes, outcomes) := calendar.All.work all wishes.reverse
   if bytes.isEmpty then quiet outcomes [] else some new bytes outcomes (size + bytes.size) []
 tsu function same (outcomes : Outcomes) -> ok writes answers := ok (answers.insertMany outcomes)
@@ -116,17 +116,12 @@ tsu function howMany -> ok (calendars : nat) reads room.all := ok all.size
 tsu part step (size : nat, deadline : time) -> ok (size : nat, bytes : bytes) | idle
   repeat
     gathered
-      | none =>
-        waitTold key=1
-          | told => continue
-          | timeout => return idle
-      | quiet => same; tell key=2; continue
+      | late => return idle
+      | quiet => same; continue
     append place=size
-      | failed => notSaved; refuse; tell key=2; continue
+      | failed => notSaved; refuse; continue
     accept
     grown
-    tell key=2
-    tell key=3
     return ok
 
 /-- the only task that writes. It ends only if it cannot begin -/
@@ -155,7 +150,6 @@ tsu part keep -> failed (why : text)
   opened bytes=size
   justOpened
   isOpen
-  tell key=2
   repeat
     after seconds=3600
     step
@@ -183,32 +177,18 @@ tsu part keep -> failed (why : text)
     rewritten bytes=size
 
 /-- waits until all is read -/
-tsu function ready -> yes | no reads isRead := if isRead == 1 then yes else no
-tsu part waitOpen -> ok
-  repeat
-    ready
-      | yes => return ok
-      | no =>
-        after seconds=60
-        waitTold key=2
-          | told | timeout => continue
+tsu updateWhen waitOpen -> ok reads isRead := if isRead == 1 then ok else wait
 
 /-! ## Who asks -/
 
 tsu function put (wish : Wish) -> ok (ticket : nat) writes wishes, tickets := ok tickets ((tickets, wish) :: wishes) (tickets + 1)
-tsu function taken (ticket : nat) -> yes (outcome : Outcome) | no writes answers :=
-  match answers[ticket]? with | some o => yes o (answers.erase ticket) | none => no answers
+tsu updateWhen taken (ticket : nat) -> ok (outcome : Outcome) of answers :=
+  match answers[ticket]? with | some o => ok o (answers.erase ticket) | none => wait
 /-- what became of a wish. If it is `.done`, it is on the disk -/
 tsu part settle (wish : Wish) -> ok (outcome : Outcome)
   put
-  tell key=1
-  repeat
-    taken
-      | yes => return ok
-      | no =>
-        after seconds=60
-        waitTold key=2
-          | told | timeout => continue
+  taken
+  return ok
 
 /-- a calendar. `failed` never happens here -/
 tsu function known (key : text) -> yes (kept : room.Calendar) | no | failed (answer : http.Answer) reads room.all := match all[key]? with | some c => yes c | none => no

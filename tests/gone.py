@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""gone.py PORT [tls]: `http.waitTold`, which waits in the middle of an answer. A client that goes is noticed at once, and what a client asks for early is not lost."""
+"""gone.py PORT [tls]: an `orRead` in the middle of an answer, and `http.heard`. A client that goes is noticed at once, and what a client asks for early is not lost."""
 import build, os, re, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 PORT = int(sys.argv[1]); TLS = "tls" in sys.argv[2:]; failed = 0
 # Each answer waits for 1.5 seconds, or until somebody asks for /tell. What became of it goes to stderr.
 PROGRAM = '''tsu function kind (request : http.Request) -> wait (name : text) | tell (answer : http.Answer) :=
   if request.path == "/tell" then tell (.text "told") else wait request.path
+tsu cell rounds_ : nat := 0
+tsu function rounds -> ok (round : nat) reads rounds_ := ok rounds_
+tsu update tellAll -> ok of rounds_ := ok (rounds_ + 1)
+tsu updateWhenBy told_ (round : nat) -> ok reads rounds_ := if rounds_ > round then ok else wait
 tsu function begun -> ok (answer : http.Answer) := ok (.text "begin ")
 tsu function line (name : text, what : text) -> ok (text : text) := ok s!"{name} {what}\\n"
 tsu function piece (what : text) -> ok (data : bytes) := ok what.toUTF8
@@ -15,10 +19,15 @@ tsu part waiting (conn : http.owing, name : text) -> next (conn : http.client) |
   http.replyStream seconds=2
     | over => return over
   afterMilliseconds milliseconds=1500
-  http.waitTold key=1
-    | over => line what="over"; print; return over
-    | told => wasTold
-    | timeout => wasLate
+  rounds
+  repeat
+    told_.orRead
+      | ok => wasTold; break
+      | late => wasLate; break
+      | err => http.breakOff; return over
+      | ready =>
+        http.heard
+          | over => line what="over"; print; return over
   line
   print
   piece
@@ -42,7 +51,7 @@ tsu main
         waiting
           | over => finish
         continue
-    tell key=1
+    tellAll
     http.reply seconds=2
       | over => finish
 ''' % PORT
@@ -99,12 +108,11 @@ with tempfile.TemporaryDirectory() as d:
         a = became("greedy"); check("too much of it ends the connection", a[0] == "over" and time.time() - t < 1 and b"0\r\n" not in b, (a, b[-60:]))
         # The body of this one is never read, so what comes is no new request. It is told all the same.
         s = connect(); s.sendall(ask("body", b"Content-Length: 30000\r\n", b"POST")); until(s, b"begin "); s.sendall(b"y" * 15000); time.sleep(.2); check("a body that nobody reads", "/body" not in said, said.get("/body")); t = connect(); t.sendall(ask("tell")); until(t, b"told"); a = became("body"); check("and its client is told", a[0] == "told" and a[1] < .1, a)
-        # Nor is it gathered in memory: Linux takes a part, and then the client has to wait.
-        s = connect(); s.sendall(ask("large", b"Content-Length: 60000000\r\n", b"POST")); until(s, b"begin "); s.settimeout(.5); sent = 0
-        try:
-            while sent < 50000000: s.sendall(b"y" * 1000000); sent += 1000000
-        except OSError: pass
-        check("a large body that nobody reads stays with the client", sent < 8000000, sent); s.close()
+        # Nor is it gathered in memory: it is read and thrown away, and then the client is told like all others.
+        def mb(): return int([l for l in open(f"/proc/{p.pid}/status") if "VmRSS" in l][0].split()[1]) // 1024
+        s = connect(); s.sendall(ask("large", b"Content-Length: 60000000\r\n", b"POST")); until(s, b"begin "); s.settimeout(5); first = mb(); most = 0
+        for _ in range(50): s.sendall(b"y" * 1000000); most = max(most, mb())
+        b = until(s, b"0\r\n\r\n"); check("a large body that nobody reads is thrown away", most - first < 20 and b"timeout" in b, (first, most, b[-60:])); s.close()
         def ticks(): return sum(map(int, open(f"/proc/{p.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
         s = begin("quiet"); s.sendall(b"G"); n = ticks(); time.sleep(1); n = ticks() - n; check("to wait costs nothing, also when something has come", n <= 3, n)
         check("it goes on", p.poll() is None)

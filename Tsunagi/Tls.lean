@@ -245,6 +245,15 @@ tsu part receiveBy (conn : served, most : nat, deadline : time) -> got (conn : s
       | timeout => return late
       | err => return failed
 
+/-- what is there now, at most `most` bytes, without waiting; `again`: nothing. It is for after a wait, such as the `ready` of an `orRead` -/
+tsu part receiveNow (conn : served, most : nat) -> got (conn : served, data : bytes) | again (conn : served) | eof (conn : served) | failed (conn : handle, why : reason)
+  receive
+    | again => return again
+    | eof => return eof
+    | cut => brokenOff; return failed
+    | err => return failed
+  return got
+
 /-- the next piece, or `told` if a task says `tell` with this key first: see `net.receiveOrTold` -/
 tsu part receiveOrTold (conn : served, most : nat, key : nat, deadline : time) -> got (conn : served, data : bytes) | told (conn : served) | eof (conn : served) | late (conn : served) | failed (conn : handle, why : reason)
   repeat

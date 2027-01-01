@@ -92,6 +92,14 @@ tsu part receiveBy (conn : connection, most : nat, deadline : time) -> got (conn
       | timeout => return late
       | err => return failed
 
+/-- what is there now, at most `most` bytes, without waiting; `again`: nothing. It is for after a wait, such as the `ready` of an `orRead` -/
+tsu part receiveNow (conn : connection, most : nat) -> got (conn : connection, data : bytes) | again (conn : connection) | eof (conn : connection) | failed (conn : handle, why : reason)
+  receive
+    | again => return again
+    | eof => return eof
+    | err => return failed
+  return got
+
 /-- the next piece, or `told` if a task says `tell` with this key first. Between the look at what is there and the wait no other task runs. So look at the cells first, then call this, and no word is missed -/
 tsu part receiveOrTold (conn : connection, most : nat, key : nat, deadline : time) -> got (conn : connection, data : bytes) | told (conn : connection) | eof (conn : connection) | late (conn : connection) | failed (conn : handle, why : reason)
   repeat

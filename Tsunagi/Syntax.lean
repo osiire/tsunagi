@@ -79,7 +79,7 @@ def fnSigs (names : Names) (l : List Item) : Except String Sigs := (·.flatten) 
       | .plain | .waits false => ⟨needs, outs⟩
       | .within _ => ⟨needs, outs ++ [("tooLong", [])]⟩
       | .waits true => ⟨needs ++ [("deadline", .val .time)], outs ++ [("late", [])]⟩
-    return (n, sig) :: if manner.waits? then sig.orReads n else []
+    return (n, sig) :: if manner.waits? then sig.orReads names.kept n else []
   | _ => pure []
 def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
   | .part n needs exits entry nodes apart =>

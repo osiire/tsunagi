@@ -61,6 +61,9 @@ structure Names where
   queues : List RawQueue := []
   deriving BEq, Repr, Inhabited
 
+/-- What the states are made of, and the values in them. -/
+def Names.kept (names : Names) : List (Res × Option Val) := names.states.map fun s => (s.base, s.field.map (·.2))
+
 structure RawProg where
   names : Names := {}
   bodies : List RawBody := []

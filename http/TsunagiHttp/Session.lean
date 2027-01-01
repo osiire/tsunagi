@@ -7,6 +7,16 @@ What is wrong with a request is answered here, and `over` always means that the 
 
 @[expose] public section
 
+/-! Whether the server is to end. It is one for `http` and `https`, so it stands outside of both. -/
+namespace Tsunagi.httpEnd
+/-- From `http.drain` on. An `updateWhen` of the program in which a browser listens without an end reads this too, and has an outcome for it: else `drain` waits for that browser in vain -/
+tsu cell ending : Bool := false
+tsu update begin -> ok of ending := ok true
+tsu function isNear -> yes | no reads ending := if ending then yes else no
+/-- waits until it is so -/
+tsu updateWhenBy comes -> ok reads ending := if ending then ok else wait
+end Tsunagi.httpEnd
+
 namespace Tsunagi.http
 
 /-- What a client has sent already, and how many answers it had. -/
@@ -33,42 +43,17 @@ tsu function limitIdle (most : nat) -> ok writes mostIdle := ok most
 tsu function goIdle -> ok | full reads mostIdle writes idleClients := if idleClients < mostIdle then ok (idleClients + 1) else full idleClients
 tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
 
-/-! ## The end of a server
+/-! ## The end of a server -/
 
-Whoever waits must hear that the server is to end: clients without a request with a key of ours, and those who listen with the key of the program. -/
-
-/-- How many wait with a key in `waitTold`. -/
-abbrev Listening := Std.HashMap Nat Nat
-abbrev Keys := List Nat
-tsu cell ending : Bool := false
-tsu cell listening : Listening := ∅
-/-- A number that no program is likely to take for a key of its own. -/
-def endKey : Nat := 2 ^ 48 + 80
-tsu function stays -> yes (key : nat) | no reads ending := if ending then no else yes endKey
-tsu function listens (key : nat) -> ok | no reads ending writes listening :=
-  if ending then no listening else ok (listening.insert key (listening.getD key 0 + 1))
-tsu function listensNoMore (key : nat) -> ok writes listening :=
-  let n := listening.getD key 0
-  ok (if n ≤ 1 then listening.erase key else listening.insert key (n - 1))
 /-- a request that is there. `logged`: the access log wants to know. Both in one, as it is asked at each request -/
-tsu function lastOne (now : Exchange) -> ok (now : Exchange) | logged (now : Exchange) reads ending, log.state :=
+tsu function lastOne (now : Exchange) -> ok (now : Exchange) | logged (now : Exchange) reads httpEnd.ending, log.state :=
   let now := if ending then { now with stays := false } else now
   if httpLog.wantedIn state then logged now else ok now
-tsu function endNow -> ok (key : nat, keys : Keys) reads listening writes ending := ok endKey (listening.toList.map (·.1)) true
-tsu function nextKey (keys : Keys) -> yes (key : nat, keys : Keys) | none := match keys with | k :: l => yes k l | [] => none
 tsu function anybody (tasks : nat) -> yes | no := if tasks == 0 then no else yes
 
-/-- From now on no client stays: whoever has no request is let go, who listens in `waitTold` is cut off, and all others get their answer and nothing more. `drain` does this too, and waits. Who has both `http` and `https` says this for one and `drain` for the other -/
-tsu part retire -> ok
-  endNow
-  tell
-  repeat
-    nextKey
-      | none => return ok
-    tell
-/-- ends well, for example after SIGTERM: `retire`, and then it waits until all tasks that began with a connection are over, or for `seconds`. Meanwhile nobody new should come: see `serveOrTold`. After it the program can `exit`. `late`: so many `tasks` are still there. Do not call it from such a task, as that would wait for itself -/
+/-- ends well, for example after SIGTERM: from now on `httpEnd.ending` is true, for `https` too. Who has no request is let go, and all others get their answer and nothing more. Then it waits until all tasks that began with a connection are over, or for `seconds`. Meanwhile nobody new should come: see `serveOrTold`. After it the program can `exit`. `late`: so many `tasks` are still there. Who waits in an answer without an end must hear of it: see `httpEnd.ending`. Do not call it from such a task, as that would wait for itself -/
 tsu part drain (seconds : nat) -> done | late (tasks : nat)
-  retire
+  httpEnd.begin
   after
   repeat
     serving
@@ -79,7 +64,7 @@ tsu part drain (seconds : nat) -> done | late (tasks : nat)
     afterMilliseconds milliseconds=20 deadline=soon
     sleepUntil deadline=soon
 
-/-- waits until the program is asked to end, by Ctrl-C or SIGTERM. This is for a task of its own (`split`), at the beginning of the program -/
+/-- waits until the program is asked to end, by Ctrl-C or SIGTERM. This is for a task of its own, at the beginning of the program -/
 tsu part untilStopped -> stop | failed (why : reason)
   openSignals
     | err => return failed
@@ -262,8 +247,8 @@ tsu part sayNo (conn : connection, answer : Answer, now : Exchange) -> done
 /-- the first piece of a request. A client that has just come may have sent it already, so at the end of the server it has one more second. `idle`: it has had an answer, and nothing of its own can get lost -/
 tsu part firstPiece (conn : connection, deadline : time, idle : Bool) -> got (conn : connection, rest : bytes) | over
   repeat
-    stays
-      | no =>
+    httpEnd.isNear
+      | yes =>
         isIdle
           | yes => net.close; return over
         after seconds=1
@@ -271,11 +256,15 @@ tsu part firstPiece (conn : connection, deadline : time, idle : Bool) -> got (co
           | eof | late => net.close; return over
           | failed => close it=conn; return over
         return got
-    net.receiveOrTold most=16384 data=rest
-      | told => continue
-      | eof | late => net.close; return over
+    net.receiveNow most=16384 data=rest
+      | got => return got
+      | eof => net.close; return over
       | failed => close it=conn; return over
-    return got
+      | again =>
+    httpEnd.comes.orRead
+      | ok | ready => continue
+      | late => net.close; return over
+      | err => close it=conn; return over
 
 /-- the next request. A client that has had an answer may be silent for `idle` seconds. Once it begins, `seconds` are for the whole head, as for its first request. The body is still to come: see `takeBody`. `over`: the client has gone or was silent, or its request made no sense, which it was told; and the connection is closed. `status` is what it was told, such as 400, 408 or 431, or 0 if it was told nothing. `wasRefused` asks for that -/
 tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : owing, request : Request) | over (status : nat)
@@ -421,13 +410,10 @@ def event (data : String) (name id : String := "") : ByteArray :=
 /-- Says nothing. Now and then something has to be sent, or nobody sees that a browser has gone. -/
 def quietEvent : ByteArray := ":\n\n".toUTF8
 
-/-- whether all of the request is here, so that what still comes is something new -/
-tsu function allHere (out : Out) -> yes | no := if out.now.nextOne.isSome then yes else no
-/-- keeps what the client asks for already, before it has all of this answer -/
+/-- keeps what the client asks for already, before it has all of this answer. What is left of the body of its request is thrown away -/
 tsu function early (out : Out, data : bytes) -> ok (out : Out) | tooMuch :=
-  let now := { out.now with rest := out.now.rest ++ data }
-  let next := now.nextOne
-  if next.any (·.size > longestHead) then tooMuch else ok { out with now, next := if out.next.isSome then next else none }
+  let now := { out.now with rest := out.now.rest ++ data }.pastBody
+  if now.rest.size > longestHead then tooMuch else ok { out with now, next := if out.next.isSome then now.nextOne else none }
 /-- closes in the middle of an answer that cannot be brought to its end. A client can see that something is missing, but not one with HTTP/1.0 -/
 tsu part breakOff (conn : sending) -> done (sent : Sent)
   sending.open it=conn
@@ -436,31 +422,16 @@ tsu part breakOff (conn : sending) -> done (sent : Sent)
   httpLog.answeredOut
   return done
 
-/-- `waitTold`, but nobody hears yet that the server is to end -/
-tsu part waitTold_ (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
+/-- what to do in the middle of an answer when an `orRead` says `ready`. `ok`: the client has sent something, which is kept if it is its next request, and one can go on and wait again. `over`: it has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too -/
+tsu part heard (conn : sending) -> ok (conn : sending) | over (sent : Sent)
   sending.open it=conn
-  allHere
-    | no =>
-      Tsunagi.waitTold
-        | told => sending.make it=conn; return told
-        | timeout => sending.make it=conn; return timeout
-  repeat
-    net.receiveOrTold most=4096
-      | told => sending.make it=conn; return told
-      | late => sending.make it=conn; return timeout
-      | eof | failed => soFar; close it=conn; httpLog.answeredOut; return over
-    early
-      | tooMuch => soFar; close it=conn; httpLog.answeredOut; return over
-/-- waits in the middle of an answer until a task says `tell` with this key. `over`: the client has gone, which is noticed at once, and the connection is closed. A client that only says that it will ask nothing more counts as gone too. If the body of the request was not read (`takeBody`), it is noticed only with the next `more`. It is also `over` when the server is to end (`drain`): a browser that listens connects again by itself. As with `Tsunagi.waitTold`, first look at the cells and then wait -/
-tsu part waitTold (conn : sending, key : nat, deadline : time) -> told (conn : sending) | timeout (conn : sending) | over (sent : Sent)
-  listens
-    | no => breakOff; return over
-  -- Who is woken by the end of the server hears of it when it waits again.
-  waitTold_
-    | over => listensNoMore; return over
-    | timeout => listensNoMore; return timeout
-  listensNoMore
-  return told
+  net.receiveNow most=16384
+    | again => sending.make it=conn; return ok
+    | eof | failed => soFar; close it=conn; httpLog.answeredOut; return over
+  early
+    | tooMuch => soFar; close it=conn; httpLog.answeredOut; return over
+  sending.make it=conn
+  return ok
 
 /-! ## Files -/
 

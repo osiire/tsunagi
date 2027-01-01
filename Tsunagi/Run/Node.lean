@@ -227,11 +227,11 @@ where
     | _, .fn f slots, e, same, _ =>
       (all.run f slots e).bind fun (d, all) => .done (all, .go ((same ▸ d : Did T block.sig).go block rest stack))
     | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) none (some self))
-    | _, .whenRead f slots kind _, (h, e), same, _ => (perform.watch epoll id h .readable).bind fun
+    | _, .whenRead f slots r _, (a, e), same, _ => (perform.watch epoll id (r.thing a) .readable).bind fun
       -- First epoll and then the cells: so nothing is missed in between.
-      | .ok _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did kind { h with known := true } d : Did T block.sig).go block rest stack)
-          (some ((same ▸ f.ready kind { h with known := true } : Did T block.sig).go block rest stack)) none)
-      | .error why => .done (all, .go ((same ▸ f.failed kind h (.of why) : Did T block.sig).go block rest stack))
+      | .ok _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did r (r.known a) d : Did T block.sig).go block rest stack)
+          (some ((same ▸ f.ready r (r.known a) : Did T block.sig).go block rest stack)) none)
+      | .error why => .done (all, .go ((same ▸ f.failed r a (.of why) : Did T block.sig).go block rest stack))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)

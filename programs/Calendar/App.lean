@@ -72,14 +72,14 @@ tsu part listen (conn : http.owing, key : text, seen : nat) -> over
   http.replyStream seconds=10
     | over => return over
   repeat
-    room.news
-      | gone => http.breakOff; return over
-      | none =>
-        after seconds=15
-        http.waitTold key=3
-          | told => continue
+    after seconds=15
+    room.news.orRead
+      | gone | err => http.breakOff; return over
+      | ready =>
+        http.heard
           | over => return over
-          | timeout => quiet
+        continue
+      | late => quiet
     http.more seconds=10
       | tooMuch => http.breakOff; return over
       | failed => return over
@@ -87,10 +87,8 @@ tsu part listen (conn : http.owing, key : text, seen : nat) -> over
 /-- the same, and the others see that somebody is here -/
 tsu part events (conn : http.owing, key : text, name : text, seen : nat) -> over
   room.enter
-  tell key=3
   listen
   room.leave
-  tell key=3
   return over
 
 /-- the answer to a request -/
@@ -209,7 +207,6 @@ tsu part untilStopped -> never
     | failed => breakDown
   calendar.stops
   tell key=9
-  https.retire
   http.drain seconds=8
     | late => calendar.leaves
   -- What somebody was told is on the disk. So there is nothing to do but to write the log.

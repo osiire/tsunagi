@@ -32,7 +32,6 @@ tsu part untilStopped -> never
     | failed => reasonText text=why; giveUp
   memo.stops
   tell key=9
-  https.retire
   http.drain seconds=8
     | late => memo.leaves
   log.exit status=0

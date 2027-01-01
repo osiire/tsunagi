@@ -71,7 +71,7 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 | `http.replyFileAs` | the same with an `answer` that says which headers go with it: see below |
 | `http.replyPlace` | the same with a file anywhere, such as one that was uploaded |
 | `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
-| `http.waitTold` | waits in the middle of such an answer for a `tell`, and notices if the client goes |
+| `http.heard` | after `ready` of an `orRead` in the middle of such an answer: notices if the client has gone |
 | `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
 
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
@@ -157,7 +157,7 @@ tsu part client (conn : connection, context : log.Fields) -> done
     2026-12-27T14:43:12.123Z info  answered answered client="127.0.0.1:50312" path="/hello" status=200 bytes=171 whole=true milliseconds=0
 
 - `welcomeAs` takes a `log.Fields`, such as one with the address of the client. It is in the `context` of each request of this client, and a line that takes a `request` shows what is in there, and nothing else: what a client wrote can be secret. The program adds what may be seen, and that is gone with the next request.
-- `reply`, `replyFile` and `last` give `sent`, with `next` and with `over`: the `status` that the client really got (304 if it has the same already), the `bytes` with the head, and `whole`. So `over` with `whole=true` is a normal end. With `whole=false` the client went before it had all, and a piece that was on its way then is not in `bytes`. An answer from `reply` that is not long and packed is one piece. `more`, `replyStream` and `waitTold` have it where they end the connection, and `breakOff` too.
+- `reply`, `replyFile` and `last` give `sent`, with `next` and with `over`: the `status` that the client really got (304 if it has the same already), the `bytes` with the head, and `whole`. So `over` with `whole=true` is a normal end. With `whole=false` the client went before it had all, and a piece that was on its way then is not in `bytes`. An answer from `reply` that is not long and packed is one piece. `more`, `replyStream` and `heard` have it where they end the connection, and `breakOff` too.
 - `nextRequest` and `takeBody` give a `status` with `over`: what the client was told (400, 408, 413, 431 and so on), or 0 if it has gone or was silent. `http.wasRefused` asks for that.
 - With `over`, the connection is closed already, and `elapsed` has the time for that in it. Over TLS that can be ten seconds, if the client reads nothing.
 
@@ -344,9 +344,9 @@ When a program is replaced by a new one, nobody should lose an answer:
         | err => close it=socket; exit status=1
 
 - `http.untilStopped` waits for SIGTERM or Ctrl-C. `tell` with the key of `serveOrTold` closes the door: the key is a number of your choice.
-- `http.drain` lets those go who have no request, and those who listen in `http.waitTold`, which is `over` then. A browser with an `EventSource` connects again by itself. All others get their answer. Who has connected and asked nothing yet has one more second.
+- `http.drain` lets those go who have no request, and makes `httpEnd.ending` true, which browsers that listen must hear of: see below. All others get their answer. Who has connected and asked nothing yet has one more second.
 - `late` comes after `seconds`, with how many `tasks` are still there. Docker kills ten seconds after SIGTERM, if nobody has told it otherwise, and systemd after 90. So take less.
-- With `http` and `https` in one program, say `https.retire` and then `http.drain`.
+- With `http` and `https` in one program, `http.drain` is for both.
 - `main` must not `finish` at `told`: the program would be over at once, with all who wait for an answer.
 - A program with a log ends with `log.exit`, in `ending`, as in `../programs/Staff/Main.lean`.
 - Who connects in the moment in which the door closes can be cut off. Only a balancer that sends nobody any more before it stops the program can prevent that.
@@ -389,18 +389,26 @@ Linux then gives each new connection to one of them, and it stays there. They mu
     http.replyStream seconds=5
       | over => return over
     repeat
-      news
-        | none =>
-          after seconds=15
-          http.waitTold key=1
-            | told => continue
+      after seconds=15
+      news.orRead
+        | over | err => http.breakOff; return over
+        | ready =>
+          http.heard
             | over => return over
-            | timeout => quiet
+          continue
+        | late => quiet
       http.more seconds=5
         | tooMuch => http.breakOff; return over
         | failed => return over
 
-`news` is a function of the program that looks into a cell. Whoever puts something there says `tell key=1`. `http.waitTold` also ends if the browser goes, at once: then it is `over`, and its place in `serve` is free again. `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. What a client asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. If the request has a body, take it first (`takeBody`): otherwise it is not noticed that the client goes. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web/Main.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
+`news` is a `tsu updateWhenBy` of the program, which waits until its cells have something new. Nobody has to wake it:
+
+    tsu updateWhenBy news (seen : nat) -> some (data : bytes, seen : nat) | over reads said, httpEnd.ending :=
+      if ending then over else if seen ≥ said.count then wait else ...
+
+- **Read `httpEnd.ending` in it too**, and let the browser go then. Otherwise `http.drain` waits for it until its time is over. A browser with an `EventSource` connects again by itself. It is one cell for `http` and `https`.
+- `ready` says that something came from the browser. `http.heard` looks: it is `over` if the browser has gone, which is noticed at once, and then its place in `serve` is free again. Otherwise go on and wait again. What the browser asks for early, in the middle of an answer, is kept for `nextRequest`, up to 16 KB. What is left of the body of its request is thrown away.
+- `quiet` gives `http.quietEvent`, which means nothing. It is for computers that vanish without a word, since only what is sent shows that. With `id`, a browser that was cut off says in `Last-Event-ID` what it has heard last. `../programs/Web/Main.lean` has all of it. Each browser holds one of the places of `serve`, so allow enough of them.
 
 ## One request for each connection
 

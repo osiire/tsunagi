@@ -320,6 +320,16 @@ def Exchange.nextOne (now : Exchange) : Option ByteArray :=
   | .got _ .whole at_ => some (now.rest.extract at_ now.rest.size)
   | _ => none
 
+/-- Without what is there of the body. Nobody knows where a body ends that makes no sense, so then all is thrown away. -/
+def Exchange.pastBody (now : Exchange) : Exchange := go (now.rest.size + 2) now
+where
+  go : Nat → Exchange → Exchange
+    | 0, now => now
+    | n + 1, now => match now.step with
+      | .got _ body i => go n { now with body, rest := now.rest.extract i now.rest.size }
+      | .whole i => { now with body := .whole, rest := now.rest.extract i now.rest.size }
+      | .more body i => { now with body, rest := now.rest.extract i now.rest.size }
+      | .bad => { now with body := .lost, rest := .empty }
 /-- Whether something of the client may still be on its way. To close then would break the connection off, and the answer could get lost. -/
 def Exchange.unfinished (now : Exchange) : Bool := !(now.body matches .unread) && (match now.nextOne with | some rest => !rest.isEmpty | none => true)
 def Exchange.head (now : Exchange) : Bool := now.request.method == "HEAD"
