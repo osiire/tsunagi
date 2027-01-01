@@ -64,3 +64,8 @@ name = "JStoreOld"
 name = "JStoreNew"
 [[lean_lib]]
 name = "JMeasured"
+[[lean_lib]]
+name = "ThrProg"
+[[lean_exe]]
+name = "thrtoday"
+root = "ThrProg"

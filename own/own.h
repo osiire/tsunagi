@@ -6,6 +6,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+// With one thread none of what follows here costs anything.
+#ifndef THREADS
+#define THREADS 1
+#endif
+#if THREADS > 1
+#include <pthread.h>
+#define OWN __thread
+#define LOOK(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
+#define TELL(x, v) __atomic_store_n(&(x), v, __ATOMIC_RELEASE)
+#define COUNTED(x, k) __atomic_fetch_add(&(x), k, __ATOMIC_RELAXED)
+#else
+#define OWN
+#define LOOK(x) (x)
+#define TELL(x, v) ((x) = (v))
+#define COUNTED(x, k) ((x) += (k))
+#endif
 typedef uint64_t V;                       // a small number (n << 1 | 1), or where something lies
 typedef struct { uint32_t tag; uint16_t n, extra; V f[]; } Obj;
 typedef struct { uint64_t cap, used; uint8_t d[]; } Buf;
@@ -30,8 +46,8 @@ FNU __attribute__((noreturn, cold)) void stop(const char *why) { fprintf(stderr,
 /* The region. */
 typedef struct Chunk { struct Chunk *next; size_t size; uint8_t d[]; } Chunk;
 typedef struct { uint8_t *at, *end; Chunk *first, *now; } Region;
-static Region here, forever; static uint64_t chunks;
-FNU Chunk *chunk(size_t n) { size_t s = n > 1 << 20 ? n : 1 << 20; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; chunks++; return c; }
+static OWN Region here; static Region forever; static uint64_t chunks;
+FNU Chunk *chunk(size_t n) { size_t s = n > 1 << 20 ? n : 1 << 20; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; COUNTED(chunks, 1); return c; }
 FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
   Chunk *c = r->now ? r->now->next : r->first;
   if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; if (r->now) r->now->next = k; else r->first = k; c = k; }
@@ -39,19 +55,38 @@ FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
 }
 INL void *get(size_t n) { n = (n + 7) & ~(size_t)7; uint8_t *p = here.at; if (__builtin_expect((size_t)(here.end - p) < n, 0)) return more(&here, n); here.at = p + n; return p; }
 INL void again(void) { Chunk *c = here.first; if (c) { here.now = c; here.at = c->d; here.end = c->d + c->size; } }
-// What is worked out once stays. These may be inside of each other.
-static int staying; static Region kept; static uint8_t *forever0;
-FNU void *stay(void) { if (!forever0) { size_t n = (size_t)1 << 32; Chunk *c = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (c == MAP_FAILED) stop("no memory"); c->size = n - sizeof *c; forever.first = forever.now = c; forever0 = forever.at = c->d; forever.end = c->d + c->size; }
+// What is worked out once stays. These may be inside of each other. Who needs one that another thread is at waits for it.
+static OWN int staying; static OWN Region kept; static uint8_t *forever0;
+#if THREADS > 1
+static pthread_mutex_t once; static __attribute__((constructor)) void onceBegin(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&once, &a); }
+#define ONCE pthread_mutex_lock(&once);
+#define ONCE_END pthread_mutex_unlock(&once);
+#else
+#define ONCE
+#define ONCE_END
+#endif
+FNU void *stay(void) { ONCE if (!forever0) { size_t n = (size_t)1 << 32; Chunk *c = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (c == MAP_FAILED) stop("no memory"); c->size = n - sizeof *c; forever.first = forever.now = c; forever0 = forever.at = c->d; forever.end = c->d + c->size; }
   if (!staying++) { kept = here; here = forever; } return 0; }
-FNU void leave(void *o) { if (!--staying) { forever = here; here = kept; } }
+FNU void leave(void *o) { if (!--staying) { forever = here; here = kept; } ONCE_END }
 
 /* What the cells own. Each has a place of its own, and all of them lie side by side, so that one look at an address says whose it is. */
 #define SPACE ((size_t)1 << 36)
 static uint8_t *cells0; static size_t cellsSize; static uint64_t touched; static V **slots; static size_t nslots, mslots;
 INL int inCells(const void *p) { return (size_t)((const uint8_t *)p - cells0) < cellsSize; }
+static OWN int locked;   // whether this thread has the lock of the cells
+#if THREADS > 1
+// What others may see too is written behind only by who has its lock.
+INL int mayGrow(const void *b) { return inCells(b) ? locked : (size_t)((const uint8_t *)b - forever0) < ((size_t)1 << 32) ? staying : 1; }
+#else
+#define mayGrow(b) 1
+#endif
 #define WHOSE(p) ((size_t)((const uint8_t *)(p) - cells0) / SPACE)
 // Something was written in there. What it points to may lie in the region, and has to move when the function is done.
-FNU __attribute__((noinline)) void wroteCell(V *s) { touched |= 1ull << (WHOSE(s) & 63); if (*s & 1) return; if (nslots == mslots) { mslots = mslots ? 2 * mslots : 64; slots = realloc(slots, mslots * sizeof *slots); if (!slots) stop("no memory"); } slots[nslots++] = s; }
+FNU __attribute__((noinline)) void wroteCell(V *s) {
+#if defined CHECK && THREADS > 1
+  if (!locked) stop("a cell was changed without its lock");
+#endif
+  touched |= 1ull << (WHOSE(s) & 63); if (*s & 1) return; if (nslots == mslots) { mslots = mslots ? 2 * mslots : 64; slots = realloc(slots, mslots * sizeof *slots); if (!slots) stop("no memory"); } slots[nslots++] = s; }
 INL void wrote(V *s) { if (__builtin_expect(inCells(s), 0)) wroteCell(s); }
 
 INL V ctor(uint32_t tag, uint32_t n, uint32_t extra, const V *a) { Obj *o = get(8 + 8 * n + extra); o->tag = tag; o->n = n; o->extra = extra; for (uint32_t i = 0; i < n; i++) o->f[i] = a[i]; return (V)o; }
@@ -122,7 +157,7 @@ FNU Buf *buffer(uint64_t cap) { Buf *b = get(sizeof *b + cap); b->cap = cap; b->
 // Behind `o`. If `o` ends where its buffer is used up, nobody else can see what is behind, so it is written there.
 INL V behind(Bytes *o, const uint8_t *d, uint64_t n) {
   Buf *b = o->b; uint64_t s = o->size;
-  if (b && o->d + s == b->d + b->used && b->cap - b->used >= n) { memcpy(b->d + b->used, d, n); b->used += n; return view(o->d, s + n, b); }
+  if (b && mayGrow(b) && o->d + s == b->d + b->used && b->cap - b->used >= n) { memcpy(b->d + b->used, d, n); b->used += n; return view(o->d, s + n, b); }
   b = buffer(s + n < 48 ? 96 : 2 * (s + n)); memcpy(b->d, o->d, s); memcpy(b->d + s, d, n); b->used = s + n; return view(b->d, s + n, b);
 }
 INL V p_String_append(V a, V b) { return B(b)->size ? behind(B(a), B(b)->d, B(b)->size) : a; }
@@ -204,7 +239,7 @@ INL V p_Array_size(V t, V a) { return N(A(a)->size); }
 INL V p_Array_getInternal(V t, V a, V i, V h) { return A(a)->d[U(i)]; }
 INL V p_Array_push(V t, V a, V x) {
   Arr *o = A(a); VBuf *b = o->b; uint64_t s = o->size;
-  if (b && o->d + s == b->d + b->used && b->used < b->cap) { b->d[b->used] = x; wrote(&b->d[b->used++]); return arr(o->d, s + 1, b); }
+  if (b && mayGrow(b) && o->d + s == b->d + b->used && b->used < b->cap) { b->d[b->used] = x; wrote(&b->d[b->used++]); return arr(o->d, s + 1, b); }
   b = vbuffer(s < 4 ? 8 : 2 * s + 2); memcpy(b->d, o->d, 8 * s); b->d[s] = x; b->used = s + 1; return arr(b->d, s + 1, b);
 }
 INL V p_Array_pop(V t, V a) { return A(a)->size ? arr(A(a)->d, A(a)->size - 1, A(a)->b) : a; }
@@ -243,8 +278,8 @@ FNU V p_Array_replicate(V t, V n, V x) { VBuf *b = vbuffer(U(n)); for (uint64_t 
 // Nobody knows here whether others see this array too, so it is copied. With ownership in the types it would be changed in its place.
 static uint64_t copies;
 // For a function that wants it as its own, if somebody else may still have it.
-static uint64_t unasked; static int asked;
-FNU V copied(V x) { if (x & 1 || ((Obj *)x)->tag != LIST) return x; if (!asked && inCells(A(x)->d)) unasked++; uint64_t n = A(x)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(x)->d, 8 * n); b->used = n; copies += n; return arr(b->d, n, b); }
+static uint64_t unasked; static OWN int asked;
+FNU V copied(V x) { if (x & 1 || ((Obj *)x)->tag != LIST) return x; if (!asked && inCells(A(x)->d)) COUNTED(unasked, 1); uint64_t n = A(x)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(x)->d, 8 * n); b->used = n; COUNTED(copies, n); return arr(b->d, n, b); }
 FNU int hasArray(V x) {
   for (;;) {
     if (x & 1) return 0; Obj *o = (Obj *)x; if (o->tag == LIST) return 1; if (o->tag > 0xF0 || !o->n) return o->tag == 0xF5;
@@ -269,7 +304,7 @@ FNU V newDeep(V x) {
 // All arrays in there get a place of their own. What has none in it stays as it is.
 FNU V copiedDeep(V x) { return hasArray(x) ? newDeep(x) : x; }
 FNU Obj *again1(V x) { Obj *o = (Obj *)x; size_t s = 8 + 8 * o->n + o->extra; Obj *p = get(s); memcpy(p, o, s); return p; }
-FNU V p_Array_set(V t, V a, V i, V x, V h) { uint64_t n = A(a)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(a)->d, 8 * n); b->d[U(i)] = x; b->used = n; copies += n; return arr(b->d, n, b); }
+FNU V p_Array_set(V t, V a, V i, V x, V h) { uint64_t n = A(a)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(a)->d, 8 * n); b->d[U(i)] = x; b->used = n; COUNTED(copies, n); return arr(b->d, n, b); }
 INL V p_Array_set_b(V t, V a, V i, V x) { if (U(i) < A(a)->size) return p_Array_set(t, a, i, x, E); fprintf(stderr, "a place outside of an array\n"); return copied(a); }   // Who changes what comes out relies on its being a new one.
 INL V p_Array_uset(V t, V a, size_t i, V x, V h) { return p_Array_set(t, a, N(i), x, h); }
 INL V p_Array_uget(V t, V a, size_t i, V h) { return A(a)->d[i]; }
@@ -282,7 +317,7 @@ FNU V p_Thunk_get(V t, V x) { Obj *o = (Obj *)x; if (o->tag == 1) return o->f[0]
 #ifdef CHECK
 static uint64_t deaths;
 // The same places under a new head. Whoever still has the old head is stopped.
-FNU V handed(V old) { Arr *a = A(old); if (!staying && forever0 && (size_t)((uint8_t *)a->d - forever0) < ((size_t)1 << 32) && a->size) { fprintf(stderr, "own: a value that stays was changed in its place\n"); abort(); } V x = arr(a->d, a->size, a->b); a->tag = DEAD; deaths++; return x; }
+FNU V handed(V old) { Arr *a = A(old); if (!staying && forever0 && (size_t)((uint8_t *)a->d - forever0) < ((size_t)1 << 32) && a->size) { fprintf(stderr, "own: a value that stays was changed in its place\n"); abort(); } V x = arr(a->d, a->size, a->b); a->tag = DEAD; COUNTED(deaths, 1); return x; }
 #else
 #define handed(a) (a)
 #endif

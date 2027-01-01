@@ -225,7 +225,7 @@ def writeOne (d : Decl .impure) (c : Code .impure) : W Unit := do
   if d.params.isEmpty then
     -- A value is worked out once, and stays.
     w s!"static {cType d.type} v{fnName d.name}(void) \{\n"; code c; w "}\n"
-    w s!"{p} \{ static {cType d.type} v; static int is; if (!is) \{ void *o = stay(); v = v{fnName d.name}(); leave(o); is = 1; } return v; }\n\n"
+    w s!"{p} \{ static {cType d.type} v; static int is; if (!LOOK(is)) \{ void *o = stay(); if (!is) \{ v = v{fnName d.name}(); TELL(is, 1); } leave(o); } return v; }\n\n"
   else w s!"{p} \{ start: ;\n"; code c; w "}\n\n"
 
 /-- The functions that this calls or hands on. -/
@@ -256,7 +256,7 @@ def plainsOf (decls : Array (Decl .impure)) (prims : Array Name) : CoreM (Std.Ha
   for n in decls.map (·.name) ++ prims do m := m.insert n (← plainOf n)
   return m
 /-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
-def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) : CoreM Unit := do
+def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) (threads : Nat := 1) : CoreM Unit := do
   let (decls, prims) ← gather roots
   let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   let t0 ← IO.monoMsNow
@@ -315,7 +315,7 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     k := k + 1
   copiers := String.join ((List.range k).map fun i => s!"static V fresh{i}(V x);\n") ++ copiers
   for (s, i) in st.strings.zipIdx do strings := strings ++ s!"static const Bytes s{i} = \{TEXT, 0, {s.utf8ByteSize}, (uint8_t *){cString s}, 0};\n"
-  IO.FS.writeFile file ("#include \"own.h\"\n" ++ strings ++ copiers ++ protos ++ wraps ++ bodies ++ rest)
+  IO.FS.writeFile file (s!"#ifndef THREADS\n#define THREADS {threads}\n#endif\n#include \"own.h\"\n" ++ strings ++ copiers ++ protos ++ wraps ++ bodies ++ rest)
   IO.println s!"{decls.size} functions, {prims.size} at the bottom"
   for n in prims.qsort Name.lt do
     if n.isInternal then continue

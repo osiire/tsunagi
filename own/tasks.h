@@ -44,7 +44,7 @@ FNU V moved(V x, uint8_t **at) {
     }
   }
 }
-FNU Block *block(V x) { size_t n = measure(x); Block *b = malloc(sizeof *b + n); if (!b) stop("no memory"); blocks++; kept_bytes += n; uint8_t *at = (uint8_t *)b->d; b->root = moved(x, &at); b->size = n; b->live = 1; return b; }
+FNU Block *block(V x) { size_t n = measure(x); Block *b = malloc(sizeof *b + n); if (!b) stop("no memory"); COUNTED(blocks, 1); COUNTED(kept_bytes, n); uint8_t *at = (uint8_t *)b->d; b->root = moved(x, &at); b->size = n; b->live = 1; return b; }
 FNU __attribute__((noinline)) void holdIt(Task *t, V *s) {
   for (Block *b = t->own; b; b = b->next) if (b->root == *s) { b->live = 1; return; }
   Block *b = block(*s); b->next = t->own; t->own = b; *s = b->root;
@@ -63,7 +63,7 @@ enum { NONE = 0xFFFFFFFF, CLASSES = 24 };
 typedef struct { void *p; uint64_t i; } Todo;
 typedef struct { uint32_t at, len; } Run;
 typedef struct { uint32_t first, last, now, place; } Class;
-typedef struct { V v; uint8_t *base; Page *page; uint32_t top, cycle; int marking; Class k[CLASSES]; size_t live, marked, since, step; Todo *todo; size_t ntodo, mtodo; Run *run; size_t nrun, mrun, run0; } Cell;
+typedef struct { V v; uint8_t *base; Page *page; uint32_t top, cycle; int marking; Class k[CLASSES]; size_t live, marked, since, step; Todo *todo; size_t ntodo, mtodo; int resting; uint64_t version, *then; Run *run; size_t nrun, mrun, run0; } Cell;
 static Cell C[NCELLS + 1]; static uint64_t dirty, movedIn, cycles, maxPause;
 static uint16_t sizeOf[CLASSES]; static uint8_t classOf[2048 / 16 + 1];
 INL int inside1(Cell *c, const void *p) { return (size_t)((const uint8_t *)p - c->base) < SPACE; }
@@ -100,7 +100,7 @@ FNU int mark(Cell *c, const void *p) {
   uint32_t n = c->cycle + 1; if (g->epoch[n & 1] == n && g->bits[n & 1][i >> 6] >> (i & 63) & 1) return 0;
   setBit(c, g, i, n); c->marked += s; return 1;
 }
-FNU void later1(Cell *c, void *p, uint64_t i) { if (c->ntodo == c->mtodo) { c->mtodo = c->mtodo ? 2 * c->mtodo : 1024; c->todo = realloc(c->todo, c->mtodo * sizeof *c->todo); if (!c->todo) stop("no memory"); } c->todo[c->ntodo++] = (Todo){ p, i }; }
+FNU void later1(Cell *c, void *p, uint64_t i) { if (c->ntodo == c->mtodo) { c->mtodo = c->mtodo ? 2 * c->mtodo : 1024; c->todo = realloc(c->todo, c->mtodo * sizeof *c->todo); if (!c->todo) stop("no memory"); } c->todo[c->ntodo++] = (Todo){ p, i }; c->resting = 0; }
 enum { THING = -1 };
 INL void shade(Cell *c, V x) { if (!(x & 1) && inside1(c, (void *)x) && mark(c, (void *)x)) later1(c, (void *)x, THING); }
 INL void shadeText(Cell *c, Bytes *t) { if (t->b && inside1(c, t->b)) mark(c, t->b); else if (t->size && inside1(c, t->d)) mark(c, t->d); }
@@ -133,7 +133,7 @@ FNU void freeRun(Cell *c, uint32_t p, uint32_t n) {
 }
 // All marks are made: pages without one are free, and the others are gone through again from the first.
 FNU void cycleDone(Cell *c) {
-  uint32_t n = ++c->cycle; c->marking = 0; c->live = c->marked; c->since = 0; cycles++;
+  uint32_t n = ++c->cycle; c->marking = 0; c->resting = 0; c->live = c->marked; c->since = 0; cycles++;
 #ifdef CHECK
   spoil(c);
 #endif
@@ -173,9 +173,22 @@ FNU V bring(Cell *c, V x) {
     }
   }
 }
-INL uint64_t setCell(int i, V v) { Cell *c = &C[i]; if (c->v == v && !(touched >> (i & 63) & 1)) return 0; c->v = bring(c, v); dirty |= 1ull << (i & 63); return 1ull << (i & 63); }
+#ifndef SLACK
+#define SLACK (c->live > 1 << 18 ? c->live : 1 << 18)  // how much comes in before marks are made again
+#define MARKS (500 + c->step / 32)                     // how many are made after a task: always enough to be done before as much again has come in
+#endif
+#if THREADS > 1
+#define SOON(i) do { Cell *q_ = &C[i]; Cell *c = q_; if (c->marking || c->since > SLACK) __atomic_fetch_or(&dirty, 1ull << ((i) & 63), __ATOMIC_RELAXED); } while (0)
+#else
+#define SOON(i) (dirty |= 1ull << ((i) & 63))
+#endif
+INL uint64_t setCell(int i, V v) { Cell *c = &C[i]; if (c->v == v && !(touched >> (i & 63) & 1)) return 0; c->v = bring(c, v); c->version++; SOON(i); return 1ull << (i & 63); }
 // After each function: what was written into arrays of cells moves in too.
-INL void settle(void) { if (nslots) { for (size_t i = 0; i < nslots; i++) { Cell *c = &C[WHOSE(slots[i])]; *slots[i] = bring(c, *slots[i]); dirty |= 1ull << (WHOSE(slots[i]) & 63); } nslots = 0; } touched = 0; }
+INL void settle(void) {
+#if THREADS > 1
+  if (!locked) return;
+#endif
+  if (nslots) { for (size_t i = 0; i < nslots; i++) { Cell *c = &C[WHOSE(slots[i])]; *slots[i] = bring(c, *slots[i]); SOON(WHOSE(slots[i])); } nslots = 0; } touched = 0; }
 // A function has given out something of a cell in which arrays change in their place. If there is such an array in it, who got it gets a copy.
 FNU V apart(V x) {
   if (x & 1 || always(x)) return x;
@@ -194,10 +207,7 @@ FNU V apart(V x) {
   for (uint32_t i = 0; i < k; i++) { V y = apart(f[i]); if (y != f[i]) { if (!n) { n = get(s); memcpy(n, o, s); } *(V *)((uint8_t *)n + ((uint8_t *)&f[i] - (uint8_t *)o)) = y; } }
   return n ? (V)n : x;
 }
-#ifndef SLACK
-#define SLACK (c->live > 1 << 18 ? c->live : 1 << 18)  // how much comes in before marks are made again
-#define MARKS (500 + c->step / 32)                     // how many are made after a task: always enough to be done before as much again has come in
-#endif
+#if THREADS == 1
 // Between two tasks nobody looks into a cell.
 FNU void tidy(void) {
   uint64_t more = 0;
@@ -211,6 +221,7 @@ FNU void tidy(void) {
   }
   dirty = more;
 }
+#endif
 FNU void *space(size_t n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) stop("no memory"); return p; }
 FNU void cellsBegin(void) {
   if (!NCELLS) return;
@@ -221,43 +232,91 @@ FNU void cellsBegin(void) {
 }
 
 /* What is open. Epoll is asked once for each, and only tells changes. So we know what is ready without asking Linux again. */
-typedef struct { Task *who; uint8_t want, on, r, w, hup; } Fd;
-static Fd *fds; static uint32_t nfds; static int ep; static uint64_t lastNow;
+typedef struct Seat Seat;
+enum { R = 1, W = 2, HUP = 4, NEW = 8 };   // and above them how often Epoll has told something
+#if THREADS > 1
+// A line of its own for each, as their neighbours may be of other threads.
+typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on; } Fd;
+#else
+typedef struct { Task *who; uint32_t ev; uint8_t want, on; } Fd;
+#endif
+static Fd *fds; static uint32_t nfds; static OWN int ep; static OWN uint64_t lastNow;
+// Nothing came: it is not ready any more, unless Epoll has told something since we looked.
+#if THREADS > 1
+#ifdef SHAKE
+static void shake(void);
+#else
+#define shake()
+#endif
+INL void dry(Fd *f, uint32_t seen, uint32_t bit) { shake(); shake(); shake(); __atomic_compare_exchange_n(&f->ev, &seen, seen & ~bit, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); }
+INL void told(Fd *f, uint32_t bits) { uint32_t o = LOOK(f->ev); while (!__atomic_compare_exchange_n(&f->ev, &o, (o | bits) + NEW, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)); }
+#else
+INL void dry(Fd *f, uint32_t seen, uint32_t bit) { f->ev &= ~bit; }
+INL void told(Fd *f, uint32_t bits) { f->ev |= bits; }
+#endif
+INL uint32_t bitsOf(uint32_t e) { return (e & (EPOLLRDHUP | EPOLLHUP | EPOLLERR) ? HUP | R : 0) | (e & EPOLLIN ? R : 0) | (e & (EPOLLOUT | EPOLLHUP | EPOLLERR) ? W : 0); }
 INL uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return lastNow = t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
 INL uint64_t clockMs(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
-INL int opened(int fd) { if (fd >= 0) { if ((uint32_t)fd >= nfds) stop("too many open files"); fds[fd] = (Fd){0}; } return fd; }
+INL int opened(int fd) {
+  if (fd >= 0) { if ((uint32_t)fd >= nfds) stop("too many open files"); TELL(fds[fd].on, 0); TELL(fds[fd].ev, 0);
+#if THREADS == 1
+    fds[fd].who = 0;
+#endif
+  } return fd; }
 INL int passing(int e) { return e == EAGAIN || e == EINTR; }
-INL int isReady(int fd, int want) { Fd *f = &fds[fd]; return f->on && ((want & 1 && f->r) || (want & 2 && f->w)); }
+INL int isReady(int fd, int want) { Fd *f = &fds[fd]; return LOOK(f->on) && LOOK(f->ev) & want; }
+// Nothing to get there, as we know without asking.
+INL int isDry(int fd) { return LOOK(fds[fd].on) && !(LOOK(fds[fd].ev) & R); }
+INL int acceptOne(int fd) { uint32_t seen = LOOK(fds[fd].ev); int c = accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC); if (c < 0 && errno == EAGAIN) dry(&fds[fd], seen, R); return c; }
 // 0, or the error. EPERM is a file: always ready.
+#if THREADS > 1
+static int watch(int fd);
+#else
 INL int watch(int fd) { Fd *f = &fds[fd]; if (f->on) return 0; struct epoll_event e = { .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, .data.fd = fd }; if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e)) return errno; f->on = 1; return 0; }
+#endif
 // A piece: 0 data, 1 the end, 2 nothing yet, 3 an error.
 INL int pull(int fd, V most, V *data, int *e) {
-  Fd *f = &fds[fd]; if (f->on && !f->r) return 2;
+  Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); if (LOOK(f->on) && !(seen & R)) return 2;
   uint64_t n = U(most); n = n > 65536 ? 65536 : n ? n : 1; Buf *b = buffer(n); ssize_t k = recv(fd, b->d, n, 0);
-  if (k < 0) { *e = errno; here.at = (uint8_t *)b; if (passing(*e)) { if (*e == EAGAIN) f->r = 0; return 2; } return 3; }
+  if (k < 0) { *e = errno; here.at = (uint8_t *)b; if (passing(*e)) { if (*e == EAGAIN) dry(f, seen, R); return 2; } return 3; }
   // Less than asked for: there was no more. Epoll tells if something comes.
-  if ((uint64_t)k < n && !f->hup) f->r = 0;
+  if ((uint64_t)k < n && !(seen & HUP)) dry(f, seen, R);
   here.at = b->d + UP(k); b->cap = UP(k); b->used = k; if (!k) return 1; *data = view(b->d, k, b); return 0;
 }
 // 0 all, 1 a part, 2 an error. What is left is in the handle.
 INL int push(H *h, V data, uint64_t from, int *e) {
-  Fd *f = &fds[h->fd]; uint64_t s = B(data)->size;
-  if (f->on && !f->w && from) { h->rest = data; h->from = from; return 1; }
+  Fd *f = &fds[h->fd]; uint32_t seen = LOOK(f->ev); uint64_t s = B(data)->size;
+  if (LOOK(f->on) && !(seen & W) && from) { h->rest = data; h->from = from; return 1; }
   ssize_t n = send(h->fd, B(data)->d + from, s - from, MSG_NOSIGNAL);
-  if (n < 0) { *e = errno; if (!passing(*e)) return 2; n = 0; if (*e == EAGAIN) f->w = 0; }
+  if (n < 0) { *e = errno; if (!passing(*e)) return 2; n = 0; if (*e == EAGAIN) dry(f, seen, W); }
   if (from + n >= s) { h->rest = E; h->from = 0; return 0; }
   h->rest = data; h->from = from + n; return 1;
 }
-INL void shut(int fd) { fds[fd].who = 0; fds[fd].on = 0; close(fd); }
+INL void shut(int fd) {
+#if THREADS == 1
+  fds[fd].who = 0;
+#endif
+  TELL(fds[fd].on, 0); close(fd); }
 
+#if THREADS > 1
+#include "threads.h"
+#else
 /* Tasks. */
 static Task *all, *spare, *first, *last; static uint64_t bound = NEVER, tasks; static uint32_t watchers[64];
 INL void later(Task *t, int why) { t->why = why; t->queued = 1; t->next = 0; if (last) last->next = t; else first = t; last = t; }
 FNU Task *fresh(void) { Task *t = spare; if (t) spare = t->next; else { t = calloc(1, sizeof *t); if (!t) stop("no memory"); } t->own = 0; t->deadline = NEVER; t->fd = -1; t->mask = 0; t->queued = 0; t->before = 0; t->behind = all; if (all) all->before = t; all = t; tasks++; return t; }
-FNU void gone(Task *t) { letGo(t); if (t->before) t->before->behind = t->behind; else all = t->behind; if (t->behind) t->behind->before = t->before; t->next = spare; spare = t; tasks--; }
+FNU void gone(Task *t) { if (!t->behind) exit(0); /* `main` is the oldest. */ letGo(t); if (t->before) t->before->behind = t->behind; else all = t->behind; if (t->behind) t->behind->before = t->before; t->next = spare; spare = t; tasks--; }
+// What the steps say: go on a little later, a task is there, a task is over, and the lock of the cells.
+#define yield later
+#define started(t) later(t, GO)
+#define later0(t) later(t, GO)
+#define over(t) gone(t)
+#define LOCK
+#define UNLOCK
+#define SEEN(mask) 0
 INL void park(Task *t, int pc, uint64_t deadline) { t->pc = pc; t->deadline = deadline; if (deadline < bound) bound = deadline; }
 INL void parkFd(Task *t, int fd, int want) { t->fd = fd; fds[fd].who = t; fds[fd].want = want; }
-INL void parkCells(Task *t, uint64_t mask) { t->mask = mask; for (uint64_t m = mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++; }
+INL void parkCells(Task *t, uint64_t mask, uint64_t seen) { t->mask = mask; for (uint64_t m = mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++; }
 // Who waits for one of these cells looks again.
 FNU void news(uint64_t bits) { int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= watchers[__builtin_ctzll(m)]; if (!any) return; for (Task *t = all; t; t = t->behind) if (t->mask & bits && !t->queued) later(t, NEWS); }
 static uint32_t rounds;
@@ -290,8 +349,8 @@ FNU void loop(void) {
     int n = epoll_wait(ep, l, 256, ms);
     for (int i = 0; i < n; i++) {
       Fd *f = &fds[l[i].data.fd]; uint32_t e = l[i].events; if (!f->on) continue;
-      if (e & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) f->hup = 1, f->r = 1; if (e & EPOLLIN) f->r = 1; if (e & (EPOLLOUT | EPOLLHUP | EPOLLERR)) f->w = 1;
-      Task *t = f->who; if (t && !t->queued && ((f->want & 1 && f->r) || (f->want & 2 && f->w))) resume(t, READY);
+      told(f, bitsOf(e));
+      Task *t = f->who; if (t && !t->queued && f->want & f->ev) resume(t, READY);
     }
     if (bound != NEVER && now() >= bound) {
       uint64_t at = lastNow, next = NEVER;
@@ -300,8 +359,12 @@ FNU void loop(void) {
     }
   }
 }
+#endif
 FNU void begin(void) {
   struct rlimit r; getrlimit(RLIMIT_NOFILE, &r); nfds = r.rlim_cur > 1 << 20 ? 1 << 20 : r.rlim_cur;
   fds = mmap(0, nfds * sizeof *fds, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); ep = epoll_create1(EPOLL_CLOEXEC); if (fds == MAP_FAILED || ep < 0) stop("epoll");
+#if THREADS > 1
+  seatsBegin();
+#endif
   void *o = stay(); leave(o); here.at = here.end = 0; more(&here, 8); again();
 }
