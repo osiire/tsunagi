@@ -1,5 +1,5 @@
 module
-public import Tsunagi public import TsunagiHttp public import Std.Data.HashMap
+public import Tsunagi public import TsunagiHttp public import Std.Data.HashMap public import Copy
 public section
 open Tsunagi
 /-! Cells of all kinds, changed from many connections. One line in, one line out. -/
@@ -35,11 +35,11 @@ tsu function change (words : Names) -> ok (text : text) writes table, row, names
   | ["short"] => ok "ok" table row (names.take 5) { mixed with text := "" } .empty count
   | ["mix", i, v] => ok "ok" table row names { mixed with row := mixed.row.set! (num i % 3) (num v), text := mixed.text ++ v } journal count
   -- The same array in two places. Whoever changes one later must not change the other.
-  | ["twin"] => ok "ok" table row names { mixed with both := (row, row), row := row.extract 0 3 } journal count
-  | ["twin2"] => ok "ok" table row names { mixed with both := (mixed.row, mixed.row) } journal count
+  | ["twin"] => ok "ok" table row names { mixed with both := (copy row, copy row), row := row.extract 0 3 } journal count
+  | ["twin2"] => ok "ok" table row names { mixed with both := (copy mixed.row, copy mixed.row) } journal count
   | ["twin1", v] => ok "ok" table row names { mixed with both := (mixed.both.1.set! 0 (num v), mixed.both.2) } journal count
   -- The row goes into the other cell, and stays here as well.
-  | ["hand"] => ok "ok" table row names { mixed with row := row } journal count
+  | ["hand"] => ok "ok" table row names { mixed with row := copy row } journal count
   -- All of the table anew.
   | ["clear"] => ok "ok" {} #[9, 8, 7, 6] [] {} .empty 0
   | _ => ok "what?" table row names mixed journal count

@@ -135,7 +135,7 @@ def setCells (f : FnOf) (from_ : String) : M Unit := do
   w "if (changed) news(changed); "
 def callFn (f : FnOf) (needs : List String) : String :=
   let l := needs.map (s!"a_{·}") ++ (f.reads ++ f.writes).map (s!"C[{·}].v")
-  if l.isEmpty then s!"{fnName f.lean}()" else s!"w{fnName f.lean}((V[])\{{", ".intercalate l}})"
+  if l.isEmpty then s!"{Write.fnName f.lean}()" else s!"w{Write.fnName f.lean}((V[])\{{", ".intercalate l}})"
 
 def err : List (String × String) := [("why", "f_Own_reason(e)")]
 def op (n : Node) : M Unit := do
@@ -281,9 +281,42 @@ struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, m
 static void run(Task *t, int why) \{\n  switch (t->pc) \{\n  case 0: goto {label (.node e) m};\n{s.resumes}  default: __builtin_unreachable(); }
 {code}
 over: if (!t->behind) exit(0); // `main` is the oldest.\n  gone(t);\n}
-int main(void) \{ begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later(fresh(), GO); loop(); }\n"
+int main(void) \{ begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := Write.fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later(fresh(), GO); loop(); }\n"
 
-def steps (file : System.FilePath) : CoreM Unit := do
+def isFn : Name → Bool | .str _ "tsuFn" => true | _ => false
+/-- Writes the file again, with the number of its line around each part of a function. Nothing else changes, so what the decision says of it holds for the program. -/
+def marked (file into : System.FilePath) : CoreM Unit := do
+  let text ← IO.FS.readFile file; let ctx := Parser.mkInputContext text file.toString
+  let (header, st, _) ← Parser.parseHeader ctx
+  let map := ctx.fileMap; let mut st := st; let mut at_ : Array (String.Pos.Raw × Bool × Nat) := #[]
+  let pm : Parser.ParserModuleContext := { env := ← getEnv, options := {}, openDecls := [.simple `Tsunagi []] }
+  repeat
+    let (cmd, s, _) := Parser.parseCommand ctx pm st {}
+    st := s
+    if Parser.isTerminalCommand cmd then break
+    if isFn cmd.getKind || (cmd.find? fun s => s.isOfKind ``Lean.Parser.Command.definition).isSome then
+      let mut todo := [cmd]
+      while !todo.isEmpty do
+        let s := todo.head!; todo := todo.tail!
+        let k := s.getKind
+        if k == ``Lean.Parser.Term.do || k == ``Lean.Parser.Term.byTactic then continue
+        todo := s.getArgs.toList ++ todo
+        let mine := if isFn k || k == ``Lean.Parser.Term.matchAlt || k == ``Lean.Parser.Term.letIdDecl then [s.getArgs.back!]
+          else if k == ``Lean.Parser.Command.declValSimple then [s[1]] else if k == ``termIfThenElse then [s[3], s[5]] else if k == ``termDepIfThenElse then [s[5], s[7]] else []
+        for t in mine do if let (some a, some b) := (t.getPos?, t.getTailPos?) then
+          let line := (map.toPosition a).line; at_ := (at_.push (a, true, line)).push (b, false, line)
+  -- From the back, so that the places before stay right. Where two meet, what closes comes first.
+  let order := at_.toList.zipIdx.mergeSort fun ((a, x, _), i) ((b, y, _), j) => if a != b then a.byteIdx > b.byteIdx else if x != y then x else if x then i ≥ j else i ≤ j
+  let mut out := text
+  for ((p, opens, n), _) in order do
+    let ins := if opens then s!"(Tsunagi.atLine{n} (" else "))"
+    out := String.Pos.Raw.extract out 0 p ++ ins ++ String.Pos.Raw.extract out p out.rawEndPos
+  -- One function for each line, as Lean would leave out a number that nobody uses. They come after the last `import`.
+  let defs := String.join ((at_.toList.map (·.2.2)).eraseDups.map fun n => s!"@[noinline] public def Tsunagi.atLine{n} \{α : Type _} (x : α) : α := x\n")
+  let p := header.raw.getTailPos?.getD 0
+  IO.FS.writeFile into (String.Pos.Raw.extract out 0 p ++ "\n" ++ defs ++ String.Pos.Raw.extract out p out.rawEndPos)
+/-- `steps FILE`: writes the program. `steps FILE (tell := SOURCE)`: only says what is copied of cells and where, for a file that `marked` has written. -/
+def steps (file : System.FilePath) (source : String := "") (tell : Bool := false) : CoreM Unit := do
   let l := reached (items.getState (← getEnv)).toList
   let say {α} (x : Except String α) : CoreM α := match x with | .ok a => pure a | .error e => throwError "{e}"
   let names ← say (namesOf l); let p ← say (progOf names l); let sigs0 ← say (fnSigs names l)
@@ -301,7 +334,35 @@ def steps (file : System.FilePath) : CoreM Unit := do
   let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six]
   let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
   let owners : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length + f.reads.length; (f.lean, f.writes.zipIdx.map fun (c, j) => (k + j, c))
-  writeAll roots file worded (cells := owners) fun strings into inPlace => do
+  -- Those that a function only reads count too: it cannot put them into another cell without a copy.
+  let all_ : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length; (f.lean, (f.reads ++ f.writes).zipIdx.map fun (c, j) => (k + j, c))
+  let name (n : Name) : String := match n with | .str p "run" => toString p | n => toString n
+  let words (c : Give.Copied) : String :=
+    let x := (cells[c.cell]!).1
+    (match c.why with
+    | .still => s!"`{x}` is changed here, and what it was before is still used afterwards."
+    | .handed f => if f.isInternal then s!"After this the same array of `{x}` is in two places, and each may be changed later." else s!"`{name f}` changes `{x}`, and what it was before is still used afterwards."
+    | .twice => s!"After this the same array of `{x}` is in two places, and each may be changed later."
+    | .given => s!"This function only reads `{x}`, and here the array goes into another cell."
+    | .inside => s!"This changes an array that lies in an array of `{x}`. That is not done in its place yet.") ++ s!" So all of it has to be copied, each time. If that is meant, say so with `copy`."
+  if tell then
+    let (decls, _) ← Write.gather roots; let (g, _) := Give.solve decls owners
+    let mut said : List (Nat × String) := []
+    for c in Give.copied g all_ owners do
+      -- The innermost function of this file that has lines.
+      let mut line := none
+      for (f, s) in c.way.reverse do if line.isNone then if let some d := decls.find? (·.name == f) then if let .code k := d.value then
+        line := (((Give.lines k).run' 0 |>.run).2.find? (·.1 == s)).bind (·.2)
+      let l := match line with | some n => s!"{source}:{n}: {words c}" | none => s!"{source}: in `{name ((c.way.head?.map (·.1)).getD default)}`: {words c}"
+      unless said.contains (line.getD 0, l) do said := (line.getD 0, l) :: said
+    for (_, l) in said.mergeSort (fun a b => a.1 < b.1 || a.1 == b.1 && decide (a.2 ≤ b.2)) do IO.println s!"error: {l}"
+    return
+  let judge (g : Give.G) : CoreM Unit := do
+    let l := Give.copied g all_ owners
+    unless l.isEmpty do
+      if source != "" then marked source "Marked.lean"
+      throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
+  Write.writeAll roots file worded (cells := owners) (judge := judge) fun strings into inPlace => do
     match (write' bodies fns cells).run { bodies, fns, cells, strings, into, inPlace } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"

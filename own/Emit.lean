@@ -1,6 +1,7 @@
 import Lean
 import Give
 open Lean Compiler LCNF
+namespace Own.Write
 /-! Writes C for functions of Lean, and nothing in it counts who uses what. -/
 def skipped : List Name := [`resetReuse, `inferBorrow, `explicitRc, `expandResetReuse, `coalesceRc, `saveImpure, `saveMono, `inferVisibility, `detectSimpleGround, `toposortPass, `toposort]
 instance : Inhabited ((pu : Purity) × Array (Decl pu)) := ⟨⟨.pure, #[]⟩⟩
@@ -22,7 +23,7 @@ def impureOf (n : Name) : CoreM (Array (Decl .impure)) := do
     match p, ds with | .impure, ds => return ds | _, _ => throwError "still pure"
 
 /-- What `own.h` has itself. -/
-def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.reprFast, ``Nat.repr].contains n
+def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.reprFast, ``Nat.repr].contains n || Give.isCopy n
 
 def cType (e : Expr) : String := match e with
   | ImpureType.uint8 => "uint8_t" | ImpureType.uint16 => "uint16_t" | ImpureType.uint32 => "uint32_t" | ImpureType.uint64 => "uint64_t"
@@ -166,10 +167,9 @@ partial def calls (c : Code .impure) (l : Array Name := #[]) : Array Name := mat
   | .cases c => c.alts.foldl (fun l a => calls a.getCode l) l
   | .sset (k := k) .. | .uset (k := k) .. | .oset (k := k) .. => calls k l
   | _ => l
-/-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
-def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) : CoreM Unit := do
+/-- All functions that these need, and what is at the bottom. -/
+def gather (roots : List Name) : CoreM (Array (Decl .impure) × Array Name) := do
   let mut todo := roots; let mut seen : NameSet := {}; let mut decls : Array (Decl .impure) := #[]; let mut prims : Array Name := #[]
-  let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   while !todo.isEmpty do
     let n := todo.head!; todo := todo.tail!
     if seen.contains n then continue
@@ -182,11 +182,17 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
       seen := seen.insert d.name; decls := decls.push d
       let .code c := d.value | prims := prims.push d.name; continue
       todo := (calls c).toList ++ todo
+  return (decls, prims)
+/-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
+def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) : CoreM Unit := do
+  let (decls, prims) ← gather roots
+  let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   let t0 ← IO.monoMsNow
   let (g, n) := if own then Give.solve decls cells else ({}, 0)
   if own then
     IO.println s!"who owns what: {n} rounds, {(← IO.monoMsNow) - t0} ms. {g.inPlace} changes of arrays in place, {g.copying.length} copy, {(g.choices.toList.filter fun (_, c) => c matches .copies _).length} calls and {g.ends.size} ends of ways copy before"
     for (f, n) in g.copying do IO.println s!"  copies: {n} in {f}"
+  judge g
   st := { st with choices := g.choices, ends := g.ends }
   for d in decls do
     let .code c := d.value | continue
@@ -238,5 +244,7 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
   IO.FS.writeFile file ("#include \"own.h\"\n" ++ strings ++ copiers ++ protos ++ wraps ++ bodies ++ rest)
   IO.println s!"{decls.size} functions, {prims.size} at the bottom"
   for n in prims.qsort Name.lt do
+    if n.isInternal then continue
     let d ← CompilerM.run (toDecl n)
     IO.println s!"{simple n} : {← d.params.toList.mapM fun p => do return toString (← Meta.MetaM.run' (Meta.ppExpr p.type))} -> {← Meta.MetaM.run' (Meta.ppExpr d.type)}"
+end Own.Write

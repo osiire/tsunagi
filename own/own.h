@@ -243,7 +243,8 @@ FNU V p_Array_replicate(V t, V n, V x) { VBuf *b = vbuffer(U(n)); for (uint64_t 
 // Nobody knows here whether others see this array too, so it is copied. With ownership in the types it would be changed in its place.
 static uint64_t copies;
 // For a function that wants it as its own, if somebody else may still have it.
-FNU V copied(V x) { if (x & 1 || ((Obj *)x)->tag != LIST) return x; uint64_t n = A(x)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(x)->d, 8 * n); b->used = n; copies += n; return arr(b->d, n, b); }
+static uint64_t unasked; static int asked;
+FNU V copied(V x) { if (x & 1 || ((Obj *)x)->tag != LIST) return x; if (!asked && inCells(A(x)->d)) unasked++; uint64_t n = A(x)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(x)->d, 8 * n); b->used = n; copies += n; return arr(b->d, n, b); }
 FNU Obj *again1(V x) { Obj *o = (Obj *)x; size_t s = 8 + 8 * o->n + o->extra; Obj *p = get(s); memcpy(p, o, s); return p; }
 FNU V p_Array_set(V t, V a, V i, V x, V h) { uint64_t n = A(a)->size; VBuf *b = vbuffer(n); memcpy(b->d, A(a)->d, 8 * n); b->d[U(i)] = x; b->used = n; copies += n; return arr(b->d, n, b); }
 INL V p_Array_set_b(V t, V a, V i, V x) { if (U(i) < A(a)->size) return p_Array_set(t, a, i, x, E); fprintf(stderr, "a place outside of an array\n"); return a; }
@@ -278,3 +279,16 @@ INL size_t p_UInt64_toUSize(uint64_t a) { return a; }
 OP(USize, size_t, land, a & b) OP(USize, size_t, shiftRight, a >> (b & 63))
 INL V p_USize_toNat(size_t a) { return big(a); }
 #define p_Array_propagateMark(t, u, a, b) (b)
+// A copy on purpose: all arrays in there, as far as one comes without going through an array.
+FNU V copyOf(V x) {
+  V first = 0, *to = &first;
+  for (;;) {
+    if (x & 1 || ((Obj *)x)->tag > 0xF0) { *to = copied(x); return first; }
+    Obj *n = again1(x); *to = (V)n; if (!n->n) return first;
+    for (uint32_t i = 0; i + 1 < n->n; i++) n->f[i] = copyOf(n->f[i]);
+    to = &n->f[n->n - 1]; x = *to;
+  }
+}
+FNU V copyMeant(V x) { asked++; x = copyOf(x); asked--; return x; }
+#define p_Tsunagi_copy(t, x) copyMeant(x)
+#define p_Tsunagi_copy__redArg(x) copyMeant(x)

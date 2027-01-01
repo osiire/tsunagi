@@ -48,3 +48,19 @@ name = "CellProg"
 [[lean_exe]]
 name = "celltoday"
 root = "CellProg"
+[[lean_lib]]
+name = "Copy"
+[[lean_lib]]
+name = "Marked"
+[[lean_lib]]
+name = "OwnBad"
+[[lean_lib]]
+name = "OwnGood"
+[[lean_lib]]
+name = "OwnLess"
+[[lean_lib]]
+name = "JStoreOld"
+[[lean_lib]]
+name = "JStoreNew"
+[[lean_lib]]
+name = "JMeasured"

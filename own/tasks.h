@@ -182,7 +182,7 @@ FNU V apart(V x) {
   Obj *o = (Obj *)x; uint32_t k; size_t s; V *f;
   switch (o->tag) {
     case TEXT: case WORD: return x;
-    case LIST: return inCells(A(x)->d) ? copied(x) : x;
+    case LIST: if (inCells(A(x)->d)) { asked++; x = copied(x); asked--; } return x;
     case FUN: k = ((Clo *)x)->have; f = ((Clo *)x)->a; s = sizeof(Clo) + 8 * k; break;
     default: k = o->n; f = o->f; s = 8 + 8 * k + UP(o->extra);
   }
@@ -269,7 +269,7 @@ INL void resume(Task *t, int why) {
 }
 #ifdef COUNT
 #include <signal.h>
-static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, moved into cells %lu, gone through %lu times (at most %lu us), tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, movedIn, cycles, maxPause / 1000, tasks, loops); }
+static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times (at most %lu us), tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, unasked, movedIn, cycles, maxPause / 1000, tasks, loops); }
 #endif
 FNU void loop(void) {
 #ifdef COUNT

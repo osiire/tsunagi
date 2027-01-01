@@ -1,3 +1,3 @@
 import Emit
 import OwnWork
-#eval writeAll [``Own.one] "one.c"
+#eval Own.Write.writeAll [``Own.one] "one.c"

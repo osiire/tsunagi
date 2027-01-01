@@ -1,3 +1,3 @@
 import Emit
 import OwnTry
-#eval writeAll [``Try.all] "try.c"
+#eval Own.Write.writeAll [``Try.all] "try.c"

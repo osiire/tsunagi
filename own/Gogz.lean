@@ -1,3 +1,3 @@
 import Emit
 import Tsunagi.Gzip
-#eval writeAll [``Tsunagi.gzip.pack] "gz.c"
+#eval Own.Write.writeAll [``Tsunagi.gzip.pack] "gz.c"
