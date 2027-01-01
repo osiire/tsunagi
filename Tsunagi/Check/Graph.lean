@@ -419,6 +419,29 @@ structure When (T : Types) where
 
 variable {T : Types}
 
+/-! A wait for cells and for something open at once, whichever is first. What is open is there again at each outcome. -/
+/-- The outcomes with one thing more, and then others. -/
+def beside (c : String × Ty) : List (String × Ctx) → List (String × Ctx) → List (String × Ctx)
+  | [], more => more
+  | (x, Γ) :: outs, more => (x, c :: Γ) :: beside c outs more
+def Sig.orRead (s : Sig) (kind : Thing) : Sig :=
+  ⟨b "conn" kind :: s.needs, beside (b "conn" kind) s.outs [("ready", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩
+/-- If its names leave room for that. -/
+def Sig.canRead (s : Sig) : Bool := (s.needs :: s.outs.map (·.2)).all (·.all (·.1 != "conn")) && s.outs.all fun (x, _) => x != "ready" && x != "err"
+/-- The same with all that one can wait for, as operations of this name. -/
+def Sig.orReads (s : Sig) (name : String) : List (String × Sig) :=
+  if s.canRead then Thing.names.filterMap fun (_, t) => if t.waits then some (name ++ ".orRead", s.orRead t) else none else []
+def Did.beside {needs : Ctx} {kind : Thing} {more : List (String × Ctx)} (h : Handle) : (outs : List (String × Ctx)) → (i : Fin outs.length) → Env T (outs.get i).2 → Did T ⟨needs, Core.beside (b "conn" kind) outs more⟩
+  | _ :: _, ⟨0, _⟩, e => ⟨⟨0, Nat.succ_pos _⟩, (h, e)⟩
+  | _ :: outs, ⟨i + 1, p⟩, e => let d : Did T ⟨needs, _⟩ := Did.beside h outs ⟨i, Nat.lt_of_succ_lt_succ p⟩ e; ⟨d.outcome.succ, d.env⟩
+def Did.past {needs : Ctx} {c : String × Ty} {more : List (String × Ctx)} (d : Did T ⟨needs, more⟩) : (outs : List (String × Ctx)) → Did T ⟨needs, Core.beside c outs more⟩
+  | [] => d
+  | _ :: outs => let d := d.past outs; ⟨d.outcome.succ, d.env⟩
+/-- The cells were first. -/
+def When.did (f : When T) (kind : Thing) (h : Handle) (d : Did T f.sig) : Did T (f.sig.orRead kind) := .beside h f.sig.outs d.outcome d.env
+def When.ready (f : When T) (kind : Thing) (h : Handle) : Did T (f.sig.orRead kind) := .past (⟨(0 : Fin 2), h, ()⟩ : Did T ⟨_, [("ready", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩) f.sig.outs
+def When.failed (f : When T) (kind : Thing) (h : Handle) (why : (Ty.val .reason).den T) : Did T (f.sig.orRead kind) := .past (⟨(1 : Fin 2), h, why, ()⟩ : Did T ⟨_, [("ready", [b "conn" kind]), ("err", [b "conn" kind, v "why" .reason])]⟩) f.sig.outs
+
 /-- What is there without it. -/
 @[reducible] def Slot.rest : {Γ : Ctx} → {t : Ty} → Slot Γ t → Ctx
   | _ :: Γ, _, .here => Γ
@@ -646,6 +669,8 @@ inductive Op (W : World T) (home : String) : Sig → Type
   | act {s} (act : Act s) : Op W home s
   | fn (f : Fn T) (slots : Slots W.cells f.cells) : Op W home f.sig
   | when_ (f : When T) (slots : Slots W.cells f.cells) : Op W home f.sig
+  /-- The same, or until something open can be read, whichever is first. If the cells are as it needs them, that counts. -/
+  | whenRead (f : When T) (slots : Slots W.cells f.cells) (kind : Thing) (can : kind.waits = true) : Op W home (f.sig.orRead kind)
   | call (part : Fin W.sigs.size) : Op W home W.sigs[part]
   /-- The same on another thread, while the other tasks go on. What is open goes there and comes back, so until then the task does not
   have it. A part without exits would never come back. -/

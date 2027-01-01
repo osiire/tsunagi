@@ -132,6 +132,9 @@ def does (call : (p : Fin P.world.sigs.size) → Env T P.world.sigs[p].needs →
   | _, .receive i, (box, _), w => .stop (.receive box i) w fun data w => .done (.ok (w, (⟨(0 : Fin 1), box, data, ()⟩ : Did T (P.world.queues[i].receiving i))))
   | _, .receiveBy i, (box, deadline, _), w => .stop (.receiveBy box i deadline.ms) w fun data w => .done (.ok (w, P.world.queues[i].came i box data))
   | _, .when_ f slots, e, w => waits f slots e w
+  | _, .whenRead f slots kind _, (h, e), w => (ask (perform.watch w.epoll w.id h .readable)).bind fun
+    | .ok _ => .stop (.whenRead ⟨f, slots, e⟩) w fun x w => .done (.ok (w, match x with | some d => f.did kind { h with known := true } d | none => f.ready kind { h with known := true }))
+    | .error why => .done (.ok (w, f.failed kind h (.of why)))
   | _, .spawn p plain, e, w =>
     let entry := (P.body p).entry
     .stop (.spawn ⟨p, entry.target, entry.fits.run e, .alone p plain⟩) w fun _ w => .done (.ok (w, (⟨(0 : Fin 1), ()⟩ : Did T (P.world.sigs[p].spawning))))
@@ -181,7 +184,8 @@ def restOf (on : Around P → At P → Whole P) (w : Around P) : Shared P × Tur
   | (all, .post to what a b c) => .stop (.post to what) { w with all } fun n w => on w (match n with | 0 => a | 1 => b | 2 => c)
   | (all, .receive box q got none _) => .stop (.receive box q) { w with all } fun x w => on w (got x)
   | (all, .receive box q got (some (until_, late)) _) => .stop (.receiveBy box q until_) { w with all } fun x w => on w (match x with | some x => got x | none => late)
-  | (all, .when_ t got _) => .stop (.when_ t) { w with all } fun d w => on w (got d)
+  | (all, .when_ t got none _) => .stop (.when_ t) { w with all } fun d w => on w (got d)
+  | (all, .when_ t got (some ready) _) => .stop (.whenRead t) { w with all } fun x w => on w (match x with | some d => got d | none => ready)
   | (all, .spawn new a) => .stop (.spawn new) { w with all } fun _ w => on w a
   | (all, .finish) => .stop .finish { w with all } fun x => x.elim
   | (all, .exit status) => .stop (.exit status) { w with all } fun x => x.elim
@@ -230,6 +234,7 @@ theorem turns_succ (n : Nat) : ∀ (w : Around P) (a : At P), Le (turns n w a) (
     | report => exact .refl _
     | finish | exit => exact .stop _ _ fun x => x.elim
     | receive _ _ _ late => cases late <;> exact .stop _ _ fun _ _ => ih ..
+    | when_ _ _ ready => cases ready <;> exact .stop _ _ fun _ _ => ih ..
     | _ => exact .stop _ _ fun _ _ => ih ..
 theorem turns_mono {n m : Nat} (h : n ≤ m) (w : Around P) (a : At P) : Le (turns n w a) (turns m w a) := by
   induction h with
@@ -269,6 +274,13 @@ theorem node_turn (call : Calls P) (n : Nat) (w : Around P) {part : Fin P.world.
       exact congrArg (Task.stop _ w) (funext fun n => funext fun w => by obtain ⟨_ | _ | _ | n, l⟩ := n <;> first | rfl | omega)
     · simp only [At.turn.node, does, h, ite_false, andThen]; rfl
   | receiveBy i => exact congrArg (Task.stop _ w) (funext fun x => funext fun w => by cases x <;> rfl)
+  | whenRead f slots kind =>
+    obtain ⟨h, e⟩ := e
+    simp only [At.turn.node, does, ask_bind, bind_assoc, andThen]
+    refine congrArg _ (funext fun r => ?_)
+    cases r with
+    | error => rfl
+    | ok => exact congrArg (Task.stop _ w) (funext fun x => funext fun w => by cases x <;> rfl)
   | _ => rfl
 
 /-- How many nodes a part may take that is `n` deep. -/
@@ -620,7 +632,9 @@ theorem follows_turns (n : Nat) : ∀ (w : Around P) (a : At P) (t : Whole P), L
         | receive box q got late self => cases late with
           | none => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.receive box q) { w with all } got rfl fun i w' => ih _ _ _ (h i w')
           | some late => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.receiveBy box q late.1) { w with all } (fun x => match x with | some x => got x | none => late.2) rfl fun i w' => ih _ _ _ (h i w')
-        | when_ t got self => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.when_ t) { w with all } got rfl fun i w' => ih _ _ _ (h i w')
+        | when_ t got ready self => cases ready with
+          | none => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.when_ t) { w with all } got rfl fun i w' => ih _ _ _ (h i w')
+          | some ready => cases h with | none => exact .none _ _ _ | stop _ _ h => exact .stop (.whenRead t) { w with all } (fun x => match x with | some d => got d | none => ready) rfl fun i w' => ih _ _ _ (h i w')
         | spawn new a => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.spawn new) (fun _ => a) h
         | finish => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop .finish (fun x => x.elim) fun x => x.elim
         | exit s => cases h with | none => exact .none _ _ _ | stop _ _ h => exact stop (.exit s) (fun x => x.elim) fun x => x.elim

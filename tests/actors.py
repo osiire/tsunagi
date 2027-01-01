@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """actors.py PORT [functions]: actors. Each has an inbox of its own and goes on in whichever thread has time. With `functions` the program is made by `tsu functions`."""
-import build, os, socket, subprocess, sys, tempfile, time
+import atexit, build, os, socket, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); failed = 0
 PROGRAM = '''abbrev Ask := Nat × To
 abbrev Note := Nat × List String
@@ -458,7 +458,8 @@ with tempfile.TemporaryDirectory() as d:
         p = subprocess.run([f"{d}/alone"], capture_output=True, timeout=9); check("alone", (p.returncode, p.stderr) == (0, b"one\n"), p)
     ok, out = build.build(d, "queue", PROGRAM.replace("PORT", str(PORT))); check("builds", ok, out)
     if ok:
-        def begin(*mode): return subprocess.Popen([f"{d}/queue", *mode], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Whatever goes wrong, nobody keeps the port.
+        def begin(*mode): p = subprocess.Popen([f"{d}/queue", *mode], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE); atexit.register(p.kill); return p
         def ends(name, p, begun, says="", least=0, most=8):
             try: code = p.wait(20)
             except subprocess.TimeoutExpired: p.kill(); code = "no end"

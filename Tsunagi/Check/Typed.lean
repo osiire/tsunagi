@@ -110,6 +110,9 @@ def opsIn (named : Named T) (W : World T) (cells : W.cells = named.cells) (home 
     found := ⟨_, .fn f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
   if let some f := named.whens.lookup name then
     found := ⟨_, .when_ f (cells ▸ (← slotsIn named.cells f.cells))⟩ :: found
+  if name.endsWith ".orRead" then if let some f := named.whens.lookup (name.dropEnd ".orRead".length).toString then
+    let slots : Slots W.cells f.cells := cells ▸ (← slotsIn named.cells f.cells)
+    found := (Thing.names.filterMap fun (_, t) => if can : t.waits = true then some ⟨_, .whenRead f slots t can⟩ else none) ++ found
   if let some i := named.index[name]? then
     if h : i < W.sigs.size then
       -- What never comes back is not asked of another thread. Called like this, it goes on where it is.
@@ -311,7 +314,8 @@ partial def RawProg.common (p : RawProg) (fns : List (String × List String)) (w
 /-- What is wrong with a program, if one knows the types of its functions. -/
 def RawProg.problems (p : RawProg) (fns : List (String × Sig)) : List String × List (String × Inferred) :=
   let sigs := p.sigs fns
-  let names := (acts.map (·.1)).eraseDups ++ fns.map (·.1) ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.queueOps.map (·.1) ++ p.futureOps.map (·.1)
+  let (reads, own) := (fns.map (·.1)).partition (·.endsWith ".orRead")
+  let names := (acts.map (·.1)).eraseDups ++ own ++ reads.eraseDups ++ p.bodies.map (·.name) ++ p.stateOps.map (·.1) ++ p.queueOps.map (·.1) ++ p.futureOps.map (·.1)
   let twice := (names.filter fun n => (names.filter (· == n)).length > 1).eraseDups
   let found := p.bodies.map fun b => (b.name, b.infer sigs (showTy p.names))
   ((p.bodies.filter (!isLongName ·.name)).map (s!"'{·.name}' is not a name")
@@ -328,7 +332,7 @@ def RawProg.hired (p : RawProg) (waits : Bool) : Nat := if !p.elsewhere.isEmpty 
 def RawProg.stays (p : RawProg) : Array Bool := let l := p.spawned; (p.bodies.map fun b => (l.lookup b.name).getD false).toArray
 
 def RawProg.prog (p : RawProg) (fns : List (String × Fn T)) (cells : Ctx) (whens : List (String × When T) := []) : Except (List String) (Prog T) := do
-  let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.map fun (n, f) => (n, f.sig))
+  let (problems, found) := p.problems (fns.map (fun (n, f) => (n, f.sig)) ++ whens.flatMap fun (n, f) => (n, f.sig) :: f.sig.orReads n)
   unless problems.isEmpty do throw problems
   let bodies := p.bodies.toArray
   let states ← p.names.states.mapM fun s => match s.state with

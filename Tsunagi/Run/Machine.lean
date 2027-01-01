@@ -54,8 +54,8 @@ def onEvent (ready timeout told : Live P) : How → Option (Live P)
   | .ready => some ready
   | .late => some timeout
   | .told => some told
-/-- What waits for a letter or for cells goes on without one only when it is late. -/
-def onLate (late : Option (Live P)) : How → Option (Live P) | .late => late | _ => none
+/-- What waits for a letter or for cells goes on without one only when it is late, or when something else that it waits for is ready. -/
+def onLate (late : Option (Live P)) (ready : Option (Live P) := none) : How → Option (Live P) | .late => late | .ready => ready | .told => none
 /-- If it can go on in another thread. What is a function cannot: nobody but itself knows what is open in it. -/
 def Live.free : Live P → Option { a : At P // a.goes = true }
   | .graph a => if h : a.goes = true then some ⟨a, h⟩ else none
@@ -232,17 +232,18 @@ def Machine.take : Machine P → Whose → Turn P (Live P) → Talk (Next P)
           | _, _ => .call (.expect crew box.fd bell) fun there =>
             .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (·.2)), fun _ => none, some (boxKey box.fd), whose, some (.letter box.fd queue got)⟩, id + 1, server, none, todo, knock,
               ears.add (boxKey box.fd) id, if there matches .ok false then told else id :: told, futures, came⟩)
-      | .when_ t got self => match Shared.place all.common t.slots with
+      | .when_ t got ready self => match Shared.place all.common t.slots with
         | none => broken "a cell is not where others can change it"
         | some c => role.with fun crew bell => .call (.attempt c t.f.writes t.once) fun
           | .error _ => broken "nobody can look into a cell"
-          | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id, server, some (got d, whose), todo, knock, ears, told, futures, came⟩)
+          -- Another number: epoll may still say under this one that something can be read.
+          | .ok (some d, _) => .done (.go ⟨epoll, role, all, loop, id + 1, server, some (got d, whose), todo, knock, ears, told, futures, came⟩)
           | .ok (none, seen) => match (t.f.late t.needs), self.bind Live.free, role.shares && whose != .client with
             -- As for a letter.
             | none, some ⟨a, goes⟩, true => giveAway epoll a.handles (.parkAt crew c t.f.uses seen (.task a goes))
               (.go ⟨epoll, role, all, loop, id, server, none, todo, knock, ears, told, futures, came⟩)
             | late, _, _ => .call (.watch crew c t.f.uses seen bell) fun there =>
-              .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)), fun _ => none, some cellsKey, whose, some (.cells t got)⟩, id + 1, server, none, todo, knock,
+              .done (.go ⟨epoll, role, all, loop.park id ((late.map (·.1)).getD never) ⟨onLate (late.map (got ·.2)) ready, fun _ => none, some cellsKey, whose, some (.cells t got)⟩, id + 1, server, none, todo, knock,
                 ears.add cellsKey id, if there matches .ok false then told else id :: told, futures, came⟩)
       | .spawn new a => match if P.stays.getD new.part false then none else role.post, Live.free (.graph new) with
         | some (crew, _), some ⟨b, goes⟩ => giveAway epoll b.handles (.hand crew (.task b goes))

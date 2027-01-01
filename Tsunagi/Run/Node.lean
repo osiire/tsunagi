@@ -187,8 +187,8 @@ inductive Turn (P : Prog T) (A : Type u)
   | post (to : Nat) (what : Letter P) (ok full gone : A)
   /-- `late`: how long it waits, and what then. `self`: the same task before it has looked into the inbox. So it can go on in another thread. What is a function has none. -/
   | receive (box : Handle) (queue : Fin P.world.queues.length) (got : P.world.queues[queue].val.den T → A) (late : Option (Nat × A)) (self : Option A)
-  /-- `self`: as for `receive`. It is used if there is no deadline. -/
-  | when_ (t : Tries P) (got : Did T t.f.sig → A) (self : Option A)
+  /-- `ready`: epoll says under the number of the task when something open can be read, and then it goes on here. `self`: as for `receive`. It is used if there is no deadline. -/
+  | when_ (t : Tries P) (got : Did T t.f.sig → A) (ready : Option A) (self : Option A)
   | spawn (new : At P) (here : A)
   | finish
   | exit (status : UInt8)
@@ -226,7 +226,12 @@ where
       | .exit status => .exit status)
     | _, .fn f slots, e, same, _ =>
       (all.run f slots e).bind fun (d, all) => .done (all, .go ((same ▸ d : Did T block.sig).go block rest stack))
-    | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) (some self))
+    | _, .when_ f slots, e, same, _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ (d : Did T f.sig) : Did T block.sig).go block rest stack) none (some self))
+    | _, .whenRead f slots kind _, (h, e), same, _ => (perform.watch epoll id h .readable).bind fun
+      -- First epoll and then the cells: so nothing is missed in between.
+      | .ok _ => .done (all, .when_ ⟨f, slots, e⟩ (fun d => (same ▸ f.did kind { h with known := true } d : Did T block.sig).go block rest stack)
+          (some ((same ▸ f.ready kind { h with known := true } : Did T block.sig).go block rest stack)) none)
+      | .error why => .done (all, .go ((same ▸ f.failed kind h (.of why) : Did T block.sig).go block rest stack))
     | _, .call callee, e, same, whole =>
       let entry := (P.body callee).entry
       .done (all, .go ⟨callee, entry.target, entry.fits.run e, .push part block rest same (fun h => whole (Bool.or_eq_true_iff.2 (.inl h))) stack⟩)

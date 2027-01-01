@@ -39,6 +39,8 @@ inductive Ask (P : Prog T) : Type → Type
   /-- `none`: it is late. -/
   | receiveBy (box : Handle) (queue : Fin P.world.queues.length) (until_ : Nat) : Ask P (Option (P.world.queues[queue].val.den T))
   | when_ (t : Tries P) : Ask P (Did T t.f.sig)
+  /-- `none`: something can be read. -/
+  | whenRead (t : Tries P) : Ask P (Option (Did T t.f.sig))
   | spawn (new : At P) : Ask P Unit
   | finish : Ask P Empty
   | exit (status : UInt8) : Ask P Empty
@@ -57,7 +59,8 @@ def Ask.turn {P : Prog T} {A : Type u} : {ι : Type} → Ask P ι → (ι → A)
   | _, .post to what, g => .post to what (g 0) (g 1) (g 2)
   | _, .receive box q, g => .receive box q g none none
   | _, .receiveBy box q until_, g => .receive box q (fun a => g (some a)) (some (until_, g none)) none
-  | _, .when_ t, g => .when_ t g none
+  | _, .when_ t, g => .when_ t g none none
+  | _, .whenRead t, g => .when_ t (fun d => g (some d)) (some (g none)) none
   | _, .spawn new, g => .spawn new (g ())
   | _, .finish, _ => .finish
   | _, .exit status, _ => .exit status
@@ -77,7 +80,7 @@ def Turn.map {P : Prog T} {A : Type u} {B : Type v} (f : A → B) : Turn P A →
   | .closeBox box a => .closeBox box (f a)
   | .post to what a b c => .post to what (f a) (f b) (f c)
   | .receive box q got late self => .receive box q (fun a => f (got a)) (late.map fun x => (x.1, f x.2)) (self.map f)
-  | .when_ t got self => .when_ t (fun d => f (got d)) (self.map f)
+  | .when_ t got ready self => .when_ t (fun d => f (got d)) (ready.map f) (self.map f)
   | .spawn new a => .spawn new (f a)
   | .finish => .finish
   | .exit status => .exit status
@@ -87,7 +90,7 @@ theorem Ask.map_turn {P : Prog T} {A : Type u} {B : Type v} (f : A → B) {ι : 
 /-- What a function knows of it. -/
 def Turn.stays {P : Prog T} {A : Type u} : Turn P A → Turn P A
   | .receive box q got late _ => .receive box q got late none
-  | .when_ t got _ => .when_ t got none
+  | .when_ t got ready _ => .when_ t got ready none
   | t => t
 
 /-- What there is around a task that runs. `id` is the number under which it would wait. -/

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""when.py [functions]: tasks that sleep until a cell allows what they want to do. Nobody sleeps on when it does, in whichever thread they are, and nobody takes what is not there.
+"""when.py [PORT [functions]]: tasks that sleep until a cell allows what they want to do. Nobody sleeps on when it does, in whichever thread they are, and nobody takes what is not there.
 With `functions` the programs are made by `tsu functions`."""
-import build, resource, subprocess, sys, tempfile, threading, time
-if sys.argv[1:] == ["functions"]: build.FUNCTIONS = True
+import build, os, resource, socket, subprocess, sys, tempfile, threading, time
+PORT = int(sys.argv[1]) if sys.argv[1:] else 18308
+if sys.argv[2:] == ["functions"]: build.FUNCTIONS = True
 failed = 0
 def check(name, good, got=""):
     global failed
@@ -274,10 +275,83 @@ tsu main
       exit status=0
     | none | table | fight | other | letters => exit status=1
 '''
+# A wait for a cell and for a connection at once. Each client is a task, which begins in the first thread. With `away` it goes on in another one.
+READS = '''
+tsu threads 4
+tsu cell news : nat := 0
+tsu update more -> ok of news := ok (news + 1)
+tsu updateWhen heard (seen : nat) -> ok (n : nat) reads news := if news = seen then wait else ok news
+tsu updateWhenBy heardBy (seen : nat) -> ok (n : nat) reads news := if news = seen then wait else ok news
+tsu function nowSeen -> ok (n : nat) reads news := ok news
+tsu function says (n : nat) -> ok (data : bytes) := ok s!"{n}\\n".toUTF8
+tsu function slept -> ok (data : bytes) := ok "slept\\n".toUTF8
+tsu function tooLate -> ok (data : bytes) := ok "late\\n".toUTF8
+tsu function what (data : bytes) -> more | away | pause | late | other := match data[0]?.map (Char.ofNat ·.toNat) with
+  | some 'm' => more | some 'a' => away | some 'p' => pause | some 'l' => late | _ => other
+tsu part answer (conn : connection, data : bytes) -> done (conn : connection) | gone
+  net.sendAll seconds=5
+    | failed => close it=conn; return gone
+  return done
+tsu part talk (conn : connection, seen : nat) -> away (conn : connection, seen : nat) | over
+  repeat
+    heard.orRead n=seen
+      | err => close it=conn; return over
+      | ok =>
+        says n=seen
+        answer
+          | gone => return over
+        continue
+      | ready =>
+    net.receiveSome seconds=5
+      | eof => net.close; return over
+      | failed => close it=conn; return over
+    what
+      | other =>
+      | away => return away
+      | more => more
+      | late =>
+        afterMilliseconds milliseconds=200
+        heardBy.orRead n=seen
+          | err => close it=conn; return over
+          | ok | ready => says n=seen
+          | late => tooLate
+        answer
+          | gone => return over
+      | pause =>
+        -- Until then there is something to read too, and the cells count.
+        afterMilliseconds milliseconds=100
+        sleepUntil
+        more
+        heard.orRead n=seen
+          | err => close it=conn; return over
+          | ready => tooLate
+          | ok => slept
+        -- What epoll says of the connection is not for this wait any more.
+        afterMilliseconds milliseconds=300
+        sleepUntil
+        answer
+          | gone => return over
+tsu part elsewhere (conn : connection, seen : nat) -> never
+  says n=seen
+  answer
+    | gone => finish
+  talk
+    | over => finish
+    | away => close it=conn; finish
+tsu main
+  net.listenOn port=PORT
+    | failed => exit status=3
+  serve most=300
+    | err => close it=socket; exit status=4
+  nowSeen n=seen
+  talk
+    | over => finish
+    | away => elsewhere.spawn; finish
+'''
 with tempfile.TemporaryDirectory() as d:
     made = {}
     def make(name, text): made[name] = build.build(d, name, text)
-    l = [threading.Thread(target=make, args=a) for a in (("apart", APART), ("alone", ALONE))]; [t.start() for t in l]; [t.join() for t in l]
+    l = [threading.Thread(target=make, args=a) for a in (("apart", APART), ("alone", ALONE), *([] if build.FUNCTIONS else [("reads", READS.replace("PORT", str(PORT)))]))]; [t.start() for t in l]; [t.join() for t in l]
     for name, (ok, out) in sorted(made.items()): check(f"builds: {name}", ok and "warning" not in out, out[-3000:])
     if failed: sys.exit(1)
     def run(name, mode, n=0):
@@ -300,4 +374,43 @@ with tempfile.TemporaryDirectory() as d:
     short = run("apart", "other", 0)[2]; c, out, t = run("apart", "other", 300); check("another cell wakes nobody", c == 0 and t < short + 2, (c, out, short, t))
     c, out, _ = run("alone", "turns", 5000); check("one after the other, in one thread", (c, out) == (0, "3 0 0 3\n"), (c, out))
     c, out, _ = run("alone", "permits", 50); check("three at a time, in one thread", (c, out) == (0, "3 0 0 40\n"), (c, out))
+    # `tsu functions` does not know `orRead` yet.
+    if build.FUNCTIONS: print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)
+    p = subprocess.Popen([f"{d}/reads"]); build.listens(PORT, p)
+    def client(away=False):
+        c = socket.create_connection(("127.0.0.1", PORT), 5); f = c.makefile("rb"); f.say = lambda b: c.sendall(b); f.end = lambda: (f.close(), c.close())
+        if away: f.say(b"a"); f.n = int(f.readline())
+        return f
+    def told(f, least):
+        """Reads numbers until one is large enough."""
+        last = 0
+        while last < least: last = int(f.readline() or b"999999")
+        return last
+    def spent(): return sum(map(int, open(f"/proc/{p.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
+    def open_(): return len(os.listdir(f"/proc/{p.pid}/fd"))
+    try:
+        first = open_()
+        for away in (False, True):
+            where = "in another thread" if away else "in the first thread"
+            a, b = client(away), client(away); time.sleep(.1)
+            a.say(b"m"); x = a.readline(); y = b.readline(); check(f"who waits for both hears of the cell, {where}", x == y and x.strip().isdigit(), (x, y)); n = int(x)
+            a.say(b"o"); time.sleep(.05); a.say(b"m"); got = told(b, n + 1), told(a, n + 1); check(f"and what comes over the connection, {where}", got == (n + 1, n + 1), got)
+            t = time.time(); b.say(b"l"); got = b.readline(); t = time.time() - t; check(f"and is late after its time, {where}", got == b"late\n" and .19 < t < 1.5, (got, t))
+            t = time.time(); b.say(b"p"); time.sleep(.03); b.say(b"o"); got = b.readline(); t = time.time() - t; check(f"what the cells say counts, and then it sleeps as long as it wants, {where}", got == b"slept\n" and .39 < t < 1.5, (got, t))
+            l = [client(away) for _ in range(100)]; time.sleep(.2); told(a, n + 2)
+            def many(f):
+                for _ in range(50): f.say(b"m"); time.sleep(.001)
+            ts = [threading.Thread(target=many, args=(f,)) for f in l[:4]]; [t.start() for t in ts]; [t.join() for t in ts]
+            # Two that come together are one piece, so nobody knows how many there were. But all end with the same.
+            time.sleep(.5); a.say(b"m"); last = told(a, n + 3); time.sleep(.3)
+            def rest(f):
+                f.say(b"l"); got = 0
+                while (x := f.readline()) not in (b"late\n", b""): got = int(x)
+                return got
+            last = rest(a); got = {rest(f) for f in l}; check(f"a hundred that wait for both miss nothing, {where}", got == {last}, (got, last))
+            [f.end() for f in l + [a, b]]
+        l = [client(i % 2) for i in range(20)]; time.sleep(.2); before = spent(); time.sleep(1); used_by = spent() - before; check("who waits for both needs no processor", used_by < 10, used_by)
+        [f.end() for f in l]; time.sleep(.3); check("nothing is left open", open_() == first, (open_(), first)); check("it still runs", p.poll() is None, p.poll())
+    except Exception as e: check("the clients", False, e)
+    finally: p.kill(); p.wait()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

@@ -69,15 +69,18 @@ def namesOf (l : List Item) : Except String Names := do
   return { types, states, pools, futures, duties, queues }
 /-- The part of `shrink.future`, `shrink.begin` and so on. -/
 def ofFuture (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
-def fnSigs (names : Names) (l : List Item) : Except String Sigs := l.filterMapM fun
+/-- Why something has no `orRead`, for who has asked for one. -/
+def noReads (n : Name) : String := if (ofFuture ["orRead"] n.toString).isSome then ". Only what `tsu updateWhen` or `updateWhenBy` declares has an `orRead`, and only if it has nothing with the name `conn` and no outcome `ready` or `err` itself" else ""
+def fnSigs (names : Names) (l : List Item) : Except String Sigs := (·.flatten) <$> l.mapM fun
   | .fn n _ needs outs _ _ manner => do
     let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
     let needs ← readCtx names needs
-    return some (n, match manner with
+    let sig : Sig := match manner with
       | .plain | .waits false => ⟨needs, outs⟩
       | .within _ => ⟨needs, outs ++ [("tooLong", [])]⟩
-      | .waits true => ⟨needs ++ [("deadline", .val .time)], outs ++ [("late", [])]⟩)
-  | _ => pure none
+      | .waits true => ⟨needs ++ [("deadline", .val .time)], outs ++ [("late", [])]⟩
+    return (n, sig) :: if manner.waits? then sig.orReads n else []
+  | _ => pure []
 def bodies (names : Names) (l : List Item) : Except String (List RawBody) := l.filterMapM fun
   | .part n needs exits entry nodes apart =>
     return some ⟨n, ← readCtx names needs, ← exits.mapM fun (o, Γ) => return (o, ← readCtx names Γ), entry, nodes, apart⟩
@@ -597,7 +600,7 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
       for n in ← meanings x.getId do if let some p := ofFuture ["begin", "await", "forget"] n then
         if (← known).any fun | .part q _ _ _ _ apart => q == p && !apart | _ => false then
           throwErrorAt x "`{written p}` is not `apart`. Write `apart` after its outcomes, and another thread can do it meanwhile. With `{written p}.spawn` it goes on by itself, and nobody gets its outcome"
-      throwErrorAt x "there is no operation, function or part '{x.getId}'"
+      throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}"
   if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
     throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
   -- Which form is meant depends on types, which are looked at later. It has the outcomes that are written here.
@@ -760,7 +763,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     | none => pure sigs
     | some x => do
       let sigs := match (← meanings x.getId).find? fun n => sigs.any (·.1 == n) with | some n => sigs.filter (·.1 == n) | none => []
-      if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'"
+      if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}"
       pure sigs
   let vars (Γ : Ctx) := if Γ.isEmpty then "" else s!" ({showCtx names Γ})"
   logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}{if let (some _, some part) := (x, ofFuture ["spawn"] n) then s!". {prog.whereTo part}" else ""}")))
@@ -808,7 +811,7 @@ def reached (l : List Item) : List Item := Id.run do
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
     | some (.part _ needs exits _ nodes _) =>
       let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
-      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget"] n.op).toList) ++ types ++ todo
+      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget", "orRead"] n.op).toList) ++ types ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)

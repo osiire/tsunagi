@@ -262,7 +262,7 @@ def reachedFrom (start : List String) (l : List Item) : List Item := Id.run do
     match l.find? (fun i => i.name == n && !(i matches .type _)) with
     | some (.part _ needs exits _ nodes _) =>
       let types := (needs :: exits.map (·.2)).flatMap fun s => (s.splitOn ", ").filterMap fun v => ofFuture ["future"] v |>.map fun v => (v.splitOn ": ").getLast!
-      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget"] n.op).toList) ++ types ++ todo
+      todo := nodes.flatMap (fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget", "orRead"] n.op).toList) ++ types ++ todo
     | some (.fn _ _ _ _ r w _) => todo := r ++ w ++ todo
     | _ => pure ()
   return usedQueues (l.filter fun i => match i with | .part .. | .fn .. | .cell .. => have_.contains i.name | _ => true)
@@ -715,7 +715,7 @@ def onceRest (ref : Syntax) : CommandElabM Unit := do
 
 /-- The parts that nobody made yet in `n` groups of about the same size, so that Lean can make them side by side. No group needs a part of another. A part that would need several of them, or make one too large, is in none: it is left for a file that takes these groups. Every file that says this must come to the same groups, so nothing here depends on more than the parts. -/
 def groupsOf (n : Nat) (l : List Item) (made : String → Bool) : Array (List String) := Id.run do
-  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget"] n.op).toList, nodes.length) | _ => none
+  let parts := l.filterMap fun | .part x _ _ _ nodes _ => some (x, nodes.flatMap fun n => n.op :: (ofFuture ["spawn", "begin", "await", "forget", "orRead"] n.op).toList, nodes.length) | _ => none
   let names := parts.map (·.1)
   -- Even a part with one node takes Lean as long as some nodes.
   let mut left := parts.filterMap fun (x, ops, size) => if x == "main" || made x then none else some (x, (ops.filter fun o => names.contains o && !made o).eraseDups, size + 4)
