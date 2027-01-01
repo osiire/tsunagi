@@ -201,9 +201,9 @@ tsu part onManuals (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /manuals/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="docs/manuals/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  docsCount.count name=".docs"
+  docsCount.count
   sendPublic
   return done
 
@@ -214,9 +214,9 @@ tsu part onDrivers (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /drivers/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="docs/drivers/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  docsCount.count name=".docs"
+  docsCount.count
   sendPublic
   return done
 
@@ -225,9 +225,9 @@ tsu part onPress (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /press/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="docs/press/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  docsCount.count name=".docs"
+  docsCount.count
   sendPublic
   return done
 
@@ -236,9 +236,9 @@ tsu part onCatalog (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /catalog/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="shop/catalog/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  shopCount.count name=".shop"
+  shopCount.count
   sendPublic
   return done
 
@@ -247,9 +247,9 @@ tsu part onPictures (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /pictures/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="shop/pictures/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  shopCount.count name=".shop"
+  shopCount.count
   sendPublic
   return done
 
@@ -260,9 +260,9 @@ tsu part onOrders (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /orders/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="shop/orders/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  shopCount.count name=".shop"
+  shopCount.count
   sendInternal
   return done
 
@@ -273,9 +273,9 @@ tsu part onInvoices (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /invoices/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="shop/invoices/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  shopCount.count name=".shop"
+  shopCount.count
   sendInternal
   return done
 
@@ -286,9 +286,9 @@ tsu part onHandbook (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /handbook/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="staff/handbook/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  staffCount.count name=".staff"
+  staffCount.count
   sendInternal
   return done
 
@@ -299,9 +299,9 @@ tsu part onForms (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /forms/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="staff/forms/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  staffCount.count name=".staff"
+  staffCount.count
   sendInternal
   return done
 
@@ -312,9 +312,9 @@ tsu part onMinutes (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /minutes/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="staff/minutes/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  staffCount.count name=".staff"
+  staffCount.count
   sendInternal
   return done
 
@@ -325,9 +325,9 @@ tsu part onAudit (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /admin/audit/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="admin/audit/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  adminCount.count name=".admin"
+  adminCount.count
   sendInternal
   return done
 
@@ -340,9 +340,9 @@ tsu part onBackups (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /admin/backups/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="admin/backups/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  adminCount.count name=".admin"
+  adminCount.count
   sendInternal
   return done
 
@@ -353,9 +353,9 @@ tsu part onKeys (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /admin/keys/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="admin/keys/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  adminCount.count name=".admin"
+  adminCount.count
   sendInternal
   return done
 
@@ -366,9 +366,9 @@ tsu part onRota (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /admin/rota/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="admin/rota/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  adminCount.count name=".admin"
+  adminCount.count
   sendInternal
   return done
 
@@ -379,9 +379,9 @@ tsu part onSalaries (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /salaries/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="staff/salaries/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  staffCount.count name=".staff"
+  staffCount.count
   sendInternal
   return done
 
@@ -392,9 +392,9 @@ tsu part onPrices (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /partner/prices/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="partner/prices/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  partnerCount.count name=".partner"
+  partnerCount.count
   sendPartner
   return done
 
@@ -405,9 +405,9 @@ tsu part onContracts (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /partner/contracts/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="partner/contracts/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  partnerCount.count name=".partner"
+  partnerCount.count
   sendPartner
   return done
 
@@ -420,9 +420,9 @@ tsu part onSamples (conn : http.owing, request : bytes) -> done
   http.pathIn start="GET /partner/samples/"
     | no => http.answer status=404 body="not found\n"; return done
   openIn folder="partner/samples/" path=path
-    | missing => lostCount.count name=".lost"; http.answer status=404 body="not found\n"; return done
+    | missing => lostCount.count; http.answer status=404 body="not found\n"; return done
     | broken => http.answer status=500 body="error\n"; return done
-  partnerCount.count name=".partner"
+  partnerCount.count
   sendPartner
   return done
 

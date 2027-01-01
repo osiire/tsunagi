@@ -32,8 +32,8 @@ tsu function sizeOf (body : bytes) -> ok (size : text) | bad :=
   | some n => ok (if n < 10 then "small" else if n < 100 then "medium" else "large")
 
 tsu cell orders : nat := 0
-tsu function oneMore -> ok (value : nat) writes orders := ok (orders + 1) (orders + 1)
-tsu function oneLess -> ok (value : nat) | none writes orders := if orders == 0 then none orders else ok (orders - 1) (orders - 1)
+tsu update oneMore -> ok of orders := ok (orders + 1)
+tsu update oneLess -> ok | none of orders := if orders == 0 then none orders else ok (orders - 1)
 
 /-- the answer, and the word for what was asked -/
 tsu part answerTo (conn : http.owing, request : http.Request) -> ok (conn : http.owing, answer : http.Answer, route : text) | over (status : nat)
@@ -49,7 +49,8 @@ tsu part answerTo (conn : http.owing, request : http.Request) -> ok (conn : http
       sleepUntil
       elapsed
       shop.packing
-      shop.waiting
+      -- Not `shop.waiting` with the number that it was: another task may have said a newer one meanwhile.
+      shop.waiting.down
       thanks
       return ok
   http.takeBody most=1000 seconds=5
@@ -58,7 +59,7 @@ tsu part answerTo (conn : http.owing, request : http.Request) -> ok (conn : http
     | bad => noSense; return ok
   shop.ordersTaken
   oneMore
-  shop.waiting
+  shop.waiting.up
   thanks
   return ok
 

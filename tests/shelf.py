@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """shelf.py SHELF PORT: programs/Shelf/Main.lean, as a browser uses it. SHELF must have been built with PORT."""
-import http.client, os, re, subprocess, sys, tempfile, time
+import concurrent.futures, http.client, os, re, subprocess, sys, tempfile, time
 APP, PORT = os.path.abspath(sys.argv[1]), int(sys.argv[2]); failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:900], flush=True)
@@ -30,5 +30,15 @@ with tempfile.TemporaryDirectory() as d:
         want = re.compile(r' info  httpLog\.answered answered client="127\.0\.0\.1:\d+" method="GET" path="/get/' + ids[0] + r'" status=404 bytes=\d+ whole=true milliseconds=\d+\n'); end = time.time() + 5
         while not want.search(l := open(d + "/log").read()) and time.time() < end: time.sleep(.02)
         check("without a word in the program, the log has who, what and how it went", want.search(l) and ' method="POST" ' in l and "p.png" not in l, l[-900:])
+        # Many at once, and killed right after the last answer: the list in the file is the newest, and not one that was written late.
+        # One from before is in the list, and its file is gone.
+        old = len(re.findall("/get/", ask("GET", "/").body.decode()))
+        for turn in range(5):
+            with concurrent.futures.ThreadPoolExecutor(12) as pool: got = list(pool.map(lambda i: put(f"{turn}-{i}", "x/y", b"1").status, range(40)))
+            p.kill(); p.wait(); p = start(); page = ask("GET", "/").body.decode(); names = {n for n in re.findall(r"\d+-\d+(?=<)", page)}
+            there = len(re.findall("/get/", page)); files = len(os.listdir(d + "/files"))
+            if not (set(got) == {303} and there - old == files == 40 * (turn + 1) and all(f"{turn}-{i}" in names for i in range(40))): break
+        else: turn = "all"
+        check("put at the same time", turn == "all", (turn, set(got), there, files))
     finally: p.kill(); p.wait()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

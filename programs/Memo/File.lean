@@ -62,42 +62,98 @@ tsu function restore (data : bytes) -> ok | bad writes memos :=
   match readFile data with | some m => ok m | none => bad memos
 tsu function cannotRead (why : reason) -> ok (why : text) := ok why.text
 tsu function unreadable -> ok (why : text) := ok ".memos is not a file of this program. It stops, so as not to write over it"
-/-- what was saved before -/
-tsu part remember -> ok | failed (why : text)
-  loadFile name=".memos"
-    | missing => return ok
-    | err => cannotRead; return failed
-  restore
-    | bad => unreadable; return failed
-  return ok
-
-tsu function find (view : View) -> ok (answer : http.Answer) | missing reads memos :=
+tsu function all -> ok (memos : Memos) reads memos := ok memos
+tsu function find (view : View, memos : Memos) -> ok (answer : http.Answer) | missing :=
   match memos.page view with | some p => ok p | none => missing
 /-- a page with memos; `failed` never happens here -/
 tsu part render (view : View) -> ok (answer : http.Answer) | missing | failed (answer : http.Answer)
+  all
   find
     | missing => return missing
   return ok
 
+/-! One task alone changes the memos, one change after the other. It looks at them, writes the file, and only then they are changed: if two did that at the same time, the change of one would be lost. -/
+
 /-- what is to be saved; nothing changes before that has worked -/
-tsu function decide (act : Action, seconds : nat) -> save (new : Memos, file : bytes, to : text) | nothing (to : text) | missing | conflict (answer : http.Answer) reads memos :=
-  let new (m : Memos) (to : String) := save m m.file to
+tsu function decide (act : Action, seconds : nat, memos : Memos) -> save (new : Memos, to : text) | nothing (to : text) | missing | conflict (answer : http.Answer) :=
+  let new (m : Memos) (to : String) := save m to
   match act.on (act.id.bind memos.find) seconds with
   | .add text => new (memos.add text seconds) "/"
   | .put x to => new (memos.put x) to
   | .purge id => new (memos.purge id) "/trash"
   | .nothing to => nothing to | .missing => missing | .conflict p => conflict p
 tsu function keep (new : Memos) -> ok writes memos := ok new
-tsu function notSaved (act : Action, why : reason) -> ok (answer : http.Answer) := ok (act.again (esc why.text))
-/-- does it, and says where the browser goes then. No other task runs between `decide` and `keep`, so no change gets lost -/
-tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer)
+tsu function fileOf (new : Memos) -> ok (data : bytes) := ok new.file
+
+/-- What became of a wish. -/
+inductive Outcome | done (to : String) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer)
+tsu queue outcomes of Outcome most 1
+/-- What somebody wants, when that was, and where to say what became of it. -/
+abbrev Wish := Action × Nat × To
+tsu queue wishes of Wish most 1000
+tsu function wish (act : Action, seconds : nat, to : outcomes.to) -> ok (data : Wish) := ok (act, seconds, to)
+tsu function wished (data : Wish) -> ok (act : Action, seconds : nat, reply : outcomes.to) := ok data.1 data.2.1 data.2.2
+tsu function isDone (to : text) -> ok (data : Outcome) := ok (.done to)
+tsu function isMissing -> ok (data : Outcome) := ok .missing
+tsu function inConflict (answer : http.Answer) -> ok (data : Outcome) := ok (.conflict answer)
+tsu function notSaved (act : Action, why : reason) -> ok (data : Outcome) := ok (.failed (act.again (esc why.text)))
+tsu function outcomeOf (data : Outcome) -> done (to : text) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer) :=
+  match data with | .done to => done to | .missing => missing | .conflict a => conflict a | .failed a => failed a
+tsu function tooMany (act : Action) -> ok (answer : http.Answer) := ok (act.again (esc "Too many want to change something now."))
+
+tsu part settle (act : Action, seconds : nat) -> ok (data : Outcome)
+  all
   decide
-    | nothing => return done
+    | nothing => isDone; return ok
+    | missing => isMissing; return ok
+    | conflict => inConflict; return ok
+    | save =>
+  fileOf
+  saveToDisk name=".memos"
+    | err => notSaved; return ok
+  keep
+  isDone
+  return ok
+tsu part keeper (inbox : wishes.inbox) -> never
+  repeat
+    wishes.receive
+    wished
+    settle
+    outcomes.send to=reply
+      | ok | full | gone => continue
+/-- Where the one is reached who changes them. -/
+tsu cell theKeeper : To := default
+tsu function isThere (to : wishes.to) -> ok writes theKeeper := ok to
+tsu function whoKeeps -> ok (keeper : wishes.to) reads theKeeper := ok theKeeper
+
+tsu part begin_ -> ok
+  wishes.open
+  isThere
+  keeper.spawn
+  return ok
+/-- what was saved before. Only after this the memos can be changed -/
+tsu part remember -> ok | failed (why : text)
+  loadFile name=".memos"
+    | missing => begin_; return ok
+    | err => cannotRead; return failed
+  restore
+    | bad => unreadable; return failed
+  begin_
+  return ok
+
+/-- does it, and says where the browser goes then -/
+tsu part change (act : Action, seconds : nat) -> done (to : text) | missing | conflict (answer : http.Answer) | failed (answer : http.Answer)
+  outcomes.open inbox=mine
+  wish
+  whoKeeps
+  wishes.send to=keeper
+    | full | gone => outcomes.close inbox=mine; tooMany; return failed
+  outcomes.receive inbox=mine
+  outcomes.close inbox=mine
+  outcomeOf
     | missing => return missing
     | conflict => return conflict
-    | save => saveToDisk name=".memos" data=file
-        | err => notSaved; return failed
-  keep
+    | failed => return failed
   return done
 
 end memoFile

@@ -116,7 +116,9 @@ with tempfile.TemporaryDirectory() as d:
         check("nothing else is there", b" 404 " in raw(PORT + 1, b"GET / HTTP/1.1\r\n\r\n") and b" 404 " in raw(PORT + 1, b"GET /metricsx HTTP/1.1\r\n\r\n") and b" 404 " in raw(PORT + 1, b"POST /metrics HTTP/1.1\r\n\r\n"))
         s = socket.create_connection(("127.0.0.1", PORT + 1)); t = time.time(); page(PORT + 1); check("a silent one is let go", 1 < time.time() - t < 5, time.time() - t); s.close()
         for _ in range(50): socket.create_connection(("127.0.0.1", PORT + 1)).close()
-        time.sleep(.2); page(PORT + 1); check("nothing stays open", len(os.listdir(f"/proc/{p.pid}/fd")) == n, n); check("it still runs", p.poll() is None)
+        opened = lambda: len(os.listdir(f"/proc/{p.pid}/fd")); end = time.time() + 3; page(PORT + 1)
+        while opened() != n and time.time() < end: time.sleep(.05)
+        check("nothing stays open", opened() == n, (opened(), n)); check("it still runs", p.poll() is None)
 
         q = start(d + "/own"); check("the other one listens", build.listens(PORT + 2, q)); m = page(PORT + 2)[1]
         check("a label with all that is odd", get("shop_orders_taken_total", kind='a"b\\\nc} 7\nü', size="3") == 42, m); check("a gauge", get("shop_busy") == 4, m)

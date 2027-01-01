@@ -15,9 +15,8 @@ tsu state seat of nothing with number : nat
 /-- from now on nobody comes in, and `next` says `over`. `http.drain` and `grpc.drain` do it themselves -/
 tsu update stop -> ok of shut := ok true
 tsu updateWhenBy stops -> ok reads shut := if shut then ok else wait
-/-- waits until there is a seat -/
-tsu updateWhen room (most : nat) -> ok | over reads shut, guests := if shut then over else if guests < max 1 most then ok else wait
-tsu update sit -> ok (number : nat) of guests := ok (guests + 1) (guests + 1)
+/-- waits until there is a seat, and takes it. It is taken before anybody comes in, so that nobody is here who does not count -/
+tsu updateWhen room (most : nat) -> ok (number : nat) | over of guests reads shut := if shut then over guests else if guests < max 1 most then ok (guests + 1) (guests + 1) else wait
 tsu update rise -> ok of guests := ok (guests - 1)
 /-- This computer has no more of something, such as open files. `wait`: somebody is here, who will give something back when they go. -/
 tsu function othersHere -> yes (seen : nat) | no reads guests := if guests == 0 then no else yes guests
@@ -32,16 +31,16 @@ tsu part next (socket : listener, most : nat) -> ok (socket : listener, conn : c
       | over => close it=socket; return over
     accept
       | ok =>
-        sit
         seat.make it=seat
         return ok
       | err =>
+        rise
         othersHere
           | no => close it=socket; return failed
         after seconds=1
         fewer
           | ok | late => continue
-      | again =>
+      | again => rise
     after seconds=3600
     stops.orRead conn=socket
       | ok => close it=socket; return over

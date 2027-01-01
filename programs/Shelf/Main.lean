@@ -51,10 +51,45 @@ tsu function start -> ok (answer : http.Answer) reads things := ok (page things)
 /-- only names that we have given: what the browser asks for never becomes the name of a file by itself -/
 tsu function find (id : text) -> ok (name : text, saved : http.Answer, shown : http.Answer) | no reads things :=
   match things.find? (·.id == id) with | some t => ok t.id (.download t.name t.type) (.shown t.name t.type) | none => no
-tsu function add (form : http.Form) -> ok (data : bytes) writes things :=
-  let l := form.files.map (fun f => { id := f.stored, name := f.name, type := f.type, size := f.size }) ++ things
-  ok (written l) l
-tsu function without (id : text) -> ok (data : bytes) writes things := let l := things.filter (·.id != id); ok (written l) l
+tsu update add (form : http.Form) -> ok of things := ok (form.files.map (fun f => { id := f.stored, name := f.name, type := f.type, size := f.size }) ++ things)
+tsu update without (id : text) -> ok of things := ok (things.filter (·.id != id))
+
+/-! One task alone writes the list, and always the newest one. If everybody wrote their own, an older list could be the last. -/
+
+tsu queue answers of Bool most 1
+tsu queue wishes of answers.to most 1000
+tsu cell theKeeper : To := default
+tsu function isThere (to : wishes.to) -> ok writes theKeeper := ok to
+tsu function whoKeeps -> ok (keeper : wishes.to) reads theKeeper := ok theKeeper
+tsu function all -> ok (things : Things) reads things := ok things
+tsu function fileOf (things : Things) -> ok (data : bytes) := ok (written things)
+tsu function good -> ok (data : Bool) := ok true
+tsu function bad_ -> ok (data : Bool) := ok false
+tsu function isGood (data : Bool) -> yes | no := if data then yes else no
+tsu part keep -> ok (data : Bool)
+  all
+  fileOf
+  saveToDisk name=".shelf"
+    | err => cannotKeep; bad_; return ok
+  good
+  return ok
+tsu part keeper (inbox : wishes.inbox) -> never
+  repeat
+    wishes.receive data=reply
+    keep
+    answers.send to=reply
+      | ok | full | gone => continue
+/-- when this is `ok`, the list is in the file as it is now, or newer -/
+tsu part save -> ok | failed
+  answers.open inbox=mine
+  whoKeeps
+  wishes.send to=keeper data=to
+    | full | gone => answers.close inbox=mine; return failed
+  answers.receive inbox=mine
+  answers.close inbox=mine
+  isGood
+    | no => return failed
+  return ok
 tsu function said (status : nat, text : text) -> ok (answer : http.Answer) := ok (.text (text ++ "\n") status)
 tsu function home -> ok (answer : http.Answer) := ok (.goTo "/")
 
@@ -71,8 +106,8 @@ tsu part other (conn : http.owing, request : http.Request) -> done (conn : http.
         | over => return over
         | failed => cannotKeep; said status=507 text="There is no room for this."; return done
       add
-      saveToDisk name=".shelf"
-        | err => cannotKeep; said status=507 text="There is no room for this."; return done
+      save
+        | failed => said status=507 text="There is no room for this."; return done
       home
       return done
     | drop =>
@@ -81,8 +116,8 @@ tsu part other (conn : http.owing, request : http.Request) -> done (conn : http.
       http.stored
         | bad => said status=404 text="There is nothing here."; return done
       without
-      saveToDisk name=".shelf"
-        | err => cannotKeep; said status=507 text="There is no room for this."; return done
+      save
+        | failed => said status=507 text="There is no room for this."; return done
       removeFile
         | ok | missing => home; return done
         | err => cannotKeep; home; return done
@@ -120,6 +155,9 @@ tsu logged main (outside : outside)
     | ok =>
       read
         | bad => giveUp why=".shelf makes no sense"
+  wishes.open
+  isThere
+  keeper.spawn
   net.listenOn port=18093
     | failed => giveUp why="the port is in use"
   started port=18093

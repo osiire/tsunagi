@@ -253,11 +253,14 @@ def show_ (path : ByteArray) : String :=
 
 /-- always `Counts.Fits`, so it stays small -/
 tsu cell table : Counts := {}
+/-- How often it was changed, and how many of these changes are in the file. -/
+tsu cell changes : nat := 0
+tsu cell saved : nat := 0
 
-tsu function add (path : path) -> ok writes table steps 1000000 :=
+tsu function add (path : path) -> ok (change : nat) writes table, changes steps 1000000 :=
   do
     Work.spend ((min path.1.size longPath + 8) * table.rows.length)
-    return ok (table.add path.1)
+    return ok (changes + 1) (table.add path.1) (changes + 1)
 
 tsu function write -> ok (data : bytes) reads table steps 1000000 :=
   do
@@ -273,22 +276,36 @@ tsu function text -> ok (text : text) reads table steps 1000000 :=
     let rows := table.rows.mergeSort fun a b => a.2 ≥ b.2
     return ok (String.join (rows.map fun (p, n) => s!"{n} {show_ p}\n") ++ s!"{table.others} (others)\n{table.total} (total)\n")
 
-/-- counts the path and saves; the caller goes on even if that fails -/
-tsu part count (path : path, name : ownFile) -> done
+/-- waits until there is a change that is not in the file -/
+tsu updateWhen another (change : nat) -> ok (change : nat) reads changes := if changes == change then wait else ok changes
+tsu update isSaved (change : nat) -> ok of saved := ok change
+tsu updateWhen hasFile (change : nat) -> ok reads saved := if change ≤ saved then ok else wait
+tsu function none_ -> ok (change : nat) := ok 0
+/-- The only task that writes, and always the newest counts. If everybody wrote, older ones could be the last. -/
+tsu part keeper (name : ownFile) -> never
+  none_
+  repeat
+    another
+    write
+      | tooLong => isSaved; continue
+    saveFile
+      | ok | err => isSaved; continue
+
+/-- counts the path, and waits until that is saved; the caller goes on even if it fails. Only after `load` -/
+tsu part count (path : path) -> done
   add
     | tooLong => return done
-  write
-    | tooLong => return done
-  saveFile
-    | ok | err => return done
+  hasFile
+  return done
 
-/-- reads the counts at the start; after `failed` the program has to end, or `count` would overwrite a file that made no sense -/
+/-- reads the counts at the start; and keeps them there from then on. After `failed` the program has to end, or `count` would overwrite a file that made no sense -/
 tsu part load (name : ownFile) -> done | failed
   loadFile
-    | missing => return done
+    | missing => keeper.spawn; return done
     | err => return failed
   read
     | malformed => return failed
+  keeper.spawn
   return done
 
 end counts

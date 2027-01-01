@@ -66,14 +66,14 @@ tsu main
       http.pathIn start="GET /"
         | no => http.answer status=404 body="not found\n"; finish
       openFile
-        | missing => lost.count name=".lost"; http.answer status=404 body="not found\n"; finish
+        | missing => lost.count; http.answer status=404 body="not found\n"; finish
         | err => http.answer status=500 body="error\n"; finish
       fileSize
         | other => close it=file; http.answer status=404 body="not found\n"; finish
         | err => close it=file; http.answer status=500 body="error\n"; finish
       atMost number=size most=100000000
         | no => close it=file; http.answer status=403 body="too big\n"; finish
-      served.count name=".served"
+      served.count
       http.sendFile seconds=2
         | failed => finish
       finish
