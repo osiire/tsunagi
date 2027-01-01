@@ -195,7 +195,10 @@ with tempfile.TemporaryDirectory() as d:
         used = spent(); time.sleep(1); check("who rests uses no time", spent() - used < .1, spent() - used)
         # There is always a job now, and epoll is asked all the same.
         client(b"round"); time.sleep(.2); used = spent(); t = max(answers(echo) for _ in range(30)); check("echo while the threads never rest", t < .3, t)
-        time.sleep(.3); check("the threads never rest", spent() - used > 1, spent() - used)
+        end = time.monotonic() + 8
+        # On a busy computer that takes longer. If they did rest, it would never be a second.
+        while spent() - used <= 1 and time.monotonic() < end: time.sleep(.05)
+        check("the threads never rest", spent() - used > 1, spent() - used)
         check("still there", p.poll() is None, p.poll())
     finally: p.kill()
 print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

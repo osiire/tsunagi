@@ -133,7 +133,7 @@ How much there is stands in `.log.conf`, and can change while the program runs:
 - Of a path there are at most 1000 characters, and a method that is not a usual one is `other`. What `welcomeAs` was given is in all these lines too. If it has a `client` of its own, that one counts.
 - The parts with `readHead` have the same lines, but for `readHead` itself if it is `tooLong` or `late`: then there is only the line of the answer.
 - `httpMetrics.keep` has no lines, since Prometheus asks all the time.
-- It costs something: 34,200 short answers a second with both lines, and 42,200 in a program without a log, on one efficiency core of an i9-13900KF.
+- It costs something: 34,200 short answers a second with both lines, and 42,200 in a program without a log, on one efficiency core of an i9-13900KF. That was measured when one thread had all clients, and not again since.
 
 ### Lines of your own
 
@@ -208,7 +208,7 @@ tsu main
 - Take `127.0.0.1` if Prometheus runs on the same computer, and otherwise an address of the network inside, or `0.0.0.0` with a firewall before it.
 - Where only one port can be had, `httpMetrics.page` gives the numbers as an `answer` for `reply`. Then the program has to see to it who may ask.
 - Several processes with `net.listenShared` each need an address of their own for this, and Prometheus must know all of them.
-- To count costs a little: 38,200 short answers a second in place of 42,600, on one efficiency core of an i9-13900KF.
+- To count costs a little: 38,200 short answers a second in place of 42,600, on one efficiency core of an i9-13900KF. That was measured when one thread had all clients, and not again since.
 
 The program needs no file for this. If the address is to be another one in each place, take it from the settings (`tsu config`, see `../Tsunagi/README.md`):
 
@@ -365,7 +365,7 @@ When a program is replaced by a new one, nobody should lose an answer:
 
 ## More than one process
 
-A program does all in one thread, so it uses one core. For more, start it several times. Behind a balancer nothing is needed for that, as each has a port or a container of its own. On one computer they can also have the same port, if they listen with `net.listenShared`:
+A server uses as many cores as it has threads: four, or as many as `tsu threads 8` says. That needs nothing else. But the threads wait for each other where they take a task or use a cell, so several processes that share nothing do more on the same cores. Behind a balancer each has a port or a container of its own. On one computer they can also have the same port, if they listen with `net.listenShared`:
 
     address text="0.0.0.0:80"
       | bad => exit status=1
@@ -376,7 +376,7 @@ Linux then gives each new connection to one of them, and it stays there. They mu
 
 - A cell is in one process only. What all should know belongs into a database. A program that keeps its data in memory and in a file of its own, such as `../programs/Memo/Main.lean`, must run once.
 - Each has a pool of its own, so PostgreSQL sees `most` connections for each process. Take less.
-- Each has threads of its own. `tsu threads 1` is enough for many programs then.
+- Each has threads of its own. With `tsu threads 1` a request takes less of a core, but a long calculation holds up all others in that process.
 - What `tsu schedule` does, each of them does. So give it to a program of its own.
 - Linux looks at the addresses and not at who has much to do. With few connections, one process may have most of them.
 - When one ends, a connection that Linux has given to it and that it has not taken yet is broken off. `http.drain` cannot help there.

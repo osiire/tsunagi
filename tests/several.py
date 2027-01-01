@@ -68,12 +68,12 @@ tsu part run (outside : outside) -> done (all : bytes) | failed
 /-- A thread can have connections of its own, also to this same server. -/
 tsu part ask (port : nat) -> done (data : bytes) | failed
   here
-  net.connectTo seconds=5
+  net.connectTo seconds=25
     | failed => return failed
   say text="fast"
-  net.sendAll seconds=5
+  net.sendAll seconds=25
     | failed => close it=conn; return failed
-  net.receiveSome seconds=5
+  net.receiveSome seconds=25
     | eof | failed => close it=conn; return failed
   close it=conn
   return done

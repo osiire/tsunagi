@@ -64,7 +64,7 @@ tsu main
     guest.spawn
 ''' % PORT
 if TLS:
-    PROGRAM = PROGRAM.replace("http.", "https.").replace("https.Request", "http.Request").replace("https.Answer", "http.Answer").replace("  https.welcome\n", '  tlsServer.currentIdentity\n    | missing => close it=conn; finish\n  tlsServer.agree seconds=5\n    | failed => finish\n  https.welcome\n').replace("tsu main\n", 'tsu main\n  loadFile name=".cert" data=certificate\n    | missing | err => exit status=2\n  loadFile name=".key" data=key\n    | missing | err => exit status=2\n  identityIn\n    | bad => exit status=2\n  tlsServer.setIdentity\n', 1)
+    PROGRAM = PROGRAM.replace("http.", "https.").replace("https.Request", "http.Request").replace("https.Answer", "http.Answer").replace("  https.welcome\n", '  tlsServer.currentIdentity\n    | missing => close it=conn; return done\n  tlsServer.agree seconds=5\n    | failed => return done\n  https.welcome\n').replace("tsu main\n", 'tsu main\n  loadFile name=".cert" data=certificate\n    | missing | err => exit status=2\n  loadFile name=".key" data=key\n    | missing | err => exit status=2\n  identityIn\n    | bad => exit status=2\n  tlsServer.setIdentity\n', 1)
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:700], flush=True)
 with tempfile.TemporaryDirectory() as d:

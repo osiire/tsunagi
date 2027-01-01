@@ -135,39 +135,38 @@ Each has a directory of its own, which begins at `Main.lean`:
 
 ## Is it fast enough?
 
-One thread on one efficiency core of an i9-13900KF, with a program made by `tsu main` and 64 connections that ask again and again:
+On efficiency cores of an i9-13900KF, with programs made by `tsu main` and 64 connections that ask again and again, beside `net/http` of Go 1.25 and Spring Boot 4.2 (Tomcat, virtual threads, Java 25) with the same load:
 
-| Each answer | A second | 99% within |
-|---|---|---|
-| a short text | 45,000 | 1.6 ms |
-| ten objects as JSON | 41,600 | 1.7 ms |
-| one row from PostgreSQL, as JSON | 16,200 | 4.2 ms |
-| one row added to PostgreSQL | 12,800 | 6.9 ms |
+| On one core | Tsunagi, `tsu threads 1` | Tsunagi, four threads | Go | Spring Boot |
+|---|---|---|---|---|
+| short texts a second | 40,300 | 34,500 | 72,400 | 32,400 |
+| 99% within | 3.1 ms | 4.8 ms | 1.8 ms | 2.6 ms |
+| ten objects as JSON, a second | 37,300 | 32,300 | 61,300 | 29,900 |
+| 99% within | 2.1 ms | 7.8 ms | 2.1 ms | 2.8 ms |
+| memory | 12 MB | 16 to 18 MB | 11 MB | about 220 MB |
 
-The first two beside `net/http` of Go 1.25 and Spring Boot 4.2 (Tomcat, virtual threads, Java 25), on the same core with the same load:
-
-| | Tsunagi | Go | Spring Boot |
+| On four cores | Tsunagi, four threads | Tsunagi, four processes | Go |
 |---|---|---|---|
-| short texts a second | 45,100 | 73,600 | 32,500 |
-| 99% within | 1.6 ms | 1.8 ms | 2.4 ms |
-| JSON answers a second | 41,700 | 62,200 | 30,200 |
-| 99% within | 1.7 ms | 2.2 ms | 2.6 ms |
-| memory | 14 MB | 11 MB | about 310 MB |
-| from the start to the first answer | under 0.1 s | under 0.1 s | 3.6 s |
+| short texts a second | 96,700 | 157,000 | 264,800 |
+| 99% within | 0.7 ms | 0.8 ms | 0.9 ms |
+| ten objects as JSON, a second | 93,900 | 144,900 | 219,000 |
+| 99% within | 0.7 ms | 1.0 ms | 1.2 ms |
 
-So this is 60 to 70% as fast as Go. Each number is the median of three runs. Spring Boot was warmed up for at least 10 seconds before each, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. With more cores it may look different: that was not measured.
+Each number is the median of three runs. The load came from four other cores of the same kind, so on four cores it may have been the limit for Go. So with one thread this is 55 to 60% as fast as Go. Four threads is what a server has if nothing is said: nobody waits there for what takes long in one of them, but they wait for each other where they take a task or use a cell, and so they do less than four processes with `tsu threads 1` on the same port ([how](http/README.md#more-than-one-process)). With 512 connections, one thread on one core gives 39,700 short texts a second, 99% of them within 19 ms, and four threads on four cores 96,600, within 5.5 ms.
 
-[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes a faster program of the same text, with a proof that it does the same. It takes some times as long to build, so it is for what is released. With 64 connections, except for the second line, on the same kind of core, the median of four or five runs:
+Spring Boot was warmed up for 12 seconds before each run, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. On four cores it was not measured.
 
-| Answers a second | `tsu main` | `tsu functions` |
+With PostgreSQL on three other cores, and the server on one:
+
+| A second | `tsu threads 1` | four threads |
 |---|---|---|
-| a short text | 46,300 | 53,800 |
-| a short text, 512 connections | 45,800 | 53,400 |
-| ten objects as JSON | 42,500 | 49,000 |
-| with numbers for Prometheus (`programs/Measured`) | 39,100 | 46,600 |
-| with a line in the log for each (`programs/Calendar`) | 30,700 | 35,600 |
+| one row as JSON, 64 clients for the 10 connections of the pool | 7,500 | 4,800 |
+| one row added | 7,500 | 4,100 |
+| one row as JSON, 64 connections in the pool | 13,300 | 10,100 |
 
-One process serves all its connections in one thread. For more cores, start the program several times on the same port ([how](http/README.md#more-than-one-process)): eight processes on eight such cores, with 256 connections, give 328,000 short texts or 301,000 JSON answers a second. With 512 connections to one process, 99.9% of the short texts come within 13 ms, and if all 512 connect at once, each has its first answer within 0.1 seconds.
+**To wait for a connection of the pool costs much**, as all who wait look again each time that one comes back. So let `most` be as large as PostgreSQL can bear. The last line was measured once.
+
+[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes a faster program of the same text, with a proof that it does the same. For now it cannot make servers.
 
 ## What is checked, and what is proved
 
