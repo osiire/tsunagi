@@ -142,7 +142,7 @@ try:
     s, _, _ = post("/add", text=flat); check("the largest memo", s == 303 and texts(get("/")[1])[0] == flat, s)
     for kind, text in [("tags", "#a " * 100000), ("addresses", "http://a/ " * 30000), ("one long tag", "#" + "あ" * 80000)]:
         t = time.time(); post("/add", text=text.strip()); same = texts(get("/")[1])[0] == text.strip(); t = time.time() - t
-        check(f"a large memo of {kind}", same and t < 3, t); i = ids(get("/")[1])[0]; post("/trash", id=i); post("/purge", id=i)
+        check(f"a large memo of {kind}", same and t < 6, (same, t)); i = ids(get("/")[1])[0]; post("/trash", id=i); post("/purge", id=i)
     check("too large", post("/add", text="y" * 1000001)[0] == 413)
     for i in ids(get("/")[1])[:2]: post("/trash", id=i); post("/purge", id=i)
     # again

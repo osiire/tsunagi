@@ -34,6 +34,7 @@ class Server:
     """For one client. `login` and `answer` can be replaced; `cut`: after so many bytes it closes; `slices`: one byte at a time."""
     def __init__(self, port, login=None, answer=None, cut=None, slices=False, change=None, rounds=4096):
         self.l = socket.create_server(("127.0.0.1", port)); self.login, self.answer, self.cut, self.slices, self.change, self.rounds = login, answer, cut, slices, change, rounds
+        self.one = threading.RLock()  # who writes: the answers and what a script says come from two threads, and must not lie in each other
         self.sent = 0; self.marks = []; self.got = b""; self.asked = []; self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
     def read(self, n):
         b = b""
@@ -45,6 +46,8 @@ class Server:
     def message(self):
         k = self.read(1); return k.decode(), self.read(struct.unpack("!I", self.read(4))[0] - 4)
     def put(self, b):
+        with self.one: self.put_(b)
+    def put_(self, b):
         if self.change is not None and self.sent <= self.change < self.sent + len(b): i = self.change - self.sent; b = b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
         if self.cut is not None: b = b[:max(0, self.cut - self.sent)]
         self.sent += len(b)
@@ -414,7 +417,8 @@ tsu part both -> done | not
     many = b"".join(say_(b"%d" % i) for i in range(20000)); out, s, t = hears(lambda s: (s.put(many), time.sleep(.5), leaves(s)), rounds=9999); l = [x[2:] for x in out.splitlines() if x.startswith("a|")]; check("20000 in their order", l == [str(i) for i in range(20000)], (len(l), out[-100:]))
     def pieces(s):
         b = say_(b"one") + say_(b"two")
-        for i in range(len(b)): s.s.sendall(b[i:i + 1]); time.sleep(.002)
+        with s.one:
+            for i in range(len(b)): s.s.sendall(b[i:i + 1]); time.sleep(.002)
     out, s, t = hears(pieces, rounds=3); check("byte by byte", [x for x in out.splitlines() if x.startswith("a|")] == ["a|one", "a|two"], out)
     # Before the end of the answer to LISTEN, and in the middle of the sign of life.
     def between(sql, k):

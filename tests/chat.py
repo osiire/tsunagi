@@ -79,10 +79,12 @@ def chat():
         x = Client(b"early\nfirst\nsecond"); x.s.sendall(b"\n"); check("lines right behind the name", a.until(b"early: first\nearly: second\n"), a.got); x.s.close()
         a.s.close(); check("nothing left open", r.calm(), (r.open(), r.idle))
 
-        cs = [Client(b"c%d" % i) for i in range(300)]; cs[-1].until(b"* c299 is here\n"); t, u = time.time(), r.cpu()
+        cs = [Client(b"c%d" % i) for i in range(300)]; all(cs[0].until(b"* c%d is here\n" % i) for i in range(300)); t, u = time.time(), r.cpu()
         for i in range(50): cs[0].s.sendall(b"message %d\n" % i); time.sleep(.002)
         ok = all(c.until(b"c0: message 49\n") for c in cs); t, u = time.time() - t, r.cpu() - u
-        want = b"".join(b"c0: message %d\n" % i for i in range(50)); check("300 clients get 50 messages in order", ok and all(want in c.got for c in cs))
+        # All were there before the first message, in whichever thread they are. Who comes later does not hear what was said before. So each has all of them, once, in their order.
+        want = [b"c0: message %d" % i for i in range(50)]; said = [[x for x in c.got.split(b"\n") if x.startswith(b"c0: ")] for c in cs]
+        check("300 clients get 50 messages in order", ok and all(x == want for x in said), (ok, t, [(i, x) for i, x in enumerate(said) if x != want][:2]))
         print(f"     {u * 1e6 / 15000:.1f} µs of the processor for each message to each client, {r.mb()} MB")
         for c in cs: c.got = b""
         for c in cs: c.s.sendall(b"all\n")
