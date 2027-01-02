@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18314 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18316 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -70,6 +70,8 @@ run rest python3 -B tests/rest.py 18311
 run any python3 -B tests/any.py 18312
 run storm python3 -B tests/storm.py 18314
 run boost python3 -B tests/boost.py
+run idle python3 -B tests/idle.py 18315
+run idletls python3 -B tests/idle.py 18316 tls
 run draintls python3 -B tests/drain.py 18292 tls
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls

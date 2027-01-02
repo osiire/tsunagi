@@ -24,6 +24,7 @@ namespace Tsunagi.http
 structure Rest where
   data : ByteArray := .empty
   count : Nat := 0
+  counted : Bool := false
   /-- What the log shows of this client, in each of its requests. -/
   context : log.Fields := {}
   /-- What the lines of the library show of it. -/
@@ -34,15 +35,27 @@ tsu state client of connection with left : Rest
 
 /-! ## Clients that say nothing
 
-They stay, so that they need not connect again, but each holds a seat of `door`. So there is a limit. -/
+They stay, so that they need not connect again, but each holds a seat of `door`. So there is a limit. Whoever may not stay has to hear of it in the head of the answer, or its next request could be on the way when the connection is closed. So a client is counted before the answer goes out, and until its next request comes. An answer whose length nobody knows can go on for hours, and somebody who listens is not silent: there the head only looks whether there is room, and the client is counted at the end. -/
 
 tsu cell idleClients : nat := 0
 tsu cell mostIdle : nat := 32
-/-- how many clients may stay without a request at a time. Take less than `door.next` allows, or silent ones could keep all others out. It is 32 if nothing is said. Whoever comes after that has to connect again -/
+/-- how many clients may stay without a request at a time. Take less than `door.next` allows, or silent ones could keep all others out. It is 32 if nothing is said. Whoever comes after that gets `Connection: close` with the answer, and has to connect again -/
 tsu function limitIdle (most : nat) -> ok writes mostIdle := ok most
-/-- `full`: there are too many already -/
-tsu function goIdle -> ok | full reads mostIdle writes idleClients := if idleClients < mostIdle then ok (idleClients + 1) else full idleClients
-tsu function wakeUp -> ok writes idleClients := ok (idleClients - 1)
+/-- before the head of an answer whose length is known: from here on the client is counted, or may not stay -/
+tsu function mayStay (now : Exchange) -> ok (now : Exchange) reads mostIdle writes idleClients :=
+  if !now.willIdle then ok now idleClients
+  else if idleClients < mostIdle then ok { now with counted := true } (idleClients + 1)
+  else ok { now with stays := false } idleClients
+/-- the same for an answer without a known length. Nobody is counted yet -/
+tsu function mayStayLater (now : Exchange) -> ok (now : Exchange) reads mostIdle, idleClients :=
+  ok (if now.willIdle && idleClients ≥ mostIdle then { now with stays := false } else now)
+/-- after an answer: it was told that it may stay, so it is counted even if there are too many now -/
+tsu function staysNow (left : Rest) -> ok (left : Rest) writes idleClients :=
+  if left.counted then ok left idleClients else ok { left with counted := true } (idleClients + 1)
+/-- it asks again, or has gone -/
+tsu function asksAgain (left : Rest) -> ok writes idleClients := ok (if left.counted then idleClients - 1 else idleClients)
+/-- it did not get all of the answer, and its connection is closed -/
+tsu function staysNot (now : Exchange) -> ok writes idleClients := ok (if now.counted then idleClients - 1 else idleClients)
 
 /-! ## The end of a server -/
 
@@ -135,7 +148,7 @@ tsu function nothingSeen -> ok (seen : nat) := ok 0
 /-- The status that a program may send. The others, such as 100, are no answers. -/
 def sound (a : Answer) : Answer := if a.status < 200 || a.status > 599 then .text "error\n" 500 else a
 /-- what a client has left that stays after an answer -/
-def Exchange.left (now : Exchange) (rest : ByteArray) : Rest := { data := rest, count := now.count + 1, context := now.request.context, peer := now.note.peer }
+def Exchange.left (now : Exchange) (rest : ByteArray) : Rest := { data := rest, count := now.count + 1, counted := now.counted, context := now.request.context, peer := now.note.peer }
 tsu function afterwards (out : Out) -> stay (left : Rest, sent : Sent) | leave (now : Exchange, sent : Sent) :=
   match out.next with | some rest => stay (out.now.left rest) out.ended | none => leave out.now out.ended
 
@@ -155,6 +168,7 @@ tsu part last (conn : sending, seconds : nat) -> next (conn : client, sent : Sen
   afterwards
     | leave => httpLog.answered; leave; return over
   httpLog.answeredOut
+  staysNow
   client.make it=conn
   return next
 
@@ -207,6 +221,7 @@ tsu part packPieces (conn : sending, body : bytes, seconds : nat) -> next (conn 
 tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : client, sent : Sent) | over (sent : Sent)
   owing.open it=conn
   clock seconds=today
+  mayStay
   repeat
     answerIn
       | pack => gzip.pack; packedAnswer; continue
@@ -218,12 +233,12 @@ tsu part reply (conn : owing, answer : Answer, seconds : nat) -> next (conn : cl
         return over
       | pieces =>
         sendHead
-          | over => return over
+          | over => staysNot; return over
         packPieces
-          | over => return over
+          | over => staysNot; return over
         return next
     net.sendAll
-      | failed => broken; close it=conn; httpLog.answered; return over
+      | failed => staysNot; broken; close it=conn; httpLog.answered; return over
     httpLog.answered
     client.make it=conn
     return next
@@ -274,20 +289,18 @@ tsu part nextRequest (conn : client, idle : nat, seconds : nat) -> got (conn : o
     | others => pause
   beginning
     | idle =>
-      goIdle
-        | full => justGone; net.close; return over
       after seconds=idle
       wasThere idle=silent
       firstPiece idle=silent
-        | over => wakeUp; justGone; return over
-      wakeUp
+        | over => asksAgain; justGone; return over
+      asksAgain
       after
     | first =>
       after
       isNew idle=silent
       firstPiece idle=silent
         | over => justGone; return over
-    | there => after
+    | there => asksAgain; after
   nothingSeen
   repeat
     requestIn
@@ -391,6 +404,7 @@ tsu function streamHead (now : Exchange, answer : Answer, today : nat) -> ok (da
 tsu part replyStream (conn : owing, answer : Answer, seconds : nat) -> ok (conn : sending) | over (sent : Sent)
   owing.open it=conn
   clock seconds=today
+  mayStayLater
   streamHead
     | long =>
       sendHead
@@ -507,26 +521,28 @@ tsu part replyOpened (conn : connection, now : Exchange, file : file, like : Ans
       return next
     | head =>
       close it=file
+      mayStay
       sizedHead
       sendHead
-        | over => return over
+        | over => staysNot; return over
       last
-        | over => return over
+        | over => staysNot; return over
       return next
+  mayStay
   sizedHead
   skip
-    | short => without; close it=file; close it=conn; httpLog.answeredOut; return over
+    | short => staysNot; without; close it=file; close it=conn; httpLog.answeredOut; return over
   sendHead
-    | over => close it=file; return over
+    | over => staysNot; close it=file; return over
   repeat
     readFile left=size
       | done | short | err => break
     more
       | tooMuch => break
-      | failed => close it=file; return over
+      | failed => staysNot; close it=file; return over
   close it=file
   last
-    | over => return over
+    | over => staysNot; return over
   return next
 
 /-- `replyFile` with an `answer` that says what else stands in the head, for example a Content-Security-Policy. `http.Answer.ofFile path` is the one that `replyFile` takes, and `with` adds to it. Its type and headers count, and text is packed only if it says `packs`. Answers without the file, such as 405, 412, 416 and 500, do not have these headers -/

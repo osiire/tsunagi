@@ -70,7 +70,7 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 
 | Words | For |
 |---|---|
-| `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time: take less than `door.next` lets in |
+| `http.welcome nextRequest` | the next request, as an `http.Request`. A client may be silent for `idle` seconds after an answer. `http.limitIdle most=32` says how many may be so at a time, see below |
 | `http.takeBody` | the body, as a whole |
 | `http.takePiece` | the body piece by piece, for what should not be in memory |
 | `http.takeForm storeForm` | a form with files, in memory or into a directory: see below |
@@ -81,6 +81,13 @@ The types keep the order. `welcome` makes a `client` of a connection, and `nextR
 | `http.replyStream more last breakOff` | an answer whose length nobody knows at the begin |
 | `http.heard` | after `ready` of an `orRead` in the middle of such an answer: notices if the client has gone |
 | `http.fileOf` | the file that a request names, with `index.html` for a `/` at the end |
+
+**Clients that stay.** Each holds a place of `door.next` while it says nothing. So no more than `http.limitIdle` allow may do so, 32 if the program does not say it. Whoever comes after that gets `Connection: close` with its answer and has to connect again, which costs time but loses nothing. Take less than `door.next most=` lets in, or silent ones could keep all others out. A client counts from its answer on until it asks again. One that listens to a `replyStream` counts only from its end, so there may be a few more for a while.
+
+**Behind a load balancer** two things are to be set, since it keeps many connections and uses them again:
+
+- `http.limitIdle`: 32 is few there. Take one a little below `most` of `door.next`. `https.limitIdle` is another one.
+- `idle`: longer than the balancer keeps a connection that is not used. If the server is the first to close, a request may be on its way just then, and a visitor sees a 502. So if the balancer waits for 60 seconds, take `http.nextRequest idle=75`.
 
 In Lean, a `Request` has `method target host headers`, and `path`, `query`, `header "accept"`, `all "cookie"` and `reads` (GET or HEAD). An `Answer` is made with `.text`, `.html`, `.json` (each with a status, if it is not 200) or `.goTo "/there"`, or as `{ status, type, headers, body }`, and `a.with "Cache-Control" "no-store"` adds a header. The library adds the length, the date and what belongs to the connection, leaves out the body for `HEAD`, and answers with 304 if there is an `ETag` that the client knows.
 

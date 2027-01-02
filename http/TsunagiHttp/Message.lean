@@ -87,6 +87,8 @@ structure Exchange where
   rest : ByteArray := .empty
   /-- How many answers the client had before. -/
   count : Nat := 0
+  /-- Whether it is counted already among those who stay without a request, see `limitIdle`. -/
+  counted : Bool := false
 
 def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 /-- What names of methods and headers are made of. -/
@@ -332,6 +334,8 @@ where
       | .bad => { now with body := .lost, rest := .empty }
 /-- Whether something of the client may still be on its way. To close then would break the connection off, and the answer could get lost. -/
 def Exchange.unfinished (now : Exchange) : Bool := !(now.body matches .unread) && (match now.nextOne with | some rest => !rest.isEmpty | none => true)
+/-- Whether the client will be here without a request after this answer: it stays, and has sent nothing more yet. -/
+def Exchange.willIdle (now : Exchange) : Bool := now.stays && now.nextOne.any (·.isEmpty)
 def Exchange.head (now : Exchange) : Bool := now.request.method == "HEAD"
 
 /-! ## Answers -/
