@@ -18,6 +18,7 @@ def answer (l : List String) : String := match l with
     | _, _ => "none"
   | ["one", a] => match Decimal.read a with | some a => s!"{a.short} {a.whole} {a.json.line} {(json.read a.json.line).bind json.Value.asDecimal}" | none => "none"
   | ["round", a, n] => match Decimal.read a with | some a => " ".intercalate (ways.map fun how => (a.round n.toNat! how).text) | none => "none"
+  | ["rat", a, b, n] => match Decimal.read a, Decimal.read b with | some a, some b => " ".intercalate (ways.map fun how => (Decimal.ofRat (a.rat / b.rat) n.toNat! how).text) | _, _ => "none"
   | ["div", a, b, n] => match Decimal.read a, Decimal.read b with | some a, some b => " ".intercalate (ways.map fun how => shown (a.div b n.toNat! how)) | _, _ => "none"
   | _ => "what?"
 partial def go (input : IO.FS.Stream) : IO Unit := do
@@ -57,6 +58,7 @@ for _ in range(4000):
     # The larger of two that are the same is either; so there only the numbers are compared, below.
     one(["both", a, b], " ".join([text(x + y), text(x - y), text(x * y), text(-x), text(abs(x)), text(max(x, y)), text(min(x, y)), str(x < y), str(x <= y), str(x == y), str(x < y)]))
     one(["round", a, n], " ".join(rounded(x, n, how) for how in WAYS)); one(["div", a, b, n], divided(x, y, n))
+    if y: one(["rat", a, b, n], divided(x, y, n))
     s = text(x.normalize() if x else D(0)); s = s if "." in s else text(D(int(x))) if x == int(x) else s; one(["one", a], (s, x))
 def same(line, w, got):
     l = line.split("\t")
@@ -77,6 +79,8 @@ example : ([1.10, 2, 3.05] : List Decimal).sum == 6.15 := by decide +kernel
 example : (((7 : Nat) : Decimal), ((-7 : Int) : Decimal)) = (7, -7) := rfl
 example : json.Value := .object [("price", (12.50 : Decimal))]
 example : (2.345 : Decimal).round 2 == 2.35 := by decide +kernel
+example : Decimal.ofRat (2 / 3) 2 == 0.67 := by decide +kernel
+example (a : Decimal) : (Decimal.ofRat a.rat a.scale).rat = a.rat := Decimal.ofRat_back a _ _ (Nat.le_refl _)
 /-- What one takes a part of and what is left are together the whole again. -/
 example (a b : Decimal) : (a - b + b).rat = a.rat := by rw [Decimal.add_rat, Decimal.sub_rat]; grind
 """, HEAD.replace("import Tsunagi.Data", "import Tsunagi.Data public meta import Tsunagi.Data")); check("in a program", ok, out)

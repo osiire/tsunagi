@@ -14,7 +14,7 @@
 - That what reads and writes Protocol Buffers, and what `protoc-gen-tsunagi` makes, do as `protoc` does. `tests/plugin.py` compares both.
 - That HTTP/2 is spoken rightly. It was tried with grpc-go, curl and h2spec. That each call is ended once by the program is seen to by the types; that its end reaches the other side is not.
 - That `sha256` and `base64` are right. `tests/postgres.py` compares them with Python.
-- That `Decimal.div` and `round` do as each way to round says. It is proved how near they are for whole numbers (`Decimal.divide_near`, `divide_half`); the rest `tests/exact.py` compares with Python.
+- That `Decimal.div`, `round` and `ofRat` do as each way to round says. It is proved how near they are for whole numbers (`Decimal.divide_near`, `divide_half`), and for `ofRat` (`ofRat_near`); the rest `tests/exact.py` compares with Python.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
 
 ## Programs for a release
@@ -50,7 +50,7 @@ These are about `lake build Some.Main:boost` ([`Tsunagi/Boost`](Tsunagi/Boost/RE
 - That the job begins in time is not proved, only which moment is next and that no wait goes past it. If the computer sleeps or the clock is set, it can be up to 30 seconds late. This was tried only as a calculation, and not by setting the clock of a computer.
 - That a `Secret` stays secret is seen to only as far as that there is no `Shown`, `ToString` or `Repr` for it. If a line of the file is a piece of a secret that looks like `name = value`, the message about it repeats the name.
 - `killChild` ends the program that was started, not those that it has started in turn. They do not end by themselves when this program ends.
-- `command.run` keeps all that the program writes in memory, and says nothing of it if the program is `late` or writes `tooMuch`. If the program has begun others that still hold its output, `command.run` waits for them too, until the time is over.
+- `command.run` keeps all that the program writes in memory, `most` bytes of each at most. If the program writes `tooMuch` and has begun others that still hold its errors, the `errors` are empty then. If the program has begun others that still hold its output, `command.run` waits for them too, until the time is over.
 - What was tried in a container is little: `tests/docker.py` starts programs and asks for names there, with the usual filter of Docker. It was not tried in Kubernetes itself.
 - After `kill -9` the terminal stays as it was changed.
 - All tasks go on in any of the threads (four, if nothing else is said). If as many calculations as there are threads take long at the same time, all others wait for them, `main` too. Each agreement of a TLS connection with `agree` is such a calculation: with an RSA key of 2048 bits about half a millisecond, of 4096 bits 2.5. Nobody can keep a thread free for something. A `handle` cannot go to another thread, so nobody can wait with one open, unless the program has one thread.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """schedule.py: `Tsunagi.Schedule`. The times of many plans, against a calculation of Python's own; texts that are no plan; what is done when the clock is set; and a program with jobs. Needs no port."""
-import build, concurrent.futures, datetime, random, re, subprocess, sys, tempfile, time
+import build, concurrent.futures, datetime, random, re, subprocess, sys, tempfile, textwrap, time
 HEAD = "module\npublic import Tsunagi public import Tsunagi.Schedule\npublic section\nopen Tsunagi\n"
 UTC = datetime.timezone.utc; MIN = 60000
 failed = 0
@@ -119,6 +119,42 @@ tsu logged main
         | late => over; log.exit status=3
       log.exit status=0
 '''
+# The example of the README, word for word but for its plan, as it stands there.
+SHARED = textwrap.dedent(open(build.ROOT + "/Tsunagi/README.md").read().split("whoever does it has a token meanwhile:\n\n")[1].split("\n- **The job")[0])
+TURN = '''
+tsu function line (what : text, day : text) -> ok (text : text) := ok s!"{what} {day}\\n"
+tsu function yesterday -> ok (day : text) := ok "yesterday"
+tsu part report (day : text) -> done
+  line what="begins"; print
+  afterMilliseconds milliseconds=1500
+  sleepUntil
+  line what="ends"; print
+  return done
+''' + SHARED.replace('"0 3 * * *"', '"every 1s"') + '''
+tsu part asker (day : text) -> done
+  reportNow
+    | done => line what="200"; print; return done
+    | busy => line what="409"; print; return done
+tsu main
+  asker.spawn day="a"
+  afterMilliseconds milliseconds=100
+  sleepUntil
+  nightly.keep.spawn
+  asker.spawn day="b"
+  afterMilliseconds milliseconds=2200
+  sleepUntil
+  schedule.drain seconds=5
+    | late => exit status=3
+  exit status=0
+'''
+def turns(d):
+    ok, out = build.build(d, "turns", TURN, HEAD); say(ok and "warning" not in out, "the example of the README builds", out)
+    if not ok: return
+    r = subprocess.run([d + "/turns"], capture_output=True, text=True, timeout=30); l = r.stderr.splitlines(); w = [x for x in l if x[:3] not in ("200", "409")]
+    say(r.returncode == 0 and "200 a" in l and "409 b" in l, "a request gives up if another is at it", (r.returncode, l))
+    say(w[:3] == ["begins a", "ends a", "begins yesterday"] and len(w) % 2 == 0 and all(x == ("begins" if i % 2 == 0 else "ends") + " " + w[i // 2 * 2].split()[1] for i, x in enumerate(w)), "the job waits for its turn, and never two at once", l)
+    for what, text in (("the job", "  report\n  turn.giveBack\n\n"), ("the request", "  report\n  turn.giveBack\n  return done")):
+        ok, out = build.check(d, "Kept" + what[-3:], TURN.replace(text, text.replace("  turn.giveBack\n", ""), 1), HEAD); say(not ok and "leaves 'held'" in out, f"{what} does not give it back: an error", out)
 def lines(out): return [(datetime.datetime.fromisoformat(l.split()[0]).timestamp(), l.split(None, 2)[2]) for l in out.splitlines()]
 def run(d, *args, **env):
     r = subprocess.run([d + "/jobs", *args], cwd=d, env={**build.ENV, **env}, capture_output=True, text=True, timeout=30); return r.returncode, lines(r.stdout)
@@ -140,5 +176,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(4) as pool:
         first = [pool.submit(f, d) for f in (times, wrong)]; ok, out = build.build(d, "jobs", PROGRAM, HEAD)
         if not ok or "warning" in out: print("FAIL builds", out); sys.exit(1)
-        for j in first + [pool.submit(f, d) for f in (due, settings, drain)]: j.result()
+        for j in first + [pool.submit(f, d) for f in (due, settings, drain, turns)]: j.result()
     print("pass" if not failed else f"{failed} failed"); sys.exit(failed > 0)

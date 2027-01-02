@@ -147,6 +147,42 @@ theorem round_longer (a : Decimal) (places : Nat) (how : Rounding) (h : a.scale 
   show ((a.at_ places : Int) : Rat) / 10 ^ places = _
   rw [at_rat a places h, Rat.mul_div_cancel (Rat.ne_of_gt (ten _))]
 
+/-- A `Rat` with just `places` digits behind the point: `Decimal.ofRat (2 / 3) 2` is `0.67`. It is rounded once, from the exact number. So calculate with `Rat`, and come back with this at the end. -/
+def ofRat (r : Rat) (places : Nat) (how : Rounding := .halfUp) : Decimal := ⟨how.divide (r.num * 10 ^ places) r.den, places⟩
+theorem ofRat_scaled (r : Rat) (places : Nat) : ((r.num * 10 ^ places : Int) : Rat) = r * 10 ^ places * ((r.den : Int) : Rat) := by
+  have h : r * (r.den : Rat) = r.num := by first | exact Rat.mul_den_self r | exact Rat.num_eq_mul_den r | (conv => lhs; lhs; rw [← Rat.mkRat_self r, Rat.mkRat_eq_div]); exact Rat.div_mul_cancel (by exact_mod_cast r.den_nz)
+  rw [Rat.intCast_mul, Rat.intCast_pow, Rat.intCast_natCast]
+  show (r.num : Rat) * 10 ^ places = _
+  grind
+theorem ofRat_rat (r : Rat) (places : Nat) (how : Rounding) : (ofRat r places how).rat * 10 ^ places = (how.divide (r.num * 10 ^ places) r.den : Rat) := by
+  have := ten places
+  simp only [ofRat, rat]; grind
+/-- It is less than one away in the last place, -/
+theorem ofRat_near (r : Rat) (places : Nat) (how : Rounding) :
+    r * 10 ^ places - 1 < (ofRat r places how).rat * 10 ^ places ∧ (ofRat r places how).rat * 10 ^ places < r * 10 ^ places + 1 := by
+  have hd : (0 : Int) < r.den := by exact_mod_cast r.den_pos
+  have hq : (0 : Rat) < ((r.den : Int) : Rat) := by exact_mod_cast hd
+  obtain ⟨a, b⟩ := divide_near how (r.num * 10 ^ places) r.den hd
+  have a := Rat.intCast_lt_intCast.mpr a; have b := Rat.intCast_lt_intCast.mpr b
+  rw [Rat.intCast_sub, ofRat_scaled, Rat.intCast_mul] at a
+  rw [Rat.intCast_add, ofRat_scaled, Rat.intCast_mul] at b
+  rw [ofRat_rat]
+  constructor
+  · rw [← Rat.mul_lt_mul_right hq]; grind
+  · rw [← Rat.mul_lt_mul_right hq]; grind
+theorem divide_mul (how : Rounding) (n d : Int) (h : 0 < d) : how.divide (n * d) d = n := by
+  have e := divide_exact how (n * d) d (Int.mul_emod_left n d)
+  exact Int.eq_of_mul_eq_mul_right (Int.ne_of_gt h) e
+/-- and there and back changes nothing if there are places enough -/
+theorem ofRat_back (d : Decimal) (places : Nat) (how : Rounding) (h : d.scale ≤ places) : (ofRat d.rat places how).rat = d.rat := by
+  have hd : (0 : Int) < d.rat.den := by exact_mod_cast d.rat.den_pos
+  have t := ten places
+  have e : d.rat.num * 10 ^ places = d.at_ places * d.rat.den := by
+    rw [← Rat.intCast_inj, ofRat_scaled, Rat.intCast_mul, at_rat d places h]
+  have f : (ofRat d.rat places how).rat = ((d.at_ places : Int) : Rat) / 10 ^ places := by
+    simp only [ofRat]; rw [e, divide_mul how _ _ hd]; rfl
+  rw [f, at_rat d places h, Rat.mul_div_cancel (Rat.ne_of_gt t)]
+
 def shorter : Int → Nat → Decimal
   | n, 0 => ⟨n, 0⟩
   | n, scale + 1 => if n % 10 = 0 then shorter (n / 10) scale else ⟨n, scale + 1⟩

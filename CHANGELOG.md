@@ -93,4 +93,5 @@ tsu updateWhen newer (seen : nat) -> ok (seen : nat) reads news := if news > see
 
 - `lake build Hello:boost` makes a program for a release with a runtime of its own: [`Tsunagi/Boost/README.md`](Tsunagi/Boost/README.md).
 - Packages: `pdf`, `rabbitmq`, `rabbitmq-postgres`, `redis`.
-- `tsu counter`, `tsu gauge`, `tsu histogram` and a page for Prometheus. `tsu json`. `http.replyFileAs`, `postgresTlsSettings`, `Decimal.readAny`.
+- `tsu counter`, `tsu gauge`, `tsu histogram` and a page for Prometheus. `tsu json`. `http.replyFileAs`, `postgresTlsSettings`, `Decimal.readAny`, and `Decimal.ofRat`, the way back from `Rat`.
+- `command.run` has `output` and `errors` at `late` and `tooMuch` too, as far as they came. Nothing has to be changed for it.

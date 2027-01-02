@@ -18,7 +18,9 @@ bad=0; for p in $pids; do wait "$p"; r=$?; [ $r = 0 ] || bad=1; [ $r != 124 ] ||
 if [ $bad = 1 ]; then echo "FAIL the kernel does what the table does not say"; for l in "$d"/s*.log; do tail -n 4 "$l"; done; exit 1; fi
 cat "$d"/s*.log | grep '^[a-zA-Z/ ]* [a-z0-9]* *[0-9]*.\?$' | awk '{n[$1" "$2]+=$3; all+=$3} END {for (k in n) print k, n[k]; print all, "calls agree with the table"}' | sort
 
+wrong=0
 for b in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do
-  if (try "b$b" 3 60000 $b 54 /dev/null); then echo "FAIL the wrong table $b was not noticed"; bad=1; else echo "wrong table $b: $(head -n 1 "$d/b$b.log")"; fi
+  if (try "b$b" 3 60000 $b 54 /dev/null); then echo "FAIL the wrong table $b was not noticed"; bad=1; else wrong=$((wrong + 1)); echo "noticed, as it should be: wrong table $b: $(head -n 1 "$d/b$b.log")"; fi
 done
+[ $bad = 1 ] || echo "PASS: the kernel agrees with the table, and all $wrong wrong tables were noticed"
 exit $bad

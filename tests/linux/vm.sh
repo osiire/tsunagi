@@ -78,7 +78,7 @@ machine() { # KIND VERSION, in a directory of its own, `m`
   echo "kernel $($in 'cat /proc/version_signature 2> /dev/null || uname -r')"
   tar -cf - tests/linux/real.sh | $in 'tar -xf -' && $in 'cat > real && chmod +x real' < "$REAL" || { echo "FAIL the test cannot be copied"; return 1; }
   $in 'sh tests/linux/real.sh 60000 ./real' < /dev/null > "$m/log" 2>&1; r=$?
-  grep 'calls agree with the table\|^FAIL\|^no end' "$m/log"; echo "$(grep -c '^wrong table' "$m/log") wrong tables noticed"
+  grep 'calls agree with the table\|^FAIL\|^no end' "$m/log"; echo "$(grep -c '^noticed, as it should be: wrong table' "$m/log") wrong tables noticed"
   [ $r = 0 ] || { tail -n 12 "$m/log"; return 1; }
   $in 'sh -s' < "$d/more" > "$m/log" 2>&1; r=$?; cat "$m/log"; return $r
 }

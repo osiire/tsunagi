@@ -45,6 +45,8 @@ open Tsunagi Tsunagi.Core
 #print axioms Decimal.divide_half
 #print axioms Decimal.divide_exact
 #print axioms Decimal.round_longer
+#print axioms Decimal.ofRat_near
+#print axioms Decimal.ofRat_back
 #print axioms Decimal.short_rat
 #print axioms Decimal.read_text
 #print axioms Decimal.readAny_text

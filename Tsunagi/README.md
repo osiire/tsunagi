@@ -348,6 +348,54 @@ For PostgreSQL there is `postgresSettings.Config`, and over TLS `postgresTlsSett
 - If somebody sets the clock, a job notices it within 30 seconds. If the clock goes back by up to a minute, nothing is done twice. If it goes back further, the times that come again count again.
 - Nothing is kept: what was to be done while the program did not run is not done later. `schedule.Plan.next` in Lean says which moment comes next. It is proved that it fits and that none was left out (`Cron.next_fits`).
 
+### A job that others can begin too, but only one at a time
+
+`nightly.runNow` takes nothing with it, such as a day. If a request is to make the report of any day, and the job makes that of yesterday, both call the same part `report`. So that it is never done twice at once, whoever does it has a token meanwhile:
+
+    namespace turn
+    /-- Whether nobody makes a report. -/
+    tsu cell free : Bool := true
+    /-- Who has this must give it back, or the program does not build. -/
+    tsu state held of nothing
+    tsu update takeNow -> ok | busy of free := if free then ok false else busy free
+    tsu updateWhen takeLater -> ok of free := if free then ok false else wait
+    tsu update put -> ok of free := ok true
+    /-- For who gives up if somebody else has it. -/
+    tsu part tryTake -> ok (held : held) | busy
+      takeNow
+        | busy => return busy
+      held.make it=held
+      return ok
+    /-- For who waits. -/
+    tsu part take -> ok (held : held)
+      takeLater
+      held.make it=held
+      return ok
+    tsu part giveBack (held : held) -> ok
+      held.open it=held
+      put
+      return ok
+    end turn
+
+    tsu schedule nightly at "0 3 * * *"
+      turn.take
+      yesterday
+      report
+      turn.giveBack
+
+    /-- For a request: `busy` becomes a 409. -/
+    tsu part reportNow (day : text) -> done | busy
+      turn.tryTake
+        | busy => return busy
+      report
+      turn.giveBack
+      return done
+
+- **The job has to wait, and not to give up.** With `tryTake` in the job too, a request at the wrong moment would cancel the nightly run without a word.
+- Give it back on every way, also where `report` goes wrong. If one is forgotten, the program does not build.
+- A job that waits for its turn has begun: `schedule.drain` waits for it too. To wait no longer than to some moment, take `tsu updateWhenBy`.
+- It is only in this program. If several run side by side, they do not know of each other.
+
 ## What Linux can do here
 
 `tsu help NAME` shows the type, and `Tsunagi/Check/Graph.lean` says more of each. There are three kinds of names for files:
@@ -395,7 +443,7 @@ To run a program and take what it writes:
       command.keep
       command.run most=1000000 seconds=10
         | missing => ...
-        | late | tooMuch => ...
+        | late | tooMuch => ...    -- `output` and `errors` are as far as they came
         | failed => ...
 
 After it there are `status`, `output` and `errors`. That it ended does not say that all went well: look at `status`, which is 0 then. Only the task that asks waits. To wait for a program keeps no thread busy: five can run at once with four threads.
@@ -452,7 +500,8 @@ After it there are `status`, `output` and `errors`. That it ended does not say t
 `+`, `-`, `*`, `max`, `abs` and `sum` lose nothing, and it is proved that they, `<`, `≤` and `==` do the same as with fractions (`Decimal.add_rat` and so on). Whole numbers of Lean become one by themselves.
 
 - It keeps its digits: `12.50` is `⟨1250, 2⟩` and is written as `12.50`. `12.5 == 12.50` is true, but they are not the same value, so compare with `==` and not with `=`. `a.short` drops the zeros at the end.
-- Only two things round. `a.round 2` leaves just 2 digits behind the point. `a.div b 2` divides, and is `none` if `b` is 0; there is no `/`, since `1 / 3` has no end. Both round from the middle away from zero, as PostgreSQL does. For another way say so, `a.round 2 .halfEven`: there are `.halfUp .halfEven .down .up .floor .ceiling`.
+- Only three things round, and one of them is for `Rat`, see below. `a.round 2` leaves just 2 digits behind the point. `a.div b 2` divides, and is `none` if `b` is 0; there is no `/`, since `1 / 3` has no end. Both round from the middle away from zero, as PostgreSQL does. For another way say so, `a.round 2 .halfEven`: there are `.halfUp .halfEven .down .up .floor .ceiling`.
+- For more than one step calculate with `Rat`, which is exact and can divide: `a.rat` goes there, and `Decimal.ofRat r 2` comes back. It rounds once, with the same ways. It is proved that it is less than one away in the last place (`Decimal.ofRat_near`), and that there and back changes nothing if there are places enough (`ofRat_back`).
 - A sum that was divided and rounded need not fit any more: a third of `10.00` is `3.33`, three times. Give one of them what is left, `10.00 - 3.33 - 3.33`.
 - `Decimal.read "12.50"` reads a text, and is `none` for all but digits with perhaps a `-` and a point. `Decimal.readAny` also takes an exponent of at most 1000, as Java writes it: `1.5E+10` is `15000000000`. `a.text` writes it, and what it writes is read as the same (`Decimal.read_text`). `a.whole` is the `Int`, if it is one.
 - In JSON it is a number: `.object [("price", price)]`. `j.asDecimal` reads any number exactly. Browsers calculate with numbers that are only near, so if it must be exact there too, send `price.text`.

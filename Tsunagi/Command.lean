@@ -34,9 +34,9 @@ tsu part feed (conn : output, data : bytes, seconds : nat) -> done
           | part => continue
 
 tsu function none_ -> ok (data : bytes) := ok .empty
-tsu function added (data : bytes, more : bytes, most : nat) -> ok (data : bytes) | tooMuch := if data.size + more.size > most then tooMuch else ok (data ++ more)
-/-- all that comes, until nobody can write there any more -/
-tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) | tooMuch | late | failed (why : reason)
+tsu function added (data : bytes, more : bytes, most : nat) -> ok (data : bytes) | tooMuch (data : bytes) := if data.size + more.size > most then tooMuch (data ++ more.extract 0 (most - data.size)) else ok (data ++ more)
+/-- all that comes, until nobody can write there any more. `late` and `tooMuch` have what came until then, `most` bytes at most -/
+tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) | tooMuch (data : bytes) | late (data : bytes) | failed (why : reason)
   none_
   after
   repeat
@@ -54,14 +54,14 @@ tsu part collect (conn : input, most : nat, seconds : nat) -> ok (data : bytes) 
       | no => continue
 
 /-- What became of the errors, for who reads the output meanwhile. -/
-inductive Errors where | all (data : ByteArray) | tooMuch | late | failed (why : Tsunagi.Linux.Reason)
+inductive Errors where | all (data : ByteArray) | tooMuch (data : ByteArray) | late (data : ByteArray) | failed (why : Tsunagi.Linux.Reason)
 tsu queue errors of Errors most 1
 tsu function allOf (data : bytes) -> ok (data : Errors) := ok (.all data)
-tsu function wasTooMuch -> ok (data : Errors) := ok .tooMuch
-tsu function wasLate -> ok (data : Errors) := ok .late
+tsu function wasTooMuch (data : bytes) -> ok (data : Errors) := ok (.tooMuch data)
+tsu function wasLate (data : bytes) -> ok (data : Errors) := ok (.late data)
 tsu function wasFailed (why : reason) -> ok (data : Errors) := ok (.failed why)
-tsu function whichErrors (what : Errors) -> ok (data : bytes) | tooMuch | late | failed (why : reason) := match what with
-  | .all data => ok data | .tooMuch => tooMuch | .late => late | .failed why => failed why
+tsu function whichErrors (what : Errors) -> ok (data : bytes) | tooMuch (data : bytes) | late (data : bytes) | failed (why : reason) := match what with
+  | .all data => ok data | .tooMuch data => tooMuch data | .late data => late data | .failed why => failed why
 /-- `collect` as a task of its own. If nobody wants to know any more, that is no mistake -/
 tsu part collector (conn : input, most : nat, seconds : nat, to : errors.to) -> done
   collect
@@ -83,12 +83,24 @@ tsu part kill (child : child) -> done
         waitRead conn=child
           | ready | timeout | err => continue
 
+/-- what the errors were until now, when the program was ended. Something that it has started may still hold them, and we do not wait long for that: then there is nothing -/
+tsu part lastErrors (inbox : errors) -> ok (data : bytes)
+  after seconds=3
+  errors.receiveBy data=what
+    | late => errors.close; none_; return ok
+  errors.close
+  whichErrors
+    | ok | late | tooMuch => return ok
+    | failed => none_; return ok
+
 /-- runs a program with `input`, and gives what it writes, as `output` and as `errors` (stderr), each of at most `most` bytes.
 
 `ended`: it is over. **Look at `status`**: it is 0 if all went well, up to 255 if not, and 256 and the number of the signal if one ended it. `late`: it was not over after `seconds`, or something that it has started still held its output, and was ended. `tooMuch`: it wrote more than `most`, and was ended. `missing`: there is no such program.
 
+`late` and `tooMuch` have what it wrote until then, each of at most `most` bytes, so that one can tell how far it came. Only if something that it has started still holds `errors` after `tooMuch`, these are empty.
+
 `variables` is all of the environment that it gets, each like `HOME=/root`. `command.keep` takes some of ours. `program` comes from `findProgram` or `placeOf` -/
-tsu part run (program : place, arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) -> ended (status : nat, output : bytes, errors : bytes) | late | tooMuch | missing | failed (why : reason)
+tsu part run (program : place, arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) -> ended (status : nat, output : bytes, errors : bytes) | late (output : bytes, errors : bytes) | tooMuch (output : bytes, errors : bytes) | missing | failed (why : reason)
   startWith
     | missing => return missing
     | err => return failed
@@ -98,8 +110,8 @@ tsu part run (program : place, arguments : texts, variables : texts, input : byt
   collector.spawn conn=fromErrors
   after
   collect conn=fromChild data=output
-    | late => errors.close; kill; return late
-    | tooMuch => errors.close; kill; return tooMuch
+    | late => kill; lastErrors data=errors; return late
+    | tooMuch => kill; lastErrors data=errors; return tooMuch
     | failed => errors.close; kill; return failed
   errors.receive data=what
   errors.close

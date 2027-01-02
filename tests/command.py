@@ -11,6 +11,7 @@ tsu function asked (arguments : texts) -> ok (names : texts, size : nat, most : 
   | _ => bad
 tsu function filled (size : nat) -> ok (input : bytes) := ok ⟨Array.replicate size 97⟩
 tsu function shown (status : nat, output : bytes, errors : bytes) -> ok (data : bytes) := ok (s!"ended {status} {output.size} {errors.size}\\n".toUTF8 ++ output ++ "|".toUTF8 ++ errors)
+tsu function partly (output : bytes, errors : bytes) -> ok (data : bytes) := ok (output ++ "|".toUTF8 ++ errors)
 tsu function sleeping -> ok (arguments : texts, variables : texts, input : bytes, most : nat, seconds : nat) := ok ["1"] [] .empty 10 10
 tsu queue overs of nat most 9
 tsu function one -> ok (data : nat) := ok 1
@@ -40,8 +41,14 @@ tsu main (outside : outside)
   command.keep
   filled
   command.run
-    | late => print text="late"; exit status=4
-    | tooMuch => print text="tooMuch"; exit status=5
+    | late =>
+      partly
+      write data=data
+        | ok | err => exit status=4
+    | tooMuch =>
+      partly
+      write data=data
+        | ok | err => exit status=5
     | missing => print text="missing"; exit status=6
     | failed => reasonText; print; exit status=7
   shown
@@ -67,6 +74,12 @@ with tempfile.TemporaryDirectory() as d:
     for what, text in (("too long", "exec sleep 60"), ("its output is closed", "exec >&- 2>&-; exec sleep 60"), ("only the errors are open", "exec >&-; exec sleep 60"), ("what it has started holds the output", "sleep 5 & exit 0"), ("without a pause", "while :; do echo x; done")):
         s = time.time(); r = sh(text, seconds=1); s = time.time() - s; check(f"late: {what}", r.returncode == 4 and .9 < s < 2.5, (r, s))
     for what, text in (("output", "exec yes"), ("errors", "exec yes >&2")): r = sh(text, most=100000); check(f"too much {what}", r.returncode == 5, r.returncode)
+    r = sh("echo one; echo step 1 >&2; printf half; printf 'step 2' >&2; exec sleep 60", seconds=1); check("late: what it wrote until then", r.returncode == 4 and r.stdout == b"one\nhalf|step 1\nstep 2", r)
+    r = sh("echo step 1 >&2; exec >&-; exec sleep 60", seconds=1); check("late: the output was closed before", r.returncode == 4 and r.stdout == b"|step 1\n", r)
+    r = sh("echo out; exec 2>&- >&-; exec sleep 60", seconds=1); check("late: both were closed before", r.returncode == 4 and r.stdout == b"out\n|", r)
+    r = sh("echo step 1 >&2; exec yes", most=100000); check("too much output: as much as there may be, and the errors", r.returncode == 5 and r.stdout == b"y\n" * 50000 + b"|step 1\n", (r.returncode, len(r.stdout), r.stdout[-20:]))
+    r = sh("echo out; exec yes >&2", most=100000); check("too many errors: as many as there may be, and the output", r.returncode == 5 and r.stdout == b"out\n|" + b"y\n" * 50000, (r.returncode, len(r.stdout), r.stdout[:20]))
+    s = time.time(); r = sh("sleep 9 > /dev/null & echo step 1 >&2; exec yes", most=100000); s = time.time() - s; check("too much, and another holds the errors: no long wait", r.returncode == 5 and len(r.stdout) == 100001 and 2.5 < s < 5, (r.returncode, len(r.stdout), s))
     r = sh("printf 12345", most=5); check("just as much", r.stdout == b"ended 0 5 0\n12345|", r); r = sh("printf 123456", most=5); check("one more", r.returncode == 5, r)
     r = run("/missing"); check("missing", r.returncode == 6, r); r = run("/etc/passwd"); check("not a program", r.returncode == 7 and b"not allowed" in r.stderr, r)
     s = time.time(); r = subprocess.run([d + "/app", "many"], timeout=30, capture_output=True); s = time.time() - s; check("five at once with four threads: to wait for a program keeps none of them busy", r.returncode == 0 and .9 < s < 1.9, (r, s))
