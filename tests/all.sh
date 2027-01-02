@@ -1,6 +1,6 @@
 #!/bin/sh
 # All tests. Independent ones run together; they mostly wait. Needs cc and python3.
-# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18313 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
+# Ports 18060 to 18062, 18190 to 18209 and 18220 to 18250 and 18256 to 18286, 18291 to 18314 must be free. The real PostgreSQL has tests of its own, `tests/postgres/real.py`, `memo.py`, `calendars.py` and `staff.py` there, so has gRPC with others, `tests/grpc/real.py`, so has RabbitMQ, `real.py`, `realsend.py`, `realtake.py`, `realstay.py` and `cluster.py` in `tests/rabbitmq`, so have both together, `tests/rabbitmq-postgres/real.py`, so has Redis, `tests/redis/real.py`, so have Prometheus and Grafana, `tests/metrics/real.py`, and containers, `tests/docker.py`.
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 export PATH="$root/.toolchain/lean-$(sed 's/.*:v//' lean-toolchain)-linux/bin:$PATH" LEAN_NUM_THREADS=2
@@ -30,6 +30,11 @@ if [ -n "$FUNCTIONS" ]; then (cd "$root" && $low lake build Tsunagi.Functions &&
 $low lake build $(sed -n 's/^name = "\(.*\)"/\1/p' lakefile.toml | grep -v 'programs\|tsunagi\|shared') > "$d/log" 2>&1 || { echo "FAIL the programs"; cat "$d/log"; wait; exit 1; }
 if grep -q "warning" "$d/log"; then echo "FAIL warnings"; cat "$d/log"; bad=1; fi
 export MADE="$d/p/.lake/build/bin"
+# With `BOOST=1` all programs are made as for a release: `lake build Some.Main:boost`. `tests/build.py` does the same with those of the tests. `real` and `inboxes` have no `tsu main`.
+if [ -n "$BOOST" ]; then
+  $low lake build $(sed -n 's/^root = "\(.*\)"/\1:boost/p' lakefile.toml | grep -v '^Real:\|^Inboxes:') > "$d/log" 2>&1 || { echo "FAIL the programs with boost"; cat "$d/log"; wait; exit 1; }
+  cp -r "$MADE" "$d/made"; find .lake/build/boost -maxdepth 1 -type f -perm -u+x -exec cp {} "$d/made" \;; MADE="$d/made"
+fi
 cd "$root" || exit 1
 sed 's/1808\([0-2]\)/1806\1/g' tests/site.py > "$d/site.py"
 files() { PORT=18220 python3 -B tests/files.py "$MADE/files" many && PORT=18220 python3 -B tests/epoll.py "$MADE/files"; }
@@ -62,6 +67,8 @@ run drain python3 -B tests/drain.py 18291
 run door python3 -B tests/door.py 18310
 run rest python3 -B tests/rest.py 18311
 run any python3 -B tests/any.py 18312
+run storm python3 -B tests/storm.py 18314
+run boost python3 -B tests/boost.py
 run draintls python3 -B tests/drain.py 18292 tls
 run gone python3 -B tests/gone.py 18269
 run gonetls python3 -B tests/gone.py 18270 tls

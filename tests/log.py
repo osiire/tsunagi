@@ -212,8 +212,8 @@ def piped(d, mode, n, seconds, conf=None, slow=0, nonblock=False, nobody=False, 
         os.close(r); return c, time.time() - t, got
 def ids(out): return [int(m) for m in re.findall(rb"shop\.order\.accepted order accepted id=(\d+)\n", out)]
 def order(d):
-    n = 200000; c, _, out = piped(d, "many", n, 10); say(c == 0 and ids(out) == list(range(1, n + 1)) and out.count(b"\n") == n, "all lines, in their order", f"{c} {len(ids(out))}")
-    c, _, out = piped(d, "many", n, 20, slow=.001); say(c == 0 and ids(out) == list(range(1, n + 1)), "the same with a slow reader", f"{c} {len(ids(out))}")
+    n = 200000; room = "most = 100000000"; c, _, out = piped(d, "many", n, 10, room); say(c == 0 and ids(out) == list(range(1, n + 1)) and out.count(b"\n") == n, "all lines, in their order", f"{c} {len(ids(out))}")
+    c, _, out = piped(d, "many", n, 20, room, slow=.001); say(c == 0 and ids(out) == list(range(1, n + 1)), "the same with a slow reader", f"{c} {len(ids(out))}")
     c, _, out = piped(d, "two", 2000, 0); say(c == 0 and ids(out) == list(range(1, 2001)), "with jobs of other threads in between", f"{c} {len(ids(out))}")
     c, out = run(d, "alone", 5000); say(c == 0 and ids(out) == list(range(1, 5001)), "without `keep`, `exit` writes", f"{c} {len(ids(out))}")
 def actors(d):
@@ -236,7 +236,8 @@ def lost(d):
     say(c == 0 and right and gaps > 0 and next_ == n + 1, "the same while it is written: each gap is just where it is said", f"{c} {right} {gaps} {next_}"); say(l[-1].endswith("shopping.broken broken"), "after that it goes on", l[-1])
 def stuck(d):
     c, t, _ = piped(d, "many", 20000, 2, nobody=True); say(c == 0 and 2 <= t < 5, "nobody reads: `exit` ends when its time is over", f"{c} {t}")
-    c, t, out = piped(d, "many", 600000, 10, nonblock=True, late=.3)
+    # Many, and somebody reads soon: who logs is done in less than a second, and after the last piece nothing can say what is missing.
+    c, t, out = piped(d, "many", 2000000, 10, nonblock=True, late=.05)
     # What stands just before `log.unsure` may have been cut off, also within its number: it would look like another line.
     there = ids(re.sub(rb"[^\n]*\n(?=[^\n]* log\.unsure )", b"", out))
     say(c == 0 and there == sorted(set(there)), "a pipe that does not wait: still in order", f"{c} {len(there)}")

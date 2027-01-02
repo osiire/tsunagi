@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """store.py EXECUTABLE PORT: the database. What it says ok to must be there after kill -9 at any moment."""
 import os, random, resource, signal, socket, subprocess, sys, tempfile, threading, time
-resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))
+# A mistake here must not take all memory of the computer. In a release each cell reserves 64 GB of addresses, without using them.
+if not os.environ.get("BOOST"): resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))
 exe, PORT = os.path.abspath(sys.argv[1]), int(sys.argv[2]); failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:500])

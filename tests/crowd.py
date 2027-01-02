@@ -2,8 +2,8 @@
 """crowd.py PORT: many who connect at once are taken soon, and neither they nor those who are there already wait for all of the others."""
 import build, os, re, select, signal, socket, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); MOST = 100; OLD = 3000; failed = 0
-# Each answer is a number, one more than the last. So the order can be seen, and the time does not count.
-PROGRAM = '''tsu cell count : nat := 0
+# Each answer is a number, one more than the last. So the order can be seen, and the time does not count. In a release that holds for one thread only: with more, the old one is served at the same time as the others.
+PROGRAM = ("tsu threads 1\n" if build.BOOST else "") + '''tsu cell count : nat := 0
 tsu function next (request : http.Request) -> ok (answer : http.Answer) writes count := ok (.text s!"<{count + 1}>") (count + 1)
 tsu part visit (conn : connection) -> done
   http.welcome

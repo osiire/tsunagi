@@ -1,5 +1,0 @@
-# tidyspeed.sh build|http|measured: with loops that are tidied and without, in turn, one core
-cd ~/.cache/tsunagi-ownership/spike; mkdir -p ts
-if [ "$1" = build ]; then for p in http measured; do sed 's/ && full(m_)/ \&\& 0/; s/Chunk \*m_ = here.now; //; s/if (__builtin_expect(here.now != m_, 0) && 0) { V r_\[\] = {[^}]*}; compact([^}]*}//' $p.c > ts/$p-no.c; grep -c "m_" ts/$p-no.c; ./cc -O2 -fno-strict-aliasing -w -pthread -DTHREADS=1 -I. -o ts/a-$p ts/$p-no.c & ./cc -O2 -fno-strict-aliasing -w -pthread -DTHREADS=1 -o ts/b-$p $p.c & done; wait; ls -l ts/a-* ts/b-* | awk '{print $5,$9}'; exit; fi
-m() { taskset -c 24 ts/$1 2>/dev/null & p=$!; sleep .3; r=$(taskset -c 28-31 ~/.cache/tsunagi-steps/load $2 $3 30 2 2 | tail -1 | cut -d/ -f1); kill $p; wait $p 2>/dev/null; echo "$1 $r"; }
-for i in 1 2 3 4 5 6 7; do for k in a b; do if [ $1 = http ]; then m $k-http 18391 /plain; else m $k-measured 18298 /; fi; done; done | sort | awk '{v[$1]=v[$1]" "$2} END {for (k in v) print k":"v[k]}' | sort

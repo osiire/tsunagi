@@ -262,7 +262,8 @@ if __name__ == "__main__":
             t = sorted(x[1] for x in r[:3])
             say(t[1] > 1.4 * t[0] and t[2] > 1.8 * t[0] and r[3][0] == "now " and r[3][1] > t[0] / 2, f"`tsu threads 1`: one after the other, {max(x[1] for x in r[:3]):.2f} s, and who wants little waits too, {r[3][1]:.2f} s")
             tasks = f"/proc/{ps[0].pid}/task"; n4, n1 = len(os.listdir(tasks)), len(os.listdir(f"/proc/{ps[1].pid}/task"))
-            say(n4 - n1 == 3, f"4 threads and 1: {n4} and {n1} in all")
+            # In a release one more looks after the others, and who calculates for long gets a stand-in.
+            say((n1 == 1 and 5 <= n4 <= 9) if build.BOOST else n4 - n1 == 3, f"4 threads and 1: {n4} and {n1} in all")
             r = many([lambda i=i: ask(f"mix {i}") for i in range(300)]); again = many([lambda i=i: ask(f"mix {i}", PORT + 1) for i in range(300)])
             say(all(a[0].split()[0] == b[0].split()[0] and a[0].split()[0].isdigit() for a, b in zip(r, again)), "300 at once that use the same values, each with its own answer")
             r = many([lambda i=i: ask(f"save {i}") for i in range(80)])

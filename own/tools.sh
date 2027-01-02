@@ -1,5 +1,0 @@
-# tools.sh: the small programs of `tests/tools.py`, made anew into made/
-cd ~/.cache/tsunagi-ownership/spike; export PATH=$HOME/projs/tsunagi-ownership/.toolchain/lean-4.37.1-linux/bin:$PATH; mkdir -p made; P=${@:-Sizes Limited Names Watch Status Meter Mirror}
-for p in $P; do cp ~/projs/tsunagi-ownership/programs/$p/Main.lean ${p}Prog.lean; done
-lake build Steps OwnStd $(for p in $P; do echo ${p}Prog; done) 2>&1 | grep -A8 "error"
-echo $P | tr ' ' '\n' | xargs -P 4 -I{} bash -c 'n=$(echo {} | tr A-Z a-z); rm -f t-$n.c made/$n; printf "import Steps\nimport {}Prog\n#eval Own.steps \"t-%s.c\" \"{}Prog.lean\"\n" $n > Got$n.lean; lake env lean Got$n.lean > Got$n.out 2>&1; grep -A4 "error\|copied\|there is no" Got$n.out | cut -c1-500; [ -f t-$n.c ] && ./cc -O1 -g -DCHECK -fsanitize=address,undefined -fno-sanitize=alignment -fno-strict-aliasing -w -pthread -o made/$n t-$n.c 2>&1 | grep -E "error" -A3 | cut -c1-250 | head -12; [ $n = names ] && ./cc -O2 -fno-strict-aliasing -w -pthread -o made/$n t-$n.c; ls made/$n'

@@ -1,4 +1,0 @@
-# many.sh SEEDS...: the program as it is, three seeds at a time, each with two kinds
-cd ~/.cache/tsunagi-ownership/spike && mkdir -p thr; G="./cc -fno-strict-aliasing -w -I. -pthread"
-for k in 0 1 2 3 4 5; do sed "s/N(18391ull)/N(1839$((k+1))ull)/" thr1.c > thr/m$k.c; if [ $((k%2)) = 0 ]; then f="-O2 -DCHECK -DSHAKE=6 -DSLACK=2000 -DMARKS=30"; else f="-O1 -g -DCHECK -DSHAKE=50 -DSLACK=4000 -DMARKS=60 -fsanitize=thread"; fi; $G $f $X -o thr/m$k thr/m$k.c & done; wait
-for s in $*; do for k in 0 1 2 3 4 5; do (taskset -c $((24+k)) thr/m$k 2>thr/err.m$k & o=$!; sleep .7; echo "kind $((k%2)) seed $s$k: $(timeout 40 taskset -c 30,31 python3 thr.py 1839$((k+1)) 5 $s$k 1 2>&1 | tail -1 | cut -c1-500) warnings $(grep -c WARNING thr/err.m$k) left open $(sleep .2; ls /proc/$o/fd | wc -l)"; kill $o; grep -m2 "own:\|SUMMARY" thr/err.m$k) & done; wait; done
