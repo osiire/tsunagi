@@ -1,5 +1,6 @@
 import Lean
 import Give
+import Known
 open Lean Compiler LCNF
 namespace Own.Write
 /-! Writes C for functions of Lean, and nothing in it counts who uses what. -/
@@ -80,7 +81,12 @@ partial def holdsArray (t : Expr) (p : Give.Path) (inside : Bool) : MetaM Bool :
     for (info, f) in layout.fieldInfo.zip (← fields c (← getConstInfoCtor c)) do if let .object j _ := info then if j == k then if f.hasFVar || (← holdsArray f q inside) then return true
   return false
 /-- Of each function, by the types that Lean has for it before they go: the inputs without arrays, and the result. -/
-def one (t : Expr) : CoreM Bool := do if t.hasLooseBVars || t.hasFVar then return false else try Meta.MetaM.run' (arrayless t) catch _ => return false
+def one (t : Expr) : CoreM Bool := do
+  if t.hasLooseBVars || t.hasFVar then return false
+  -- The compiler leaves out the universes, and without them no type is found that has one.
+  let env ← getEnv
+  let t := t.replace fun | .const n l => (env.find? n).bind fun c => if l.length == c.levelParams.length then none else some (.const n (c.levelParams.map fun _ => .zero)) | _ => none
+  try Meta.MetaM.run' (arrayless t) catch _ => return false
 def plainOf (n : Name) : CoreM (Array Bool × Bool) := do
   if let some (l, r) := (← typed.get)[n]? then return (← l.mapM one, ← one r)
   let mut t ← try getOtherDeclMonoType n catch _ => return (#[], false)
@@ -94,6 +100,9 @@ def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.r
 def cType (e : Expr) : String := match e with
   | ImpureType.uint8 => "uint8_t" | ImpureType.uint16 => "uint16_t" | ImpureType.uint32 => "uint32_t" | ImpureType.uint64 => "uint64_t"
   | ImpureType.usize => "size_t" | ImpureType.float => "double" | ImpureType.float32 => "float" | _ => "V"
+/-- Into a word, for who takes any type, and out of it. -/
+def give (type call : String) : String := match type with | "V" => call | "uint64_t" | "size_t" => s!"box64({call})" | "double" => s!"boxd({call})" | "float" => s!"boxf({call})" | _ => s!"N({call})"
+def taken (type x : String) : String := match type with | "V" => x | "uint64_t" | "size_t" => s!"unbox64({x})" | "double" => s!"unboxd({x})" | "float" => s!"unboxf({x})" | t => s!"(({t})({x} >> 1))"
 def simple (n : Name) : String := "p_" ++ String.join ((toString n).toList.map fun c => if c.isAlphanum then toString c else if c == '!' then "_b" else if c == '?' then "_q" else "_")
 def fnName (n : Name) : String := "f" ++ n.mangle "_"
 def unboxed (n : Name) : Name := match n with | .str p "_boxed" => p | n => n
@@ -174,9 +183,8 @@ def value (d : LetDecl .impure) : W String := do match d.value with
     let n := unboxed n
     modify fun t => { t with used := t.used.push n, papped := t.papped.insert n }
     return s!"pap(w{fnName n}, ARITY_{fnName n}, {l.size}, (V[])\{{← some0 l}})"
-  | .box t x _ => match cType t with
-    | "V" => nm x | "uint64_t" | "size_t" => return s!"box64({← nm x})" | "double" | "float" => throwError "floats" | _ => return s!"N({← nm x})"
-  | .unbox x _ => match cType d.type with | "V" => nm x | "uint64_t" | "size_t" => return s!"unbox64({← nm x})" | _ => return s!"(({cType d.type})({← nm x} >> 1))"
+  | .box t x _ => return give (cType t) (← nm x)
+  | .unbox x _ => return taken (cType d.type) (← nm x)
   | _ => throwError "a value of counting"
 
 /-- What goes along at the end of a way, with what must be copied before. The ends have numbers, in the same order as in `Give.go`. -/
@@ -293,6 +301,50 @@ partial def calls (c : Code .impure) (l : Array Name := #[]) : Array Name := mat
   | .cases c => c.alts.foldl (fun l a => calls a.getCode l) l
   | .sset (k := k) .. | .uset (k := k) .. | .oset (k := k) .. => calls k l
   | _ => l
+/-! An object that only some ways need is made on those ways. Lean makes it before they part, and may make another one out of the same things on one of them: then each thing in there would count as being in two places. -/
+def mentions (l : Array (Arg .impure)) (x : FVarId) : Bool := l.any fun | .fvar f => f == x | _ => false
+def usesHere (d : LetDecl .impure) (x : FVarId) : Bool := (Code.let d (.return d.fvarId)).dependsOn (({} : FVarIdSet).insert x)
+/-- Whether all ways need it. `jps`: places where ways meet, from where on all do. -/
+partial def always (x : FVarId) (jps : FVarIdSet) (c : Code .impure) : Bool := match c with
+  | .let d k => usesHere d x || always x jps k
+  | .jp d k => always x (if always x jps d.value then jps.insert d.fvarId else jps) k
+  | .jmp f l => jps.contains f || mentions l x
+  | .cases c => c.discr == x || c.alts.all fun a => always x jps a.getCode
+  | .return f => f == x
+  | .unreach _ => true
+  | .sset y _ _ z _ k _ | .uset y _ z k _ => y == x || z == x || always x jps k
+  | .oset y _ z k _ => y == x || mentions #[z] x || always x jps k
+  | _ => true
+/-- `made` puts it before some code. -/
+partial def place (x : FVarId) (made : Code .impure → Code .impure) (c : Code .impure) : Code .impure :=
+  if !uses c x then c else if always x {} c then made c else match c with
+  | .let d k => if usesHere d x then made c else .let d (place x made k)
+  | .jp d k => if uses d.value x then made c else .jp d (place x made k)
+  | .cases k => if k.discr == x then made c else c.updateAlts! (k.alts.map fun a => a.updateCode (place x made a.getCode))
+  | _ => made c
+/-- What is written into the new object right after it was made. -/
+partial def filled (x : FVarId) (made : Code .impure → Code .impure) (c : Code .impure) : (Code .impure → Code .impure) × Code .impure := match c with
+  | .sset y i o z t k _ => if y == x then filled x (fun c => made (.sset y i o z t c)) k else (made, c)
+  | .uset y i z k _ => if y == x then filled x (fun c => made (.uset y i z c)) k else (made, c)
+  | .oset y i z k _ => if y == x then filled x (fun c => made (.oset y i z c)) k else (made, c)
+  | _ => (made, c)
+partial def sink (c : Code .impure) : Code .impure := match c with
+  | .let d k =>
+    let k := sink k
+    match d.value with
+    | .ctor i _ _ => if i.isRef then let (made, k) := filled d.fvarId (.let d) k; place d.fvarId made k else .let d k
+    | _ => .let d k
+  | .jp (.mk f n ps t v) k => .jp (.mk f n ps t (sink v)) (sink k)
+  | .cases k => c.updateAlts! (k.alts.map fun a => a.updateCode (sink a.getCode))
+  | .sset y i o z t k _ => .sset y i o z t (sink k)
+  | .uset y i z k _ => .uset y i z (sink k)
+  | .oset y i z k _ => .oset y i z (sink k)
+  | c => c
+/-- The same thing may now be made in two places, so each gets a name of its own. -/
+def sunk (d : Decl .impure) : CoreM (Decl .impure) := do
+  let .code c := d.value | return d
+  CompilerM.run <| withPhase .impure <| ({ d with value := .code (sink c) } : Decl .impure).internalize
+
 /-- All functions that these need, and what is at the bottom. -/
 def gather (roots : List Name) : CoreM (Array (Decl .impure) × Array Name) := do
   let mut todo := roots; let mut seen : NameSet := {}; let mut decls : Array (Decl .impure) := #[]; let mut prims : Array Name := #[]
@@ -305,22 +357,26 @@ def gather (roots : List Name) : CoreM (Array (Decl .impure) × Array Name) := d
     let ds ← try impureOf n catch e => throwError "{n}: {e.toMessageData}"
     for d in ds do
       if d.name != n && seen.contains d.name then continue
+      let d ← sunk d
       seen := seen.insert d.name; decls := decls.push d
       let .code c := d.value | prims := prims.push d.name; continue
       todo := (calls c).toList ++ todo
   return (decls, prims)
+/-- What is at the bottom and not in the headers, so that there is no C for it. -/
+def lacking (prims : Array Name) : CoreM (List Name) := do
+  let env ← getEnv; let have_ := Std.HashSet.ofList known
+  return prims.toList.filter fun n => let c := (getExternNameFor env `c n).getD ""
+    !(have_.contains (simple n) || c.startsWith "tsunagi_" || c == "lean_io_mono_ms_now" || c == "lean_io_getenv" || n == `Tsunagi.Linux.Sys.arguments || Give.isCopy n)
 def plainsOf (decls : Array (Decl .impure)) (prims : Array Name) : CoreM (Std.HashMap Name (Array Bool × Bool)) := do
   let mut m := {}
   for n in decls.map (·.name) ++ prims do m := m.insert n (← plainOf n)
   return m
 /-- The same for a function at the bottom, whose types are those of Lean. -/
-def cOf (e : Expr) : String := match e with
-  | .const ``Bool _ | .const ``UInt8 _ => "uint8_t" | .const ``UInt16 _ => "uint16_t" | .const ``UInt32 _ | .const ``Char _ => "uint32_t" | .const ``UInt64 _ => "uint64_t" | .const ``USize _ => "size_t" | _ => cType e
-/-- What a function gives, as a word. -/
-def give (type call : String) : String := match type with | "V" => call | "uint64_t" | "size_t" => s!"box64({call})" | _ => s!"N({call})"
+def cOf (e : Expr) : CoreM String := do return cType (← toImpureType (← toMonoType e))
 /-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
-def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) (threads : Nat := 1) : CoreM Unit := do
+def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) (threads : Nat := 1) (lacks : List Name → CoreM Unit := fun l => throwError "not in C: {l}") : CoreM Unit := do
   let (decls, prims) ← gather roots
+  let l ← lacking prims; unless l.isEmpty do lacks l
   let mut st : St := {}; let mut bodies := ""; let mut protos := ""
   let t0 ← IO.monoMsNow
   let plain ← plainsOf decls prims
@@ -355,12 +411,12 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     let linux := pure_ || c.startsWith "tsunagi_linux_" || c == "lean_io_mono_ms_now" || c == "lean_io_getenv"
     unless linux || st.papped.contains n do continue
     let t ← CompilerM.run (toDecl n)
-    let types := t.params.toList.map fun p => cOf p.type
+    let types ← t.params.toList.mapM fun p => cOf p.type; let out ← cOf (t.params.foldl (fun t _ => match t.headBeta with | .forallE _ _ b _ => b | t => t) t.type)
     let i := if pure_ then types.length else types.length - 1
     -- As a value: it takes what it gets out of its boxes.
     if st.papped.contains n then
-      let un := types.zipIdx.map fun (t, k) => match t with | "V" => s!"a[{k}]" | "uint64_t" | "size_t" => s!"unbox64(a[{k}])" | t => s!"({t})(a[{k}] >> 1)"
-      wraps := wraps ++ s!"enum \{ ARITY_{fnName n} = {types.length} };\nstatic V w{fnName n}(const V *a) \{ return {give (cOf t.type) s!"{simple n}({", ".intercalate un})"}; }\n"
+      let un := types.zipIdx.map fun (t, k) => taken t s!"a[{k}]"
+      wraps := wraps ++ s!"enum \{ ARITY_{fnName n} = {types.length} };\nstatic V w{fnName n}(const V *a) \{ return {give out s!"{simple n}({", ".intercalate un})"}; }\n"
     if linux then
       protos := protos ++ s!"INL V {simple n}({", ".intercalate (types.zipIdx.map fun (t, k) => s!"{t} x{k}")}) \{ return (V){c}({", ".intercalate ((types.take i).zipIdx.map fun (t, k) => if t == "V" then s!"O(x{k})" else s!"x{k}")}); }\n"
   for n in st.papped do
@@ -374,7 +430,7 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
         | "uint64_t" | "size_t" => pure s!"unbox64(a[{i}])" | t => pure s!"({t})(a[{i}] >> 1)"
       un := un ++ [x]
     let call := s!"{fnName n}({", ".intercalate un})"
-    let r := match cType d.type with | "V" => call | "uint64_t" | "size_t" => s!"box64({call})" | _ => s!"N({call})"
+    let r := give (cType d.type) call
     protos := protos ++ s!"enum \{ ARITY_{fnName n} = {d.params.size} };\nstatic V w{fnName n}(const V *a);\n"
     wraps := wraps ++ s!"static V w{fnName n}(const V *a) \{ return {r}; }\n"
   let mut strings := ""

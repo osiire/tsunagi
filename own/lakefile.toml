@@ -112,3 +112,9 @@ name = "LoopProg"
 [[lean_exe]]
 name = "looptoday"
 root = "LoopProg"
+[[lean_lib]]
+name = "RedisProg"
+[[lean_lib]]
+name = "Known"
+[[lean_lib]]
+name = "OwnLack"

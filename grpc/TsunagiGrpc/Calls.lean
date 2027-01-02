@@ -85,9 +85,8 @@ def hand : (fuel : Nat) → All → Bool × All
   | fuel + 1, a => match a.front with
     | [] => if a.back.isEmpty then (false, a) else hand fuel { a with front := a.back.reverse, back := [] }
     | (r, q) :: front =>
-      let a := { a with front }
-      if (a.stream r).any (·.broken.isNone) then (true, { a with handed := a.handed ++ [(r, q)] })
-      else hand fuel (a.on r.key () fun l => ((), l.leave r.id)).2
+      if (a.stream r).any (·.broken.isNone) then (true, { a with front, handed := a.handed ++ [(r, q)] })
+      else hand fuel ({ a with front }.on r.key () fun l => ((), l.leave r.id)).2
 end All
 
 tsu cell all : All := {}

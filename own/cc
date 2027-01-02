@@ -3,4 +3,4 @@
 T="$HOME/projs/tsunagi-ownership"; L="$T/.toolchain/lean-4.37.1-linux/lib"; inside=
 # The OpenSSL of Lean, if the program asks for it (`Tsunagi.TlsInside`).
 for f in "$@"; do case "$f" in *.c) if grep -q "^#define WITH_TLS_INSIDE" "$f"; then inside="$T/.lake/build/inside.o -l:libssl.a -l:libcrypto.a"; fi;; esac; done
-exec gcc "$@" -I"$HOME/.cache/tsunagi-ownership/spike" -I"$T/Tsunagi/Linux" -L"$L" $inside -l:libgmp.a
+exec gcc -ffp-contract=off "$@" -I"$HOME/.cache/tsunagi-ownership/spike" -I"$T/Tsunagi/Linux" -L"$L" $inside -l:libgmp.a -lm

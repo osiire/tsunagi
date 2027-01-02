@@ -1,13 +1,16 @@
 """The decision for arrays in arrays made wrong on purpose, one place at a time. Do the random functions see it? Lean's answers are those of rand.sh."""
 import os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-G=open('Give.lean').read(); O=open('own.h').read(); SEEDS=sys.argv[1].split(',')
+G=open('Give.lean').read(); O=open('own.h').read(); SEEDS=sys.argv[1].split(','); ONLY=sys.argv[2:]
 os.environ['PATH']=os.path.expanduser('~/projs/tsunagi-ownership/.toolchain/lean-4.37.1-linux/bin:')+os.environ['PATH']; W=os.getcwd(); base=subprocess.run(['lake','env','printenv','LEAN_PATH'],capture_output=True,text=True).stdout.strip()
 def one(s,a,b):
     assert s.count(a)>=1,a; return s.replace(a,b,1)
 cases=[('as it is',G,O),
  ('what was read is as good as out, always',one(G,'| some i => !seen && onlySet e old i code jps k | none => false','| some _ => true | none => false'),O),
  ('nobody is ever needed later',one(G,'later.any (e.meets (e.pathOf x))','false'),O),
+ ('a part that is looked at later does not count',one(G,'then s := s.put (l.drop p.length) else return .sh','then continue else return .sh'),O),
+ ('the whole that is looked at later does not count',one(G,'then s := s.put (l.drop p.length) else return .sh','then s := s.put (l.drop p.length) else continue'),O),
+ ('a part counts only in the outer object',one(G,'s := s.put (l.drop p.length) else return','s := (if l.length > p.length + 1 then s else s.put (l.drop p.length)) else return'),O),
  ('a result never has anything of the inputs',one(G,'if !plain then for (j, p) in i.keeps','if false then for (j, p) in i.keeps'),O),
  ('never copy before a call',one(G,'if s.follow p == .sh then copies','if false then copies'),O),
  ('never copy at the end of a way',one(G,'ending me copies\n    return ((.all, []), jumps.insert f j)','ending me []\n    return ((.all, []), jumps.insert f j)'),O),
@@ -45,4 +48,4 @@ def run(i):
         if p.stdout!=open(r+'/a.txt','rb').read(): return f'{name}: FOUND with seed {s} ({"stopped" if p.returncode else "other answers"})'
     return f'{name}: not seen in {len(SEEDS)} seeds'
 with ThreadPoolExecutor(3) as ex:
-    for r in ex.map(run,range(len(cases))): print(r,flush=True)
+    for r in ex.map(run,[i for i in range(len(cases)) if not ONLY or i==0 or any(o in cases[i][0] for o in ONLY)]): print(r,flush=True)

@@ -9,6 +9,9 @@ Makes C of a `tsu` program, with a runtime of its own in place of the one of Lea
 | `Give.lean` | Who owns an array, so that it can be changed in its place, also one that lies in another array, in an object or in a table |
 | `Copy.lean` | `copy`: for a program that means to copy an array of a cell |
 | `own.h` | Memory, texts, arrays, numbers |
+| `small.h` | Lean's functions on numbers of a fixed size and on floating-point numbers, taken out of the `lean.h` of Lean by `small.py` |
+| `byhand.h` | The same where numbers of any size come in, and what `small.h` needs |
+| `Known.lean` | The names of all functions of Lean that the headers have. Made by `small.py` too, so run it after a change of them |
 | `tidy.h` | The memory of a loop that goes on for long |
 | `tasks.h` | Tasks, the event loop, time limits, what a task keeps while it waits. The memory of cells: what is still of use gets a mark, a little after each task |
 | `threads.h` | The same with several threads, for a program that spawns something and does not say `tsu threads 1` |
@@ -24,6 +27,16 @@ The rest are programs to try it with, tests that compare with the same program m
 An array of a cell is never copied in silence by a function that changes cells. Where it would be, no program is made, and the line is told, with the reason; `copy` says that it is meant. A function that only reads cells may copy. `OwnBad.lean` has such lines, and `bad.sh` and `words.sh` look whether they are told. `judge.sh NAME FILE` only tells, also for programs that cannot be made yet. For functions in libraries the line is missing.
 
 What was read out of an array may be changed in its place if the array is not looked at any more, or if the next thing that happens to it is that the same place gets a new value, as `modify` does. If something wants to change what is in an array, all arrays in there must be in one place only, however deep. Only where the array goes on is that wanted of a caller: a function that takes one thing out of an array copies that one thing.
+
+Who looks only at one part of an object does not hinder that another part is changed in its place (`shapeFor` in `Give.lean`). And an object that only some ways need is made on those ways (`sink` in `Emit.lean`): Lean makes it before they part, and each thing in it would count as being in two places.
+
+`ways.sh NAME MODULE` shows each copy of something in a cell with the functions on the way to it, and makes the C all the same, to look at.
+
+## Functions of Lean
+
+- What Lean has in C and the headers do not have is an error at the line of the program that calls it, and not one of the C compiler. `OwnLack.lean` has such lines, and `lack.py` compares. `FloatArray`, `Nat.powMod`, `dbgTrace`, `Task` and all of `IO` are missing.
+- `Ext.lean` lists what Lean has in C, for `small.py`. Both are run again for a new version of Lean.
+- `rand.sh small` runs 332 of them with all pairs of numbers at the edges, such as the largest, `-0.0` and what is no number, and compares with Lean. Each with two inputs is also handed on as a value. `rand.sh prims` does the same for texts and bytes.
 
 ## Threads
 

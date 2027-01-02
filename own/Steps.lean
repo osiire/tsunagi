@@ -369,7 +369,22 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       Write.holdsArray (← Meta.inferType (← Meta.mkConstWithFreshMVarLevels (l.toName ++ `init))) c.place.1 c.place.2
     catch _ => return true
   if tell then
-    let (decls, _) ← Write.gather roots; let (g, _) := Give.solve decls owners (← Write.plainsOf decls #[])
+    let (decls, prims) ← Write.gather roots
+    -- What there is no C for, at the nearest lines of this file from which it is called.
+    for n in (← Write.lacking prims) do
+      let what := s!"`{name n}` of Lean is not in the release build yet."
+      let mut seen : NameSet := {}; let mut now := [n]; let mut told := false
+      while !now.isEmpty do
+        let mut next := []
+        for f in now do for d in decls do if let .code k := d.value then
+          let here := Give.sitesOf k f; if here.isEmpty then continue
+          let at_ := ((Give.lines k).run' 0 |>.run).2
+          let found := (here.filterMap fun x => (at_.find? (·.1 == .value x)).bind (·.2)).eraseDups
+          for l in found do told := true; IO.println s!"error: {source}:{l}: {what}"
+          if found.isEmpty && !seen.contains d.name then seen := seen.insert d.name; next := d.name :: next
+        now := next
+      unless told do IO.println s!"error: {source}: {what}"
+    let (g, _) := Give.solve decls owners (← Write.plainsOf decls #[])
     let mut said : List (Nat × String) := []
     for c in (← found g) do
       -- The innermost function of this file that has lines.
@@ -384,8 +399,12 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
     let l := (← found g)
     unless l.isEmpty do
       if source != "" then marked source "Marked.lean"
-      throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
-  Write.writeAll roots file worded (cells := owners) (judge := judge) (threads := if p.bodies.any (·.nodes.any (·.op.endsWith ".spawn")) then p.threads else 1) fun strings into inPlace => do
+      if (← IO.getEnv "WAYS").isSome then for c in l do IO.println s!"way {c.cell} {repr c.why} place {c.place} {c.way.map fun (f, s) => (f, match s with | .value x => s!"v{repr x.name}" | .ending n => s!"end{n}")}"
+      unless (← IO.getEnv "WAYS").isSome do throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
+  let lacks (l : List Name) : CoreM Unit := do
+    if source != "" then marked source "Marked.lean"
+    throwError "not in the release build yet: {l.map name}"
+  Write.writeAll roots file worded (cells := owners) (judge := judge) (lacks := lacks) (threads := if p.bodies.any (·.nodes.any (·.op.endsWith ".spawn")) then p.threads else 1) fun strings into inPlace => do
     match (write' bodies fns cells).run { bodies, fns, cells, groups := groupsOf cells.length (fns.map (·.2)), queues := p.names.queues, strings, into, inPlace } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"

@@ -443,17 +443,19 @@ def Link.orphans (l : Link) : List (Nat × Nat × Fate) :=
 
 /-- Whether RabbitMQ would still hear what became of a message. While it answers for one queue, there may be messages from another one. -/
 def Link.hears (l : Link) : Bool := l.over.isNone && (l.stage matches .joining | .open)
-/-- The oldest message of a queue that nobody has taken yet. When the connection has ended, it is no longer ours. -/
-def Link.first (l : Link) (queue : String) : Option Received := if !l.hears then none else match l.inbox[queue]? with
-  | none => none
-  | some i => i.front.head?.or i.back.getLast?
-/-- Without it. -/
-def Link.drop (l : Link) (queue : String) : Link :=
+/-- The oldest message that nobody has taken yet, and the others. -/
+def Inbox.take (i : Inbox) : Option (Received × Inbox) := match i.front with
+  | m :: front => some (m, { i with front })
+  | [] => match i.back.reverse with
+    | m :: front => some (m, { front })
+    | [] => none
+/-- The same for a queue. When the connection has ended, it is no longer ours. -/
+def Link.first (l : Link) (queue : String) : Option (Received × Inbox) := if !l.hears then none else l.inbox[queue]?.bind (·.take)
+/-- Puts back what is left of it. -/
+def Link.keep (l : Link) (queue : String) (rest : Inbox) : Link :=
   let { inbox, .. } := l
   let l := { l with inbox := ∅ }
-  { l with inbox := inbox.modify queue fun i => match i.front with
-    | _ :: front => { i with front }
-    | [] => { front := i.back.reverse.tail } }
+  { l with inbox := inbox.insert queue rest }
 
 /-- Which message of which connection. -/
 structure Ref where
@@ -465,11 +467,11 @@ def Verdict.written (tag : Nat) : Verdict → ByteArray
   -- Not `basic.nack`: since RabbitMQ 4.3 that does not count as a failure, and a message that nobody can use would come back for ever.
   | .again => methodOn 2 60 90 (number8 tag ++ ⟨#[1]⟩)
   | .dead => methodOn 2 60 90 (number8 tag ++ ⟨#[0]⟩)
-/-- Tells RabbitMQ what became of a message. `none`: the connection over which it came is gone, and RabbitMQ gives it to somebody again. -/
-def Link.judge (l : Link) (ref : Ref) (v : Verdict) : Option Link :=
-  if ref.key != l.key || !l.hears then none else some { l with out := l.out ++ v.written ref.tag }
+/-- Tells RabbitMQ what became of a message. `false`: the connection over which it came is gone, and RabbitMQ gives it to somebody again. -/
+def Link.judge (l : Link) (ref : Ref) (v : Verdict) : Bool × Link :=
+  if ref.key != l.key || !l.hears then (false, l) else (true, { l with out := l.out ++ v.written ref.tag })
 /-- **Nothing is ever said about a message of an earlier connection.** Its number may be that of another message now, and RabbitMQ would forget that one. -/
-theorem Link.judge_old (l : Link) (ref : Ref) (v : Verdict) (h : ref.key ≠ l.key) : l.judge ref v = none := by simp [Link.judge, h]
+theorem Link.judge_old (l : Link) (ref : Ref) (v : Verdict) (h : ref.key ≠ l.key) : l.judge ref v = (false, l) := by simp [Link.judge, h]
 
 /-- We want no more messages, and give back those that nobody has taken. -/
 def Link.stopReceiving (l : Link) : Link :=

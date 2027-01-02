@@ -53,8 +53,41 @@ instance : Inhabited S := ⟨{}⟩
 @[noinline] def added (x : A) (n : Nat) : Nat := let a := (Array.mkEmpty 9).push x; let b := a.push #[n]; let c := b.modify 0 (·.set! 0 99); mix (dAA c) (dAA (a.push #[3]))
 @[noinline] def fromEmpty (n : Nat) : Nat := let e : A := #[]; let a := e.push n; let b := e.push 5; let c := a.set! 0 99; mix (mix (dA c) (dA b)) (dA e)
 @[noinline] def backIn (p : P) (i : Nat) : Nat := let x := p[i]!; let q := p.set! i (bump x); mix (dP q) (dS default)
-def all (n : Nat) : String :=
+/-! Who got the whole object changes one part, and another part is looked at afterwards. -/
+structure T where
+  n : Nat
+  a : A
+  s : S
+  b : A
+@[noinline] def dT (t : T) : Nat := mix (mix t.n (dA t.a)) (mix (dS t.s) (dA t.b))
+@[noinline] def turn (t : T) : T := { t with a := t.a.set! 0 99, n := t.n + 1 }
+@[noinline] def turnIn (t : T) : T := { t with s := { t.s with rows := t.s.rows.modify 0 (·.set! 0 99) } }
+@[noinline] def grown (x : A) (n : Nat) : T := { n, a := x.push n, s := { a := x.push 1, rows := #[x.push 2, #[n]] }, b := x.push 3 }
+@[noinline] def numberLater (x : A) (n : Nat) : Nat := let t := grown x n; let u := turn t; mix (dT u) t.n
+@[noinline] def partLater (x : A) (n : Nat) : Nat := let t := grown x n; let u := turn t; mix (dT u) (dA t.a)
+@[noinline] def otherLater (x : A) (n : Nat) : Nat := let t := grown x n; let u := turn t; mix (dT u) (mix (dA t.b) (dS t.s))
+@[noinline] def innerLater (x : A) (n : Nat) : Nat := let t := grown x n; let u := turnIn t; mix (dT u) (dAA t.s.rows)
+@[noinline] def besideLater (x : A) (n : Nat) : Nat := let t := grown x n; let u := turnIn t; mix (dT u) (mix (dA t.s.a) (dA t.a))
+@[noinline] def innerTwice (x : A) (n : Nat) : Nat := let t := grown x n; let u := turnIn t; let v := turnIn t; mix (dT u) (dT v)
+@[noinline] def innerKept (x : A) (n : Nat) : Nat := let t := grown x n; let r := t.s.rows; let u := turnIn t; mix (dT u) (if n % 2 == 0 then dAA r else t.n)
+@[noinline] def two (t : T) (r : AA) : Nat := mix (dT (turnIn t)) (dAA r)
+@[noinline] def both (x : A) (n : Nat) : Nat := let t := grown x n; two t t.s.rows
+/-! An object that one way needs, while another makes one of the same parts. -/
+@[noinline] def aside (t : T) (n : Nat) : Nat × T :=
+  let { a, .. } := t
+  let t := { t with a := #[] }
+  let b := a.set! 0 n
+  if n % 3 == 0 then (1, { t with a := b }) else if n % 3 == 1 then let c := t.b.set! 0 7; (dA c, { t with b := c, a := b }) else (dT t, { t with a := b, n := t.n + 2 })
+@[noinline] def asideKept (x : A) (n : Nat) : Nat := let t := grown x n; let (k, u) := aside t n; mix (mix k (dT u)) (if n % 2 == 0 then dT t else t.n)
+@[noinline] def sunkTwice (x : A) (n : Nat) : Nat :=
+  let s : S := { a := x.push 4, rows := #[x] }
+  let k := if n % 4 == 0 then dS (bump s) else if n % 4 == 1 then dS s else if n % 4 == 2 then dS (bump (bump s)) + dS s else 3
+  if n % 2 == 0 then mix k (dA s.a) else k
+def fields (n : Nat) : String := let z : A := #[n, n + 1, 3]
+  s!"{[numberLater, partLater, otherLater, innerLater, besideLater, innerTwice, innerKept, both, asideKept, sunkTwice].map fun f => f z n}{dA z}"
+@[noinline] def nested (n : Nat) : String :=
   let a : AA := #[#[n, 1, 2], #[n, 5], #[7, n, 9]]; let i := n % 3; let z : A := #[n, n + 1, 3]; let p : P := #[{ a := z, rows := a }, { a := #[n], rows := #[z, z] }]
   let m : M := (({} : M).insert 1 z).insert 2 #[n]; let r := round (n + 3) a #[z, z]
   s!"{[otherPlace a i ((i + 1) % 3), twoReads a i, otherName a i, rowKept a i, putAway a i, oneShared z n, inObject z n, noPlace p (n % 4), noPlace p 9, backIn p (n % 2), backIn p 9, twoWays z n, rowTwice a i, sameRows z, inTable m 1, tables m 1, outAndKept a i, swapped a, popped a, listed a, closed a [0, 1, 2], added z n, fromEmpty n, dAA r.1, dAA r.2, dAA a, dA z, dP p, dM m]}\n"
+def all (n : Nat) : String := nested n ++ fields n ++ "\n"
 end Rand

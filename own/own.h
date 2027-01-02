@@ -363,5 +363,7 @@ FNU V copyOf(V x) {
 FNU V copyMeant(V x) { asked++; x = copyOf(x); asked--; return x; }
 #define p_Tsunagi_copy(t, x) copyMeant(x)
 #define p_Tsunagi_copy__redArg(x) copyMeant(x)
+#include "byhand.h"
+#include "small.h"
 #include "tidy.h"
 #include "calls.h"

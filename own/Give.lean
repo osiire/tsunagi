@@ -20,11 +20,11 @@ partial def Sh.meet : Sh → Sh → Sh
   | .sh, _ | _, .sh => .sh
   | .node a, .node b => .node ((List.range (min a.length b.length)).map fun i => (a.getD i .sh).meet (b.getD i .sh))
 partial def Sh.cut : Nat → Sh → Sh | 0, .node _ => .node [] | n + 1, .node f => .node (f.map (Sh.cut n)) | _, x => x
-partial def Sh.put : Sh → Path → (width : Nat := 12) → Sh
+partial def Sh.put : Sh → Path → (width : Nat := 40) → Sh
   | _, [], _ | .sh, _, _ => .sh
   | s, i :: p, w => .node ((List.range (max w (i + 1))).map fun j => if j == i then (s.at j).put p w else s.at j)
 /-- After what was shared there has been copied. -/
-def Sh.grant : Sh → Path → (width : Nat := 12) → Sh
+def Sh.grant : Sh → Path → (width : Nat := 40) → Sh
   | _, [1000], _ => .all
   | .sh, [], _ => .node []
   | s, [], _ => s
@@ -214,8 +214,12 @@ def Env.needed (e : Env) (x : FVarId) (later : Uses) : Bool := later.any (e.meet
 def Env.seen (e : Env) (later : Uses) (but : List FVarId := []) : List (FVarId × Path) :=
   if e.views.isEmpty then [] else later.fold (fun l (z, _) => e.places (e.pathOf z).1 but ++ l) []
 /-- What one who gets it can rely on, if `later` is looked at afterwards. -/
-def Env.shapeFor (e : Env) (x : FVarId) (later : Uses) : Sh := if e.isPlain x then .all else if e.needed x later then .sh else Id.run do
+def Env.shapeFor (e : Env) (x : FVarId) (later : Uses) : Sh := if e.isPlain x then .all else Id.run do
   let (r, p) := e.pathOf x; let mut s := e.shapeOf x
+  -- Who looks only at a part of it does not mind what becomes of the other parts.
+  for z in later do if e.meets (r, p) z then
+    let (q, l) := e.pathOf z.1; let l := if z.2 == 0 then l else l ++ [z.2 - 1]
+    if q == r && p.length < l.length && p.isPrefixOf l && !(e.places q).any (fun (o, m) => o == r && m.isPrefixOf p) then s := s.put (l.drop p.length) else return .sh
   for (o, q) in e.seen later do if o == r then
     if p.isPrefixOf q then s := s.put (q.drop p.length) else if q.isPrefixOf p then s := .sh
   return s
@@ -397,10 +401,10 @@ partial def go (me : Name) (jumps : Std.HashMap FVarId Jump) (jps : Std.HashMap 
       for (a, j) in l.zipIdx do if let some f := a then
         let ws := i.want.filter (·.1 == j)
         if !ws.isEmpty then
-          let busy := e.needed f (but l j later)
           let s := e.shapeFor f (but l j later)
           for (_, p) in ws do
-            if !busy then ask me (let (r, q) := e.pathOf f; (r, q ++ p)) (if n == me then some (j, p) else none)
+            let (r, q) := e.pathOf f
+            unless (but l j later).any (e.meets (r, q ++ if isDeep p then p.dropLast else p)) do ask me (r, q ++ p) (if n == me then some (j, p) else none)
             if s.follow p == .sh then copies := (j, p) :: copies
           moved := (f, copies.filterMap fun (k, p) => if k == j then some p else none) :: moved
       modify fun g => if copies.isEmpty then { g with choices := g.choices.erase x } else { g with choices := g.choices.insert x (.copies copies) }
@@ -625,6 +629,13 @@ partial def firstLine (jps : Std.HashMap FVarId (Option Nat)) (c : Code .impure)
   | .jmp f _ => (jps[f]?).join
   | .sset _ _ _ _ _ k _ | .uset _ _ _ k _ | .oset _ _ _ k _ => firstLine jps k
   | _ => none
+/-- Where a function is called, or taken as a value. -/
+partial def sitesOf (c : Code .impure) (f : Name) (l : List FVarId := []) : List FVarId := match c with
+  | .let d k => sitesOf k f (match d.value with | .fap n _ | .pap n _ => if n == f || n == f ++ `_boxed then d.fvarId :: l else l | _ => l)
+  | .jp d k => sitesOf k f (sitesOf d.value f l)
+  | .cases c => c.alts.foldl (fun l a => sitesOf a.getCode f l) l
+  | .sset _ _ _ _ _ k _ | .uset _ _ _ k _ | .oset _ _ _ k _ => sitesOf k f l
+  | _ => l
 /-- The lines on which something was written: for a value the next one that is told after it, for the end of a way the last one before. -/
 partial def lines (c : Code .impure) (last : Option Nat := none) (told : Std.HashMap FVarId Nat := {}) (jps : Std.HashMap FVarId (Option Nat) := {}) : StateM Nat (Option Nat × List (Site × Option Nat)) := match c with
   | .let d k => do
