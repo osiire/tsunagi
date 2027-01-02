@@ -1,5 +1,5 @@
 # realsan.sh: Store and Measured with their tests of today, with AddressSanitizer, ThreadSanitizer and one thread
-cd ~/.cache/tsunagi-ownership/spike; mkdir -p thr; G="./cc -fno-strict-aliasing -w -I. -pthread -O1 -g -DCHECK -DSLACK=20000 -DMARKS=300"; export ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS=halt_on_error=0:report_signal_unsafe=1
+cd ~/.cache/tsunagi-ownership/spike; mkdir -p thr; G="./cc -fno-strict-aliasing -w -I. -pthread -O1 -g -DCHECK -DSLACK=20000 -DMARKS=300 $MORE"; export ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS=halt_on_error=0:report_signal_unsafe=1
 for k in ${@:-tsan asan one}; do case $k in tsan) F="-DTHREADS=4 -DSHAKE=20 -fsanitize=thread";; asan) F="-DTHREADS=4 -DSHAKE=20 -fsanitize=address,undefined -fno-sanitize=alignment";; one) F="-DTHREADS=1 -fsanitize=address,undefined -fno-sanitize=alignment";; esac
   sed "s/N(18235ull)/N(18235ull)/" store.c > /dev/null; $G $F -o thr/store-$k store.c & $G $F -o thr/measured-$k measured.c & done; wait
 one() { # the programs write what they find to stderr, which the tests keep for themselves

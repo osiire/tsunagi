@@ -118,6 +118,8 @@ structure St where
   /-- The ways in which something is copied. -/
   copiers : Array (List Give.Path) := #[]
   ps : Array (Param .impure) := #[]
+  /-- Texts that the loop has for itself, and the changes that are made in their place. -/
+  mine : List FVarId := []
 abbrev W := StateRefT St CoreM
 def w (s : String) : W Unit := modify fun t => { t with out := t.out ++ s }
 def nm (f : FVarId) : W String := do
@@ -165,6 +167,7 @@ def value (d : LetDecl .impure) : W String := do match d.value with
   | .fap n l _ =>
     modify fun t => { t with used := t.used.push n }
     if l.isEmpty && !(← bottom n) then return s!"{fnName n}()"
+    if (← get).mine.contains d.fvarId then return s!"{simple n}_own({", ".intercalate (← given d l)})"
     if let some .inPlace := (← get).choices[d.fvarId]? then return s!"{simple n}_own({", ".intercalate (← given d l)})"
     return s!"{if ← bottom n then simple n else fnName n}({", ".intercalate (← given d l)})"
   | .pap n l _ =>
@@ -189,6 +192,8 @@ partial def code (c : Code .impure) : W Unit := do match c with
       for (p, a) in ps.toList.zip (← given d l) do w s!"{cType p.type} t{← nm p.fvarId} = {a}; "
       for p in ps do w s!"{← nm p.fvarId} = t{← nm p.fvarId}; "
       discard <| atEnd []
+      let vs ← (ps.toList.filter (cType ·.type == "V")).mapM fun p => nm p.fvarId
+      w s!"if (__builtin_expect(here.now != m_, 0) && full(m_)) \{ V r_[] = \{{", ".intercalate (vs ++ ["E"])}}; compact(m_, r_, {vs.length}); {String.join (vs.zipIdx.map fun (v, i) => s!"{v} = r_[{i}]; ")}} "
       w "goto start; }\n"; return
     w s!"{cType d.type} {← nm d.fvarId} = {← value d};\n"; code k
   | .jp d k =>
@@ -223,6 +228,52 @@ def protoOf (s : Signature .impure) : W String := do
   let ps ← s.params.toList.mapM fun p => return s!"{cType p.type} {← nm p.fvarId}"
   return s!"static {cType s.type} {fnName s.name}({if ps.isEmpty then "void" else ", ".intercalate ps})"
 
+/-- Whether it calls itself at its end. -/
+partial def loops (self : Name) (c : Code .impure) : Bool := match c with
+  | .let d k => (match d.value, k with | .fap n .., .return r => n == self && r == d.fvarId | _, _ => false) || loops self k
+  | .jp d k => loops self d.value || loops self k
+  | .cases c => c.alts.any fun a => loops self a.getCode
+  | .sset (k := k) .. | .uset (k := k) .. | .oset (k := k) .. => loops self k
+  | _ => false
+def uses (c : Code .impure) (x : FVarId) : Bool := c.dependsOn (({} : FVarIdSet).insert x)
+/-- What changes one place of a text, and what only looks at one and gives a number. -/
+def changesText (n : Name) : Bool := [`String.Pos.set, `ByteArray.set!].contains n
+def onlyLooks (n : Name) : Bool := [`String.utf8ByteSize, `String.length, `String.Pos.Raw.next, `ByteArray.size].contains n
+/-- `x` is a text, and input `i` of this loop. If nobody but the loop can have it: the changes that may be made in its place. So it may only be looked at, changed once in a round,
+handed to the next round as the same input, or given back at the end. `around`: what comes after this, by a jump. -/
+partial def onlyOurs (self : Name) (i : Nat) (x : FVarId) (around : List (Code .impure)) (c : Code .impure) : CoreM (Option (List FVarId)) := do
+  let has (l : Array (Arg .impure)) := l.any fun | .fvar f => f == x | _ => false
+  match c with
+  | .let d k =>
+    if let .fap n l _ := d.value then if has l then
+      if let .return r := k then if n == self && r == d.fvarId then
+        return if l.size > i && (match l[i]! with | .fvar f => f == x | _ => false) && !has (l.eraseIdx! i) then some [] else none
+      if changesText n && (match l[0]! with | .fvar f => f == x | _ => false) && !has (l.eraseIdx! 0) then
+        if uses k x || around.any (uses · x) then return none
+        return (← onlyOurs self i d.fvarId around k).map (d.fvarId :: ·)
+      if !(← bottom n) || (cType d.type == "V" && !onlyLooks n) then return none
+      return ← onlyOurs self i x around k
+    if uses (.let d (.return d.fvarId)) x then return none
+    onlyOurs self i x around k
+  | .jp d k => let some a ← onlyOurs self i x around d.value | return none
+               return (← onlyOurs self i x (d.value :: around) k).map (a ++ ·)
+  | .jmp _ l => return if has l then none else some []
+  | .cases c => let mut r := []
+                if c.discr == x then return none
+                for a in c.alts do let some l ← onlyOurs self i x around a.getCode | return none
+                                   r := r ++ l
+                return some r
+  | .return _ | .unreach _ => return some []
+  | .sset a _ _ y _ k _ | .uset a _ y k _ => if a == x || y == x then return none else onlyOurs self i x around k
+  | .oset a _ y k _ => if a == x || has #[y] then return none else onlyOurs self i x around k
+  | _ => return none
+def ownTexts (d : Decl .impure) (c : Code .impure) : CoreM (List (FVarId × List FVarId)) := do
+  if !loops d.name c then return []
+  let mut r := []
+  for p in d.params, i in [0:d.params.size] do if cType p.type == "V" then
+    if let some (l@(_ :: _)) ← onlyOurs d.name i p.fvarId [] c then r := (p.fvarId, l) :: r
+  return r
+
 def writeOne (d : Decl .impure) (c : Code .impure) : W Unit := do
   modify fun (t : St) => { t with out := "", used := #[], at_ := 0, self := d.name, ps := d.params }
   let p ← protoOf d.toSignature
@@ -230,7 +281,10 @@ def writeOne (d : Decl .impure) (c : Code .impure) : W Unit := do
     -- A value is worked out once, and stays.
     w s!"static {cType d.type} v{fnName d.name}(void) \{\n"; code c; w "}\n"
     w s!"{p} \{ static {cType d.type} v; static int is; if (!LOOK(is)) \{ void *o = stay(); if (!is) \{ v = v{fnName d.name}(); TELL(is, 1); } leave(o); } return v; }\n\n"
-  else w s!"{p} \{ start: ;\n"; code c; w "}\n\n"
+  else
+    let own ← ownTexts d c; modify fun t => { t with mine := own.flatMap (·.2) }
+    let copies ← own.mapM fun (p, _) => return s!"{← nm p} = ownText({← nm p}); "
+    w s!"{p} \{ {if loops d.name c then "Chunk *m_ = here.now; " else ""}{String.join copies}start: ;\n"; code c; w "}\n\n"; modify fun t => { t with mine := [] }
 
 /-- The functions that this calls or hands on. -/
 partial def calls (c : Code .impure) (l : Array Name := #[]) : Array Name := match c with
@@ -297,12 +351,12 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
   -- The calls to Linux, by their names in C. They get one input more, which says only what comes after what.
   for n in prims do
     let c := (getExternNameFor (← getEnv) `c n).getD ""
-    let linux := c.startsWith "tsunagi_linux_" || c == "lean_io_mono_ms_now" || c == "lean_io_getenv"
+    let pure_ := c.startsWith "tsunagi_tls_" -- These take nothing more.
+    let linux := pure_ || c.startsWith "tsunagi_linux_" || c == "lean_io_mono_ms_now" || c == "lean_io_getenv"
     unless linux || st.papped.contains n do continue
-    if c.startsWith "tsunagi_linux_tls_" then throwError "{n}: there is no TLS yet"
     let t ← CompilerM.run (toDecl n)
     let types := t.params.toList.map fun p => cOf p.type
-    let i := types.length - 1
+    let i := if pure_ then types.length else types.length - 1
     -- As a value: it takes what it gets out of its boxes.
     if st.papped.contains n then
       let un := types.zipIdx.map fun (t, k) => match t with | "V" => s!"a[{k}]" | "uint64_t" | "size_t" => s!"unbox64(a[{k}])" | t => s!"({t})(a[{k}] >> 1)"
@@ -338,7 +392,9 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     k := k + 1
   copiers := String.join ((List.range k).map fun i => s!"static V fresh{i}(V x);\n") ++ copiers
   for (s, i) in st.strings.zipIdx do strings := strings ++ s!"static const Bytes s{i} = \{TEXT, 0, {s.utf8ByteSize}, (uint8_t *){cString s}, 0};\n"
-  IO.FS.writeFile file (s!"#ifndef THREADS\n#define THREADS {threads}\n#endif\n#include \"own.h\"\n" ++ strings ++ copiers ++ protos ++ wraps ++ bodies ++ rest)
+  let env ← getEnv
+  let tls := prims.any fun n => let c := (getExternNameFor env `c n).getD ""; c.startsWith "tsunagi_linux_tls_" || c.startsWith "tsunagi_tls_"
+  IO.FS.writeFile file (s!"#ifndef THREADS\n#define THREADS {threads}\n#endif\n{if tls then "#define WITH_TLS\n" else ""}{if tls && env.contains `Tsunagi.tls.inside then "#define WITH_TLS_INSIDE\n" else ""}#include \"own.h\"\n" ++ strings ++ copiers ++ protos ++ wraps ++ bodies ++ rest)
   IO.println s!"{decls.size} functions, {prims.size} at the bottom"
   for n in prims.qsort Name.lt do
     if n.isInternal then continue

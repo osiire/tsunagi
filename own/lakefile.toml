@@ -107,3 +107,8 @@ name = "StatusProg"
 name = "MeterProg"
 [[lean_lib]]
 name = "MirrorProg"
+[[lean_lib]]
+name = "LoopProg"
+[[lean_exe]]
+name = "looptoday"
+root = "LoopProg"

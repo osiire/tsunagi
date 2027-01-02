@@ -258,8 +258,9 @@ INL int watch(int fd) { Fd *f = &fds[fd]; if (f->on) return 0; struct epoll_even
 #endif
 // A handle as Lean has it.
 static const Bytes none_ = { TEXT, 0, 0, (uint8_t *)"", 0 };
-INL V handle(const H *h) { V o = ctor(0, 3, 8, (V[]){ h->from || h->rest != E ? h->rest : (V)&none_, N(h->from), N(0) }); SCALAR(uint32_t, o, 3, 0) = h->fd; SCALAR(uint32_t, o, 3, 4) = 0; return o; }
-INL H handleOf(V o) { return (H){ .fd = SCALAR(uint32_t, o, 3, 0), .rest = FIELD(o, 0), .val = E, .from = U(FIELD(o, 1)) }; }
+// The session is known by the number: it stays with the connection wherever that goes.
+INL V handle(const H *h) { void *s = fds[h->fd].session; V o = ctor(0, 3, 8, (V[]){ h->from || h->rest != E ? h->rest : (V)&none_, N(h->from), s ? ctor(1, 1, 0, (V[]){ box64((uint64_t)s) }) : N(0) }); SCALAR(uint32_t, o, 3, 0) = h->fd; SCALAR(uint32_t, o, 3, 4) = 0; return o; }
+INL H handleOf(V o) { uint32_t fd = SCALAR(uint32_t, o, 3, 0); V s = FIELD(o, 2); sessionOf(fd, s & 1 ? 0 : (void *)unbox64(FIELD(s, 0))); return (H){ .fd = fd, .rest = FIELD(o, 0), .val = E, .from = U(FIELD(o, 1)) }; }
 #include "inbox.h"
 #if THREADS > 1
 #include "threads.h"

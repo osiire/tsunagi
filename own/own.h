@@ -44,13 +44,21 @@ INL uint32_t tag8(uint8_t x) { return x; }
 FNU __attribute__((noreturn, cold)) void stop(const char *why) { fprintf(stderr, "own: %s\n", why); abort(); }
 
 /* The region. */
-typedef struct Chunk { struct Chunk *next; size_t size; uint8_t d[]; } Chunk;
+typedef struct Chunk { struct Chunk *next; size_t size, before, live; uint8_t d[]; } Chunk;   // before: how much lies before it. live: see `tidy`
+#ifndef CHUNK
+#define CHUNK ((size_t)1 << 20)
+#endif
 typedef struct { uint8_t *at, *end; Chunk *first, *now; size_t all; } Region;
 static OWN Region here; static Region forever; static uint64_t chunks;
-FNU Chunk *chunk(size_t n) { size_t s = n > 1 << 20 ? n : 1 << 20; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; COUNTED(chunks, 1); return c; }
+FNU Chunk *chunk(size_t n) { size_t s = n > CHUNK ? n : CHUNK; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; c->before = c->live = 0; COUNTED(chunks, 1); return c; }
 FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
   Chunk *c = r->now ? r->now->next : r->first;
-  if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; r->all += k->size; if (r->now) r->now->next = k; else r->first = k; c = k; }
+  if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; r->all += k->size;
+#ifdef TURN_MOST
+    if (r->all > TURN_MOST) stop("one turn takes too much memory");
+#endif
+    if (r->now) r->now->next = k; else r->first = k; c = k; }
+  c->before = r->now ? r->now->before + r->now->size : 0; c->live = 0;
   r->now = c; r->at = c->d + n; r->end = c->d + c->size; return c->d;
 }
 INL void *get(size_t n) { n = (n + 7) & ~(size_t)7; uint8_t *p = here.at; if (__builtin_expect((size_t)(here.end - p) < n, 0)) return more(&here, n); here.at = p + n; return p; }
@@ -197,6 +205,14 @@ FNU V p_String_Pos_set(V s, V i, uint32_t c, V h) {
   Bytes *o = B(s); uint64_t at = U(i); int n; charAt(o->d + at, &n); uint8_t d[4]; int k = putChar(d, c);
   Buf *b = buffer(o->size - n + k); memcpy(b->d, o->d, at); memcpy(b->d + at, d, k); memcpy(b->d + at + k, o->d + at + n, o->size - at - n); b->used = b->cap; return view(b->d, b->used, b);
 }
+// A text that a loop has for itself is changed in its place. `ownText`: nobody else has what comes out.
+FNU V ownText(V s) { Bytes *o = B(s); Buf *b = buffer(o->size); memcpy(b->d, o->d, o->size); b->used = o->size; return view(b->d, o->size, b); }
+FNU V p_String_Pos_set_own(V s, V i, uint32_t c, V h) {
+  Bytes *o = B(s); uint8_t d[4]; int n; uint64_t at = U(i); charAt(o->d + at, &n); int k = putChar(d, c);
+  if (k != n) return ownText(p_String_Pos_set(s, i, c, h));
+  memcpy(o->d + at, d, k); return s;
+}
+FNU V p_ByteArray_set_b_own(V a, V i, uint8_t x) { if (SAT(i) < B(a)->size) B(a)->d[SAT(i)] = x; return a; }
 FNU V p_String_length(V s) { uint64_t n = 0; for (uint64_t i = 0; i < B(s)->size; i++) n += (B(s)->d[i] & 0xC0) != 0x80; return N(n); }
 FNU V p_String_ofList(V l) { Buf *b = buffer(64); Bytes o = { TEXT, 0, 0, b->d, b }; for (; !(l & 1); l = FIELD(l, 1)) { uint8_t d[4]; int n = putChar(d, (uint32_t)U(FIELD(l, 0))); o = *B(behind(&o, d, n)); } return view(o.d, o.size, o.b); }
 INL uint8_t p_String_Slice_Pattern_Internal_memcmpStr(V a, V b, V i, V j, V n, V h, V k) { return !memcmp(B(a)->d + U(i), B(b)->d + U(j), U(n)); }
@@ -245,6 +261,21 @@ INL uint64_t p_UInt64_ofNat(V a) { return LOW(a); }
 INL uint8_t p_UInt8_ofNat(V a) { return (uint8_t)LOW(a); }
 INL V p_UInt16_toNat(uint16_t a) { return N(a); }
 INL V p_UInt64_toNat(uint64_t a) { return big(a); }
+INL uint8_t p_UInt8_xor(uint8_t a, uint8_t b) { return a ^ b; }
+INL uint8_t p_UInt8_lor(uint8_t a, uint8_t b) { return a | b; }
+INL uint32_t p_UInt32_complement(uint32_t a) { return ~a; }
+INL uint32_t p_UInt32_mod(uint32_t a, uint32_t b) { return b ? a % b : a; }
+INL uint8_t p_String_compare(V a, V b) { uint64_t n = B(a)->size, m = B(b)->size; int c = memcmp(B(a)->d, B(b)->d, n < m ? n : m); return c < 0 || (!c && n < m) ? 0 : !c && n == m ? 1 : 2; }
+INL uint8_t p_String_Pos_Raw_isValid(V s, V i) { uint64_t at = SAT(i); return at == B(s)->size || (at < B(s)->size && (B(s)->d[at] & 0xC0) != 0x80); }
+#define p_String_Internal_extract p_String_Pos_Raw_extract
+#define p_String_Internal_length p_String_length
+#define p_String_Internal_next p_String_Pos_Raw_next
+// How many letters begin before this place, where a letter is, or the end if there is none, and the same letter some times more.
+FNU V p_String_Internal_offsetOfPos(V s, V p) { uint64_t to = SAT(p), n = 0; int k; for (uint64_t i = 0; i < to && i < B(s)->size; i += k) { charAt(B(s)->d + i, &k); n++; } return N(n); }
+FNU V p_String_Internal_posOf(V s, uint32_t c) { int k; for (uint64_t i = 0; i < B(s)->size; i += k) if (charAt(B(s)->d + i, &k) == c) return N(i); return N(B(s)->size); }
+FNU V p_String_Internal_pushn(V s, uint32_t c, V n) { uint8_t d[4]; int k = putChar(d, c); uint64_t m = SAT(n), z = B(s)->size; if (m > (1ull << 40)) stop("no memory"); if (!m) return s; Buf *b = buffer(z + m * k); memcpy(b->d, B(s)->d, z); for (uint64_t i = 0; i < m; i++) memcpy(b->d + z + i * k, d, k); b->used = z + m * k; return view(b->d, b->used, b); }
+// It copies all, each time.
+FNU V p_ByteArray_set_b(V a, V i, uint8_t x) { uint64_t n = B(a)->size, at = SAT(i); if (at >= n) return a; Buf *b = buffer(n); memcpy(b->d, B(a)->d, n); b->d[at] = x; b->used = n; return view(b->d, n, b); }
 INL uint16_t p_UInt16_ofNat(V a) { return (uint16_t)LOW(a); }
 INL uint16_t p_UInt32_toUInt16(uint32_t a) { return (uint16_t)a; }
 INL uint8_t p_UInt32_toUInt8(uint32_t a) { return (uint8_t)a; }
@@ -332,4 +363,5 @@ FNU V copyOf(V x) {
 FNU V copyMeant(V x) { asked++; x = copyOf(x); asked--; return x; }
 #define p_Tsunagi_copy(t, x) copyMeant(x)
 #define p_Tsunagi_copy__redArg(x) copyMeant(x)
+#include "tidy.h"
 #include "calls.h"

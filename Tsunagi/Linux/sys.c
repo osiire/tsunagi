@@ -1110,6 +1110,7 @@ lean_obj_res tsunagi_linux_next_job(b_lean_obj_arg o, uint8_t wait) {
   return option(what);
 }
 
+#endif
 // Most programs have no use for TLS. So here it is only named: `tls.c` is linked if the program has
 // `Tsunagi.Tls`, which asks for it. Without that, there is no such thing.
 #define TLS(name, takes, gives)                        \
@@ -1134,4 +1135,3 @@ TLS(end, (b_lean_obj_arg a), (a))
 TLS(take, (b_lean_obj_arg a), (a))
 TLS(read, (b_lean_obj_arg a), (a))
 TLS(write, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
-#endif

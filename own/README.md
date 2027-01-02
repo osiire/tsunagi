@@ -9,6 +9,7 @@ Makes C of a `tsu` program, with a runtime of its own in place of the one of Lea
 | `Give.lean` | Who owns an array, so that it can be changed in its place, also one that lies in another array, in an object or in a table |
 | `Copy.lean` | `copy`: for a program that means to copy an array of a cell |
 | `own.h` | Memory, texts, arrays, numbers |
+| `tidy.h` | The memory of a loop that goes on for long |
 | `tasks.h` | Tasks, the event loop, time limits, what a task keeps while it waits. The memory of cells: what is still of use gets a mark, a little after each task |
 | `threads.h` | The same with several threads, for a program that spawns something and does not say `tsu threads 1` |
 | `calls.h` | The single calls to Linux. They are those of `Tsunagi/Linux/sys.c` itself; here is only what is known without asking, and which numbers are new |
@@ -39,9 +40,27 @@ No operation is written by hand. `Straight.lean` takes what `perform` says, whic
 - Each call is the C of `Tsunagi/Linux/sys.c`, as it is for Lean, so the comparison with the kernel is about it too. What is left to believe is `lean/lean.h`, `calls.h`, the generator and the runtime.
 - A call may say EAGAIN without asking Linux, if Epoll has told that nothing can be done. That answer is in the table.
 - `AxAll.lean` counts the proofs and says which axioms they use.
-- `allc.sh` makes the large programs. `tools.sh` and `toolsrun.sh` make seven small ones and run `tests/tools.py` with them: files, directories, other programs, pipes, UDP, the terminal. In all programs together, 81 of the 140 have run. TLS is proved like the others, but there is no C for its calls yet.
+- `allc.sh` makes the large programs. `tools.sh` and `toolsrun.sh` make seven small ones and run `tests/tools.py` with them: files, directories, other programs, pipes, UDP, the terminal. In all programs together, 81 of the 140 had run before TLS; nobody has counted since.
 - `slow.sh` has readers so slow that Linux takes only a part, and sends more at once than one call takes. `callbroken.sh` breaks `calls.h` on purpose, `realbroken.py` breaks `sys.c`.
 - `viaspeed.sh` and `storespeed.sh` compare the speed with a folder `r12` that has the last version with operations written by hand.
+
+## Loops that go on for long
+
+Nothing is given back while a task has its turn. So a loop that makes something large in each round needed all of it at once: 10 GB for a text of 240 KB. A function that calls itself at its end now moves together what its inputs still need, and gives back the rest, each time when 16 MB and twice what was alive have come together (`tidy.h`).
+
+- At the end of a round nothing else is alive that the loop has made. What is older stays where it is. Only an array that was changed in its place can point from there to what is newer, and those are looked through.
+- A text that a loop has for itself (`String.map`, `ByteArray.set!`) is copied once at the beginning and then changed in its place (`onlyOurs` in `Emit.lean`).
+- A function that calls itself elsewhere than at its end keeps all until it is done.
+- `loop.sh` and `randtidy.sh SEED` do it in almost every round and compare with Lean. `tidybroken.py loop r3` breaks `tidy.h` in eleven ways; `r3` is made by `randtidy.sh 3`. `tidyspeed.sh` measures what it costs.
+
+## TLS
+
+`Tsunagi/Linux/tls.c` is included as it stands. Nobody counts who has a secret connection, so:
+
+- A session belongs to its descriptor, and ends when that is closed.
+- Certificates, whom to trust and what was joined stay to the end, each different one once. So what grows is how many different ones there were, and an old private key stays in memory until the program ends.
+- `cc` adds the OpenSSL of Lean for a program that takes `Tsunagi.TlsInside`.
+- `ported.sh NAME...` makes programs with the ports of the tests. With `BOOST=<this folder, built>` the programs that `tests/build.py` makes come from here too.
 
 ## Locks of the cells
 
@@ -72,4 +91,4 @@ Cells that some function uses together are a group, and each group has one lock.
 - Numbers have any size (`num.h`). One from 2^62 on is bytes, like a text, and is calculated with the GMP that Lean has; `cc` is gcc with that. A number that no memory can hold stops the program. `nums.sh` compares calculations with Lean, `numbroken.py` and `keepbroken.py` make mistakes on purpose.
 - After a turn that needed more than 8 MB a thread gives back what is above its first megabyte.
 
-Missing: TLS, and floats. The memory of a cell is used again, but never given back to Linux.
+Missing: floats. The memory of a cell is used again, but never given back to Linux.

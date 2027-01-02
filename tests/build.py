@@ -27,6 +27,15 @@ def slot():
         time.sleep(.2)
 MAIN = r"^tsu (logged )?main\b"
 FUNCTIONS = bool(os.environ.get("FUNCTIONS"))
+# Where the generator is, built: then all programs are made by it, with its runtime in place of that of Lean.
+BOOST = os.environ.get("BOOST"); BOOST_FLAGS = os.environ.get("BOOST_FLAGS", "-O1").split()
+def boost(p, to):
+    open(p + "/Go.lean", "w").write(f'import Steps\nimport Main\n#eval Own.steps "{p}/main.c" "{p}/Main.lean"\n')
+    path = subprocess.run(["lake", "env", "printenv", "LEAN_PATH"], cwd=p, env=ENV, capture_output=True, text=True).stdout.strip()
+    r = subprocess.run(["nice", "-n", "19", "lean", "Go.lean"], cwd=p, env={**ENV, "LEAN_PATH": f"{path}:{BOOST}/.lake/build/lib/lean"}, capture_output=True, text=True)
+    if r.returncode or not os.path.exists(p + "/main.c"): return False, "boost: " + "\n".join(l for l in (r.stdout + r.stderr).split("\n") if not l.startswith("p_"))
+    r = subprocess.run(["nice", "-n", "19", BOOST + "/cc", *BOOST_FLAGS, "-fno-strict-aliasing", "-w", "-pthread", "-o", to, p + "/main.c"], capture_output=True, text=True)
+    return r.returncode == 0, "boost: " + r.stderr
 def build(d, name, text, head=HEAD):
     """Makes d/NAME. Gives whether it worked, and what Lean said."""
     p = f"{d}/{name}.project"; os.makedirs(p, exist_ok=True)
@@ -36,6 +45,7 @@ def build(d, name, text, head=HEAD):
     shutil.copy(ROOT + "/lean-toolchain", p)
     open(p + "/lakefile.toml", "w").write(f'name = "t"\n[[require]]\nname = "programs"\npath = "{ROOT}/programs"\n[[lean_lib]]\nname = "Parts"\n[[lean_exe]]\nname = "main"\nroot = "Main"\n')
     with slot(): r = subprocess.run(["nice", "-n", "19", "lake", "build", "main"], cwd=p, env=ENV, capture_output=True, text=True)
+    if r.returncode == 0 and BOOST and re.search(MAIN, text, re.M): return boost(p, f"{d}/{name}")
     if r.returncode == 0: shutil.copy(p + "/.lake/build/bin/main", f"{d}/{name}")
     return r.returncode == 0, r.stdout + r.stderr
 def check(d, name, text, head=HEAD):

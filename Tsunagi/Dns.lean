@@ -8,7 +8,7 @@ public section
 namespace Tsunagi.dns
 
 @[expose] def two (n : Nat) : ByteArray := ⟨#[.ofNat (n / 256), .ofNat n]⟩
-@[expose] def twoAt (b : ByteArray) (i : Nat) : Nat := 256 * (b.data.getD i 0).toNat + (b.data.getD (i + 1) 0).toNat
+@[expose] def twoAt (b : ByteArray) (i : Nat) : Nat := 256 * (b[i]?.getD 0).toNat + (b[i + 1]?.getD 0).toNat
 /-- What one can ask for: A records are for IPv4 and have 4 bytes, AAAA are for IPv6 and have 16. -/
 @[expose] def four : Nat := 1
 @[expose] def six : Nat := 28
@@ -20,7 +20,7 @@ namespace Tsunagi.dns
 /-- Where a name ends that begins at `i`. It can end with a pointer to another place, which we need not follow. -/
 @[expose] def nameEnd (b : ByteArray) : Nat → Nat → Nat
   | 0, i => i
-  | fuel + 1, i => let n := (b.data.getD i 0).toNat; if n == 0 then i + 1 else if n ≥ 192 then i + 2 else nameEnd b fuel (i + 1 + n)
+  | fuel + 1, i => let n := (b[i]?.getD 0).toNat; if n == 0 then i + 1 else if n ≥ 192 then i + 2 else nameEnd b fuel (i + 1 + n)
 @[expose] def number (b : ByteArray) : Nat := b.toList.foldl (fun n c => 256 * n + c.toNat) 0
 @[expose] def addressIn (kind : Nat) (b : ByteArray) : Option Linux.Ip :=
   if kind == four && b.size == 4 then some (.four (.ofNat (number b)))
@@ -40,11 +40,11 @@ tsu function ask (host : text, kind : nat, number : bytes) -> ok (data : bytes) 
   | none => bad
 tsu function answer (host : text, kind : nat, asked : bytes, data : bytes, server : address, address : address) -> ok (addresses : texts) | none (text : text) | refused (text : text) | cut (addresses : texts) | other :=
   -- Its number, that it is an answer, and the question again.
-  if server != address || data.size < 12 || data.extract 0 2 != asked.extract 0 2 || (data.data.getD 2 0) &&& 128 == 0
+  if server != address || data.size < 12 || data.extract 0 2 != asked.extract 0 2 || (data[2]?.getD 0) &&& 128 == 0
       || data.extract 12 asked.size != asked.extract 12 asked.size then other else
   let found := records data kind (twoAt data 6) asked.size []
   -- It was too long for UDP.
-  if (data.data.getD 2 0) &&& 2 != 0 then cut found else
+  if (data[2]?.getD 0) &&& 2 != 0 then cut found else
   match twoAt data 2 % 16, found with
   | 3, _ => none s!"{host}: there is no such name\n"
   | 0, [] => none s!"{host}: it has no {if kind == six then "IPv6" else "IPv4"} address\n"

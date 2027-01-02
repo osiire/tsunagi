@@ -17,9 +17,9 @@ typedef struct Seat Seat;
 enum { R = 1, W = 2, HUP = 4, NEW = 8 };   // and above them how often Epoll has told something
 #if THREADS > 1
 // A line of its own for each, as their neighbours may be of other threads.
-typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on, maybe; } Fd;
+typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on, maybe; void *session; } Fd;
 #else
-typedef struct { Task *who; uint32_t ev; uint8_t want, on, maybe; } Fd;
+typedef struct { Task *who; uint32_t ev; uint8_t want, on, maybe; void *session; } Fd;
 #endif
 static Fd *fds; static uint32_t nfds; static OWN int ep; static OWN uint64_t lastNow;
 // Nothing came: it is not ready any more, unless Epoll has told something since we looked.
@@ -51,7 +51,42 @@ INL int readyNow(int fd, int want) {
 
 #define TSUNAGI_CALLS_ONLY
 #include "sys.c"
+#ifdef WITH_TLS
+#include <dlfcn.h>
+// It has names of its own that are taken here.
+#pragma push_macro("FIELD")
+#pragma push_macro("LOOK")
+#undef FIELD
+#undef LOOK
+#define wrap tls_wrap
+#define fail tls_fail
+#define bad tls_bad
+#define drop tls_drop
+#define each tls_each
+#define begin tls_begin
+#define choose tls_choose
+#define pick tls_pick
+#define nothing tls_nothing
+#define session tls_session
+#include "tls.c"
+#undef wrap
+#undef fail
+#undef bad
+#undef drop
+#undef each
+#undef begin
+#undef choose
+#undef pick
+#undef nothing
+#undef session
+#pragma pop_macro("LOOK")
+#pragma pop_macro("FIELD")
+#endif
 #define RES(r) ((V)(r))
+INL V ok(V x) { return ctor(1, 1, 0, (V[]){ x }); }
+static pthread_mutex_t knownMutex = PTHREAD_MUTEX_INITIALIZER;
+#define lockKnown() pthread_mutex_lock(&knownMutex)
+#define unlockKnown() pthread_mutex_unlock(&knownMutex)
 INL int errorOf(V r) { return TAG(r) ? 0 : (int)U(FIELD(r, 0)); }
 INL V notYet(void) { return ctor(0, 1, 0, (V[]){ N(EAGAIN) }); }
 /* What gives a new number. */
@@ -92,7 +127,30 @@ INL V acceptNew(int fd) {
   Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); if (isDry(fd)) return notYet();
   V r = RES(note(tsunagi_linux_accept(fd))); if (TAG(r)) TELL(f->maybe, 1); else if (errorOf(r) == EAGAIN) dry(f, seen, R); return r;
 }
+#ifdef WITH_TLS
+// A session belongs to one connection, and ends with it.
+INL void sessionOf(int fd, void *s) { void *o = fds[fd].session; if (o != s) { fds[fd].session = s; if (o) end_session(o); } }
+// Certificates stay to the end, as anybody may have them: in a cell, in a letter. So the same ones are read only once. What grows is how many different ones there were.
+typedef struct Known { struct Known *next; int kind; size_t n, m; void *is; uint8_t d[]; } Known;
+static Known *known;
+FNU V knownOr(int kind, const void *a, size_t n, const void *b, size_t m, lean_object *x, lean_object *y, lean_object *(*one)(lean_object *), lean_object *(*two)(lean_object *, lean_object *)) {
+  lockKnown(); Known *k = known; while (k && !(k->kind == kind && k->n == n && k->m == m && !memcmp(k->d, a, n) && !memcmp(k->d + n, b, m))) k = k->next;
+  if (k) { unlockKnown(); return ok(box64((uint64_t)k->is)); }
+  V r = RES(one ? one(x) : two(x, y));
+  if (TAG(r)) { k = malloc(sizeof *k + n + m); if (!k) stop("no memory"); k->kind = kind; k->n = n; k->m = m; k->is = lean_get_external_data(O(FIELD(r, 0))); memcpy(k->d, a, n); memcpy(k->d + n, b, m); k->next = known; known = k; }
+  unlockKnown(); return r;
+}
+INL V trustOf(V pem) { return knownOr(0, B(pem)->d, B(pem)->size, "", 0, O(pem), 0, tsunagi_linux_tls_trust, 0); }
+INL V identityOf(V c, V k) { return knownOr(1, B(c)->d, B(c)->size, B(k)->d, B(k)->size, O(c), O(k), 0, tsunagi_linux_tls_identity); }
+INL V joinOf(V a, V b) { void *p = lean_get_external_data(O(a)), *q = lean_get_external_data(O(b)); return knownOr(2, &p, sizeof p, &q, sizeof q, O(a), O(b), 0, tsunagi_linux_tls_join); }
+#define tsunagi_linux_tls_trust(a) O(trustOf((V)(a)))
+#define tsunagi_linux_tls_identity(a, b) O(identityOf((V)(a), (V)(b)))
+#define tsunagi_linux_tls_join(a, b) O(joinOf((V)(a), (V)(b)))
+#else
+INL void sessionOf(int fd, void *s) { (void)fd; (void)s; }
+#endif
 INL V closeOld(int fd) {
+  sessionOf(fd, 0);
 #if THREADS == 1
   fds[fd].who = 0;
 #endif

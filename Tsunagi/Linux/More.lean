@@ -70,7 +70,7 @@ def watchDirectory (path : ByteArray) (reach : Reach := .below) : Talk (Except U
 /-- The names of what has changed, and whether something is missing: then one has to look for oneself. -/
 def noticesIn (b : ByteArray) : List String × Bool := go b.size 0 [] false
 where
-  number (i : Nat) : Nat := (b.data.getD i 0).toNat + 256 * ((b.data.getD (i + 1) 0).toNat + 256 * ((b.data.getD (i + 2) 0).toNat + 256 * (b.data.getD (i + 3) 0).toNat))
+  number (i : Nat) : Nat := (b[i]?.getD 0).toNat + 256 * ((b[i + 1]?.getD 0).toNat + 256 * ((b[i + 2]?.getD 0).toNat + 256 * (b[i + 3]?.getD 0).toNat))
   -- struct inotify_event: which directory, what, cookie, the size of the name with zero bytes after it, the name.
   go : Nat → Nat → List String → Bool → List String × Bool
   | 0, _, names, lost => (names.reverse, lost)

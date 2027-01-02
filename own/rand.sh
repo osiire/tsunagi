@@ -1,6 +1,6 @@
 # rand.sh SEED [FUNCTIONS]: one file of random functions, in Lean and in C. Seed 0 is OwnNest.lean, written by hand.
 cd ~/.cache/tsunagi-ownership/spike; export PATH=$HOME/projs/tsunagi-ownership/.toolchain/lean-4.37.1-linux/bin:$PATH
-s=$1; d=rnd/$s; mkdir -p $d; if [ $s = 0 ]; then cp OwnNest.lean $d/R0.lean; else python3 rand.py $s ${2:-60} $d/R$s.lean || exit 1; fi
+s=$1; d=rnd/$s; mkdir -p $d; if [ $s = 0 ]; then cp OwnNest.lean $d/R0.lean; elif [ $s = prims ]; then cp PrimSide.lean $d/Rprims.lean; else python3 rand.py $s ${2:-60} $d/R$s.lean || exit 1; fi
 P=$(lake env printenv LEAN_PATH):$PWD/$d
 export LEAN_PATH=$P
 lean -o $d/R$s.olean -i $d/R$s.ilean $d/R$s.lean > $d/lean.out 2>&1; if grep -q 'error' $d/lean.out; then echo "seed $s: not valid"; grep -A4 error $d/lean.out | head -8; exit 1; fi
