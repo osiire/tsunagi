@@ -79,7 +79,7 @@ FNU __attribute__((noinline, cold)) void compact(Chunk *m, V *x, int n) {
   for (int i = 0; i < n; i++) toSee(&x[i]);
   for (size_t i = 0; i < nslots; i++) toSee(slots[i]);
   moveAll(); m->live = NEWER(m) + 8 * nslots; COUNTED(tidied, 1);
-  for (Chunk *c = from; c;) { Chunk *q = c->next; here.all -= c->size; free(c); c = q; }
+  for (Chunk *c = from; c;) { Chunk *q = c->next; here.all -= c->size; giveBack(c); c = q; }
   free(T.young); free(T.seen); T.young = 0; T.seen = 0; T.used = T.cap = 0;
   if (T.most > 1 << 16) { free(T.todo); T.todo = 0; T.most = 0; }
 }

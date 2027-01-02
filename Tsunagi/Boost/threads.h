@@ -157,6 +157,7 @@ static void *guard(void *x) {
     struct timespec t = { 0, TICK }; nanosleep(&t, 0);
     int busy = 0; for (int i = 0; i < THREADS; i++) { uint64_t k = LOOK(seats[i].state); if (k & 1 && k == last[i]) giveAway(&seats[i], k); last[i] = k; busy |= !__atomic_load_n(&seats[i].asleep, __ATOMIC_SEQ_CST); }
     quiet = busy ? 0 : quiet + 1; if (quiet < 50) continue;
+    clearOut();
     __atomic_store_n(&guardSleeps, 1, __ATOMIC_SEQ_CST);
     busy = 0; for (int i = 0; i < THREADS; i++) busy |= !__atomic_load_n(&seats[i].asleep, __ATOMIC_SEQ_CST);
     if (busy) __atomic_store_n(&guardSleeps, 0, __ATOMIC_SEQ_CST); else while (__atomic_load_n(&guardSleeps, __ATOMIC_SEQ_CST)) futex(&guardSleeps, FUTEX_WAIT, 1);

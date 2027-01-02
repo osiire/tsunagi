@@ -289,7 +289,7 @@ def write' (bodies : Array Body) (cells : List (String × String)) : M String :=
     w "} }\n"
   let keeps := (← get).out; let s ← get
   let fields := String.join (s.slots.reverse.map fun (p, x, h) => if h then s!"  H h{p}_{x};\n" else s!"  V v{p}_{x};\n")
-  let some m := bodies.findIdx? (·.b.name == "main") | throw "no main"
+  let some m := bodies.findIdx? (·.b.name == "main") | throw "there is no `tsu main` in this file, and `:boost` makes only programs that have one. An ordinary `main : IO` needs the runtime of Lean. To try functions as they are in a release, call them from a `tsu main`: see `Tsunagi/Boost/README.md`"
   let .node e := bodies[m]!.entry | throw "an empty main"
   -- All that `main` may have at the beginning is the `outside` of `tsu main (outside : outside)`, in which there is nothing.
   let outside := String.join ((bodies[m]!.live.getD e []).map fun x => s!"t->v{m}_{x} = N(0); ")

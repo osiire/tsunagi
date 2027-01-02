@@ -29,6 +29,7 @@ These are about `lake build Some.Main:boost` ([`Tsunagi/Boost`](Tsunagi/Boost/RE
 - A turn of a task gives nothing back before it ends. A function that calls itself at its end is tidied in between; one that does so elsewhere keeps all that it makes until it is done.
 - Certificates and private keys stay in memory until the program ends, each different one once.
 - A number that no memory can hold ends the program.
+- An ordinary program with `main : IO` cannot be made this way, and `lake build :boost` stops at one. [`Tsunagi/Boost/README.md`](Tsunagi/Boost/README.md#to-test-your-own-functions) says how to test functions.
 
 ## Linux
 

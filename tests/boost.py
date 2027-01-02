@@ -41,6 +41,57 @@ def told(d, name, mark, pattern):
     say(not ok and want == got, f"errors at their lines: {name}", (want ^ got, out[-800:] if not got else ""))
 def limited(d):
     ok, out = build.build(d, "limited", "tsu function little -> ok (most : nat) := ok 1000000000\ntsu main\n  little\n  limitMemory\n    | ok | err => exit status=0\n"); say(not ok and "`limitMemory` cannot be used" in out, "no `limitMemory`", out[-900:])
+MEMORY = """tsu threads %d
+def rows (n : Nat) : String := String.join ((List.range 20000).map fun i => s!"{i * n} is what stands in row {i}\\n")
+tsu function work (n : nat) -> ok (some_ : text, n : nat) := ok ((rows n).take 3000).toString (n + 1)
+tsu function isLast (n : nat) -> yes | no := if n > 40 then yes else no
+tsu cell done : nat := 0
+tsu update one -> ok of done := ok (done + 1)
+tsu updateWhen allDone -> ok reads done := if done == 8 then ok else wait
+tsu updateWhen never_ -> ok reads done := if done == 9 then ok else wait
+-- Each round leaves something small that stays. If it lies between what is large, `malloc` cannot give that back.
+tsu function sizeOf (some_ : text) -> ok (text : text) := ok s!"{some_.length}\\n"
+tsu part keeper (some_ : text) -> done
+  never_
+  sizeOf
+  print
+  return done
+tsu part worker (n : nat) -> done
+  repeat
+    work
+    keeper.spawn
+    isLast
+      | yes => one; return done
+    afterMilliseconds milliseconds=2
+    sleepUntil
+tsu main
+  worker.spawn n=1
+  worker.spawn n=2
+  worker.spawn n=3
+  worker.spawn n=4
+  worker.spawn n=5
+  worker.spawn n=6
+  worker.spawn n=7
+  worker.spawn n=8
+  allDone
+  print text="rests\\n"
+  after seconds=60
+  sleepUntil
+  exit status=0
+"""
+def memory(d, threads):
+    """Each turn takes several MB. When all rest, Linux has them back."""
+    name = f"memory{threads}"; ok, out = build.build(d, name, MEMORY % threads)
+    if not ok: return say(False, name, out)
+    p = subprocess.Popen([f"{d}/{name}"], stderr=subprocess.PIPE); size = lambda what: int(re.search(what + r":\s+(\d+)", open(f"/proc/{p.pid}/status").read())[1]) // 1024
+    try: said = p.stderr.readline(); time.sleep(1.5); rests, most = size("VmRSS"), size("VmHWM")
+    finally: p.kill(); p.wait()
+    say(said == b"rests\n" and most >= 5 and rests < 6 + 4 * threads, f"memory goes back to Linux, {threads} threads: {rests} MB of {most}", (said, rests, most))
+def ordinary(d):
+    """A program without `tsu main`."""
+    ok, out = build.build(d, "ordinary", "def main : IO Unit := pure ()\n")
+    if not ok: return say(False, "a program without `tsu main`", out)
+    ok, out = build.boost(d + "/ordinary.project", d + "/ordinary"); say(not ok and "there is no `tsu main` in this file" in out, "a program without `tsu main` is refused, and told why", out[-900:])
 def listed(d, path):
     r = run("lean", HERE + "/List.lean", env={"LEAN_PATH": path, "LIST": d + "/list"}); return r.returncode == 0, r.stdout
 def one(name, d, path):
@@ -48,6 +99,8 @@ def one(name, d, path):
     if name == "copies": told(d, "Copies", "COPIES", r"`(\w+)`(?= is| changes|\. That|,| again|\.)")
     elif name == "lacks": told(d, "Lacks", "LACKS", r"`(\S+)` of Lean")
     elif name == "limited": limited(d)
+    elif name == "ordinary": ordinary(d)
+    elif name == "memory": memory(d, 4); memory(d, 1)
     elif name == "headers":
         os.mkdir(d + "/h"); r = made(HERE + "/headers.py", LEAN + "/include/lean/lean.h", d + "/list", d + "/h")
         for f in ("small.h", "Known.lean"): say(r.returncode == 0 and open(f"{d}/h/{f}").read() == open(f"{ROOT}/Tsunagi/Boost/{f}").read(), f"{f} is what `headers.py` writes", r.stderr)
@@ -62,12 +115,12 @@ def one(name, d, path):
         f = f"{d}/{name}.lean"; rounds = 3 if name[0] == "n" and name != "nest" else 12
         if name in ("nest", "prims"): text = open(f"{HERE}/{name.capitalize()}.lean").read(); title = {"nest": "arrays in arrays and objects", "prims": "texts, bytes and functions as values"}[name]
         else:
-            r = made(HERE + "/small.py", d + "/list", f) if name == "small" else made(HERE + "/nums.py", name[1:], "150", f) if name[0] == "n" else made(HERE + "/rand.py", name, "60", f)
+            r = made(HERE + "/small.py", d + "/list", f) if name == "small" else made(HERE + "/wide.py", f) if name == "wide" else made(HERE + "/nums.py", name[1:], "150", f) if name[0] == "n" else made(HERE + "/rand.py", name, "60", f)
             if r.returncode: return say(False, name, r.stderr)
-            text = open(f).read(); title = "numbers of a fixed size" if name == "small" else f"large numbers at random, {name[1:]}" if name[0] == "n" else f"functions at random, {name}"
+            text = open(f).read(); title = "numbers of a fixed size" if name == "small" else "functions as values with many inputs" if name == "wide" else f"large numbers at random, {name[1:]}" if name[0] == "n" else f"functions at random, {name}"
         compare(title, text, rounds, path)
 if __name__ == "__main__":
-    names = sys.argv[1:] or ["copies", "lacks", "limited", "headers", "loops", "nest", "prims", "small", "1", "2", "3", "n1", "n2"]; build.BOOST = True
+    names = sys.argv[1:] or ["copies", "lacks", "limited", "ordinary", "memory", "headers", "loops", "nest", "prims", "wide", "small", "1", "2", "3", "n1", "n2"]; build.BOOST = True
     r = subprocess.run(["nice", "-n", "19", "lake", "build", "Tsunagi.Boost.Steps", "Tsunagi.Boost.Straight", "tsunagi-boost"], cwd=ROOT, env=ENV, capture_output=True, text=True)
     if r.returncode: print("FAIL the tsu compiler", r.stdout, r.stderr); sys.exit(1)
     path = run("lake", "env", "printenv", "LEAN_PATH", cwd=ROOT).stdout.strip()

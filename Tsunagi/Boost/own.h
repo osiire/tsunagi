@@ -50,7 +50,40 @@ typedef struct Chunk { struct Chunk *next; size_t size, before, live; uint8_t d[
 #endif
 typedef struct { uint8_t *at, *end; Chunk *first, *now; size_t all; } Region;
 static OWN Region here; static Region forever; static uint64_t chunks;
+#if defined __SANITIZE_ADDRESS__
+// Here the sanitizer has to see what is used after it was given back.
 FNU Chunk *chunk(size_t n) { size_t s = n > CHUNK ? n : CHUNK; Chunk *c = malloc(sizeof *c + s); if (!c) stop("no memory"); c->next = 0; c->size = s; c->before = c->live = 0; COUNTED(chunks, 1); return c; }
+FNU void giveBack(Chunk *c) { free(c); }
+#define lyingAll 0
+#define clearOut()
+#else
+// Chunks come from Linux itself. `malloc` would take them so too, but only until the first one is given back: then it keeps all of this size, in a place of its own for each thread.
+// A few that nobody uses lie here for whichever thread needs one next, as new ones cost Linux time. When all have rested for a moment, these go too.
+#ifndef SPARE_MOST
+#define SPARE_MOST ((size_t)8 << 20)
+#endif
+static Chunk *lying; static size_t lyingAll;
+#if THREADS > 1
+static pthread_mutex_t lyingLock = PTHREAD_MUTEX_INITIALIZER;
+#define LYING pthread_mutex_lock(&lyingLock);
+#define LYING_END pthread_mutex_unlock(&lyingLock);
+#else
+#define LYING
+#define LYING_END
+#endif
+FNU Chunk *chunk(size_t n) {
+  size_t s = sizeof(Chunk) + n; if (s < CHUNK) s = CHUNK; s = (s + 4095) & ~(size_t)4095; if (s < n) stop("no memory"); Chunk *c = 0;
+  LYING for (Chunk **p = &lying; *p; p = &(*p)->next) { size_t k = (*p)->size + sizeof(Chunk); if (k >= s && k <= 2 * s) { c = *p; *p = c->next; lyingAll -= k; break; } } LYING_END
+  if (!c) { c = mmap(0, s, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (c == MAP_FAILED) stop("no memory"); c->size = s - sizeof *c; }
+  c->next = 0; c->before = c->live = 0; COUNTED(chunks, 1); return c;
+}
+FNU void giveBack(Chunk *c) {
+  size_t k = c->size + sizeof *c;
+  LYING if (lyingAll + k <= SPARE_MOST) { c->next = lying; lying = c; lyingAll += k; c = 0; } LYING_END
+  if (c) munmap(c, k);
+}
+FNU void clearOut(void) { LYING Chunk *c = lying; lying = 0; lyingAll = 0; LYING_END while (c) { Chunk *n = c->next; munmap(c, c->size + sizeof *c); c = n; } }
+#endif
 FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
   Chunk *c = r->now ? r->now->next : r->first;
   if (!c || c->size < n) { Chunk *k = chunk(n); k->next = c; r->all += k->size;
@@ -62,10 +95,12 @@ FNU __attribute__((noinline, cold)) void *more(Region *r, size_t n) {
   r->now = c; r->at = c->d + n; r->end = c->d + c->size; return c->d;
 }
 INL void *get(size_t n) { n = (n + 7) & ~(size_t)7; uint8_t *p = here.at; if (__builtin_expect((size_t)(here.end - p) < n, 0)) return more(&here, n); here.at = p + n; return p; }
-// Who needed much gives it back afterwards, or each thread would keep the most that it ever needed.
-#define KEEP ((size_t)8 << 20)
-FNU __attribute__((noinline, cold)) void shrink(void) { Chunk *c = here.first; for (Chunk *k = c->next; k;) { Chunk *n = k->next; free(k); k = n; } c->next = 0; here.all = c->size; }
-INL void again(void) { Chunk *c = here.first; if (c) { if (__builtin_expect(here.all > KEEP, 0)) shrink(); here.now = c; here.at = c->d; here.end = c->d + c->size; } }
+// Who needed much gives it back afterwards, or each thread would keep the most that it ever needed. The first one goes too if it is a large one.
+#ifndef KEEP
+#define KEEP ((size_t)2 << 20)
+#endif
+FNU __attribute__((noinline, cold)) void shrink(void) { Chunk *c = here.first; for (Chunk *k = c->next; k;) { Chunk *n = k->next; giveBack(k); k = n; } if (c->size > KEEP) { giveBack(c); here.first = c = chunk(0); } c->next = 0; here.all = c->size; }
+INL void again(void) { if (here.first) { if (__builtin_expect(here.all > KEEP, 0)) shrink(); Chunk *c = here.first; here.now = c; here.at = c->d; here.end = c->d + c->size; } }
 // What is worked out once stays. These may be inside of each other. Who needs one that another thread is at waits for it.
 static OWN int staying; static OWN Region kept; static uint8_t *forever0;
 #if THREADS > 1
@@ -105,10 +140,16 @@ INL V ctor(uint32_t tag, uint32_t n, uint32_t extra, const V *a) { Obj *o = get(
 INL V box64(uint64_t x) { Obj *o = get(16); o->tag = WORD; o->n = 0; o->extra = 8; o->f[0] = x; return (V)o; }
 INL uint64_t unbox64(V x) { return ((Obj *)x)->f[0]; }
 FNU V pap(Fn f, uint32_t arity, uint32_t n, const V *a) { Clo *c = get(sizeof *c + 8 * n); c->tag = FUN; c->arity = arity; c->have = n; c->f = f; for (uint32_t i = 0; i < n; i++) c->a[i] = a[i]; return (V)c; }
+FNU V app(V g, uint32_t n, const V *a);
+// A long `do` block becomes functions with dozens of inputs, each value that is used later is one. They are rare, so the others have a place of a fixed size.
+FNU __attribute__((noinline)) V appWide(Clo *c, uint32_t n, const V *a) {
+  uint32_t k = c->have, t = c->arity - k; V l[c->arity]; memcpy(l, c->a, 8 * k); memcpy(l + k, a, 8 * t);
+  V r = c->f(l); return t < n ? app(r, n - t, a + t) : r;
+}
 FNU V app(V g, uint32_t n, const V *a) {
   Clo *c = (Clo *)g; uint32_t k = c->have; V l[16];
   if (k + n < c->arity) { Clo *o = get(sizeof *o + 8 * (k + n)); *o = *c; memcpy(o->a, c->a, 8 * k); memcpy(o->a + k, a, 8 * n); o->have = k + n; return (V)o; }
-  if (c->arity > 16) stop("a function with too many inputs");
+  if (__builtin_expect(c->arity > 16, 0)) return appWide(c, n, a);
   uint32_t t = c->arity - k; for (uint32_t i = 0; i < k; i++) l[i] = c->a[i]; for (uint32_t i = 0; i < t; i++) l[k + i] = a[i];
   V r = c->f(l); return t < n ? app(r, n - t, a + t) : r;
 }

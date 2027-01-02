@@ -314,7 +314,8 @@ FNU void loop(void) {
 #ifdef COUNT
     loops++;
 #endif
-    int n = epoll_wait(ep, l, 256, ms);
+    int rests = lyingAll && ms > 100, n = epoll_wait(ep, l, 256, rests ? 100 : ms);
+    if (rests && !n) clearOut();
     for (int i = 0; i < n; i++) {
       Fd *f = &fds[l[i].data.fd]; uint32_t e = l[i].events; if (!f->on) continue;
       told(f, bitsOf(e));
