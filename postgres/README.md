@@ -7,7 +7,7 @@ Asks a PostgreSQL, on this computer or, over TLS, on another one. A transaction 
 name = "tsunagi-postgres"
 git = "https://github.com/osiire/tsunagi"
 subDir = "postgres"
-rev = "v0.4.0"
+rev = "v0.5.0"
 ```
 
 This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program. A whole one:

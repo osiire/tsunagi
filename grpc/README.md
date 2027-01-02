@@ -7,7 +7,7 @@ Servers and clients of gRPC, over HTTP/2, in the clear or over TLS. A call that 
 name = "tsunagi-grpc"
 git = "https://github.com/osiire/tsunagi"
 subDir = "grpc"
-rev = "v0.4.0"
+rev = "v0.5.0"
 ```
 
 This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program.

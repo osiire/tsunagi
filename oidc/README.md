@@ -16,7 +16,7 @@ After the login both are the same: the browser has a cookie, and `oidc.who` says
 name = "tsunagi-oidc"
 git = "https://github.com/osiire/tsunagi"
 subDir = "oidc"
-rev = "v0.4.0"
+rev = "v0.5.0"
 ```
 
 This brings `tsunagi` and `tsunagi-http` along.

@@ -7,7 +7,7 @@ HTTP/1.1 for servers, and for who asks them. Clients can stay and ask again, sen
 name = "tsunagi-http"
 git = "https://github.com/osiire/tsunagi"
 subDir = "http"
-rev = "v0.4.0"
+rev = "v0.5.0"
 ```
 
 This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program, and begins with a server. It also says how to make [a faster one for what is released](../Tsunagi/README.md#a-faster-program-for-what-is-released), with `lake build Hello:boost`. The speeds below are with the normal build.
@@ -105,7 +105,7 @@ Text, JSON, SVG and the like from `replyFile` go out packed (gzip) to clients th
 
 ### The access log
 
-`http` and `https` write it themselves. A program with `tsu logged main` (see `../Tsunagi/README.md`) has it without saying anything about it, and one without a log has none. This is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it.
+`http` and `https` write it themselves. A program with `tsu logged main` (see `../Tsunagi/README.md`) has it without saying anything about it, and one without a log has none. This is there since `v0.5.0`.
 
     2026-12-29T14:43:12.111Z info  httpLog.asked asked client="127.0.0.1:50312" method="GET" path="/hello"
     2026-12-29T14:43:12.123Z info  httpLog.answered answered client="127.0.0.1:50312" method="GET" path="/hello" status=200 bytes=171 whole=true milliseconds=12
@@ -178,7 +178,7 @@ tsu part client (conn : connection, context : log.Fields) -> done
 
 ## For Prometheus and Grafana
 
-This is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it. What counts is in `tsunagi` itself (`Tsunagi.Metrics`), and what has to do with HTTP is here. So a program without a web server, or with `tsunagi-grpc` alone, takes `tsunagi-http` as well to have `httpMetrics.keep`.
+This is there since `v0.5.0`. What counts is in `tsunagi` itself (`Tsunagi.Metrics`), and what has to do with HTTP is here. So a program without a web server, or with `tsunagi-grpc` alone, takes `tsunagi-http` as well to have `httpMetrics.keep`.
 
 ```lean
 public import Tsunagi.Metrics

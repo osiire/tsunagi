@@ -18,10 +18,10 @@ cd programs && lake build invoice
 name = "tsunagi-pdf"
 git = "https://github.com/osiire/tsunagi"
 subDir = "pdf"
-rev = "main"
+rev = "v0.5.0"
 ```
 
-It is newer than `v0.4.0`, so there is no tag with it yet. This brings `tsunagi` along. A whole program, `list FONT TO`:
+It is there since `v0.5.0`. This brings `tsunagi` along. A whole program, `list FONT TO`:
 
 ```lean
 module

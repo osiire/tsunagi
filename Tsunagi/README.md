@@ -46,7 +46,7 @@ Take the package in `lakefile.toml`, with an executable whose root is this file.
 [[require]]
 name = "tsunagi"
 git = "https://github.com/osiire/tsunagi"
-rev = "v0.4.0"
+rev = "v0.5.0"
 
 [[lean_exe]]
 name = "hello"
@@ -249,7 +249,7 @@ The settings are in `.log.conf`, in the directory where the program runs. Withou
 
 ## Numbers for Prometheus
 
-`public import Tsunagi.Metrics`. It is newer than `v0.4.0`, so take `rev = "main"` until there is a tag with it. One declaration makes one kind of number, and the parts that change it:
+`public import Tsunagi.Metrics`. It is there since `v0.5.0`. One declaration makes one kind of number, and the parts that change it:
 
     namespace shop
     tsu counter ordersTaken "orders that were taken" (size : text)

@@ -2,7 +2,7 @@
 
 What a program has to change when it takes a newer version, the newest first. What is new without breaking anything is in short at the end of each version. Everything can still change: nothing old is kept beside the new.
 
-## After v0.4.0, not in a tag yet
+## v0.5.0, 2 January 2027
 
 There is one way for tasks to work together now: `spawn`, inboxes (`tsu queue`), and cells that one can wait for (`tsu updateWhen`). All tasks go on in any of the threads. [`Tsunagi/README.md`](Tsunagi/README.md) says more under "Threads", "Actors" and "Functions, cells, libraries".
 

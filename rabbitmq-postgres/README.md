@@ -12,10 +12,10 @@ RabbitMQ gives each message at least once, so it may come twice. And what a prog
 name = "tsunagi-rabbitmq-postgres"
 git = "https://github.com/osiire/tsunagi"
 subDir = "rabbitmq-postgres"
-rev = "main"
+rev = "v0.5.0"
 ```
 
-It is newer than `v0.4.0`, so there is no tag with it yet. This brings `tsunagi`, `tsunagi-rabbitmq` and `tsunagi-postgres` along. `../Tsunagi/README.md` says how to write a program.
+It is there since `v0.5.0`. This brings `tsunagi`, `tsunagi-rabbitmq` and `tsunagi-postgres` along. `../Tsunagi/README.md` says how to write a program.
 
 `../rabbitmq/README.md` says how to connect to RabbitMQ, and `../postgres/README.md` how to ask the database. [`../programs/Stock/Main.lean`](../programs/Stock/Main.lean) is a whole program.
 

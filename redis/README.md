@@ -7,10 +7,10 @@ For notifications (`PUBLISH` and `SUBSCRIBE`), with Redis or Valkey: one program
 name = "tsunagi-redis"
 git = "https://github.com/osiire/tsunagi"
 subDir = "redis"
-rev = "main"
+rev = "v0.5.0"
 ```
 
-It is newer than `v0.4.0`, so there is no tag with it yet. This brings `tsunagi` along. `../Tsunagi/README.md` says how to write a program.
+It is there since `v0.5.0`. This brings `tsunagi` along. `../Tsunagi/README.md` says how to write a program.
 
 It speaks RESP3 itself, without a library in C, so all that is open is known to Tsunagi. One task has the connection, and all others hear and publish over it:
 

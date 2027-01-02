@@ -9,10 +9,10 @@ For messages that must not get lost. One can send and receive, and it connects a
 name = "tsunagi-rabbitmq"
 git = "https://github.com/osiire/tsunagi"
 subDir = "rabbitmq"
-rev = "main"
+rev = "v0.5.0"
 ```
 
-It is newer than `v0.4.0`, so there is no tag with it yet. This brings `tsunagi` along. `../Tsunagi/README.md` says how to write a program.
+It is there since `v0.5.0`. This brings `tsunagi` along. `../Tsunagi/README.md` says how to write a program.
 
 It speaks AMQP 0-9-1 with RabbitMQ 4 itself, without a library in C, so all that is open is known to Tsunagi. One task has the connection, and all others send over it:
 
