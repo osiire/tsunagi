@@ -175,9 +175,9 @@ with tempfile.TemporaryDirectory() as d:
             n = busy(used); check("three threads calculate", n == 3 and took < 1.2, (n, took))
             for k, t in slow.items(): check(f"{k} while three threads calculate", t < .3, t)
             calm()
-        # Times are neither early nor left out: 20 in a second, or some less.
-        [last(c) for c in ticks + letters]; used = spent(); time.sleep(1); used = spent() - used; n = [len(last(c)) // 2 for c in ticks + letters]
-        check("the right number of times", all(14 <= k <= 20 for k in n), n)
+        # Times are neither early nor left out: 20 in a second, or some less. On a busy computer the second is longer.
+        [last(c) for c in ticks + letters]; begun = time.monotonic(); used = spent(); time.sleep(1); used = spent() - used; n = [len(last(c)) // 2 for c in ticks + letters]; most = int((time.monotonic() - begun) * 20) + 1
+        check("the right number of times", all(14 <= k <= most for k in n), (n, most))
         check("who waits for times uses little", used < .3, used)
         for c in ticks + letters: c.close()
         time.sleep(.2)

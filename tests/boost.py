@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""boost.py [NAME...]: the tsu compiler and its runtime against Lean. The same functions are made by both and must say the same, with the address sanitizer, also when the memory of loops is tidied in almost every round. And where a cell is copied or something is missing in C, the error must be at the right line. NAMEs are `copies lacks headers loops nest prims small`, a number for functions at random with that seed, and `n` with a number for calculations with large numbers."""
+"""boost.py [NAME...]: the tsu compiler and its runtime against Lean. The same functions are made by both and must say the same, with the address sanitizer, also when the memory of loops is tidied in almost every round. And where a cell is copied or something is missing in C, the error must be at the right line. NAMEs are `copies lacks limited headers loops nest prims small`, a number for functions at random with that seed, and `n` with a number for calculations with large numbers."""
 import build, concurrent.futures, os, re, subprocess, sys, tempfile, time; began = time.time()
 ROOT = build.ROOT; HERE = ROOT + "/tests/boost"; LEAN = ROOT + "/.toolchain/lean-" + open(ROOT + "/lean-toolchain").read().split(":v")[1].strip() + "-linux"
 CC = ["cc", "-g", "-O1", "-DCHECK", "-ffp-contract=off", "-fno-strict-aliasing", "-w", "-pthread", f"-I{ROOT}/Tsunagi/Boost", f"-I{ROOT}/Tsunagi/Linux"]; LIBS = [f"-L{LEAN}/lib", "-l:libgmp.a", "-lm"]
@@ -39,12 +39,15 @@ def told(d, name, mark, pattern):
     for i, l in re.findall(r"^error: \S+Main.lean:(\d+): (.*)", out, re.M):
         m = re.search(pattern, l.replace("`far` changes", "")); got.add((int(i), m[1] if m else l))
     say(not ok and want == got, f"errors at their lines: {name}", (want ^ got, out[-800:] if not got else ""))
+def limited(d):
+    ok, out = build.build(d, "limited", "tsu function little -> ok (most : nat) := ok 1000000000\ntsu main\n  little\n  limitMemory\n    | ok | err => exit status=0\n"); say(not ok and "`limitMemory` cannot be used" in out, "no `limitMemory`", out[-900:])
 def listed(d, path):
     r = run("lean", HERE + "/List.lean", env={"LEAN_PATH": path, "LIST": d + "/list"}); return r.returncode == 0, r.stdout
 def one(name, d, path):
     made = lambda *a: run(sys.executable, *a)
     if name == "copies": told(d, "Copies", "COPIES", r"`(\w+)`(?= is| changes|\. That|,| again|\.)")
     elif name == "lacks": told(d, "Lacks", "LACKS", r"`(\S+)` of Lean")
+    elif name == "limited": limited(d)
     elif name == "headers":
         os.mkdir(d + "/h"); r = made(HERE + "/headers.py", LEAN + "/include/lean/lean.h", d + "/list", d + "/h")
         for f in ("small.h", "Known.lean"): say(r.returncode == 0 and open(f"{d}/h/{f}").read() == open(f"{ROOT}/Tsunagi/Boost/{f}").read(), f"{f} is what `headers.py` writes", r.stderr)
@@ -64,7 +67,7 @@ def one(name, d, path):
             text = open(f).read(); title = "numbers of a fixed size" if name == "small" else f"large numbers at random, {name[1:]}" if name[0] == "n" else f"functions at random, {name}"
         compare(title, text, rounds, path)
 if __name__ == "__main__":
-    names = sys.argv[1:] or ["copies", "lacks", "headers", "loops", "nest", "prims", "small", "1", "2", "3", "n1", "n2"]; build.BOOST = True
+    names = sys.argv[1:] or ["copies", "lacks", "limited", "headers", "loops", "nest", "prims", "small", "1", "2", "3", "n1", "n2"]; build.BOOST = True
     r = subprocess.run(["nice", "-n", "19", "lake", "build", "Tsunagi.Boost.Steps", "Tsunagi.Boost.Straight", "tsunagi-boost"], cwd=ROOT, env=ENV, capture_output=True, text=True)
     if r.returncode: print("FAIL the tsu compiler", r.stdout, r.stderr); sys.exit(1)
     path = run("lake", "env", "printenv", "LEAN_PATH", cwd=ROOT).stdout.strip()

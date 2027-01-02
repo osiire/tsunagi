@@ -427,7 +427,7 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
     for (p, i) in d.params.zipIdx do
       let x ← match cType p.type with
         | "V" => let (x, s) ← (fresh (wants.filterMap fun (j, q) => if i == j && !((cells.lookup n).getD []).any (·.1 == i) then some q else none) s!"a[{i}]").run st; st := s; pure x
-        | "uint64_t" | "size_t" => pure s!"unbox64(a[{i}])" | t => pure s!"({t})(a[{i}] >> 1)"
+        | t => pure (taken t s!"a[{i}]")
       un := un ++ [x]
     let call := s!"{fnName n}({", ".intercalate un})"
     let r := give (cType d.type) call

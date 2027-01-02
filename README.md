@@ -156,6 +156,22 @@ Each number is the median of three runs. The load came from four other cores of 
 
 Spring Boot was warmed up for 12 seconds before each run, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. On four cores it was not measured.
 
+The same program made for a release, with `lake build Main:boost`, and the others once more beside it on the same day (64 connections, the median of three runs):
+
+| A second | Tsunagi, normal build | Tsunagi, for a release | Go |
+|---|---|---|---|
+| short texts, one core | 39,400 | 129,300 | 72,700 |
+| 99% within | 1.9 ms | 0.5 ms | 1.8 ms |
+| ten objects as JSON, one core | 36,500 | 103,800 | 61,700 |
+| 99% within | 3.4 ms | 0.6 ms | 2.1 ms |
+| short texts, four cores | 94,200 | 473,700 | 263,500 |
+| 99% within | 0.7 ms | 0.3 ms | 0.9 ms |
+| ten objects as JSON, four cores | 91,700 | 372,100 | 218,800 |
+| 99% within | 0.7 ms | 0.3 ms | 1.2 ms |
+| memory | 12 to 18 MB | 2 MB | 11 to 12 MB |
+
+On one core Tsunagi ran with `tsu threads 1`, and on four with four threads. With four threads on one core the program for a release gave 124,500 short texts a second, but 99% came only within 9.4 ms. On four cores the load, which had four cores too, may again have been the limit. These answers need little work: where a program calculates for long or waits for a database, the difference is another one, and with PostgreSQL it was not measured. What you give up for it: the compiler and the runtime of a release [are not proved](LIMITS.md#programs-for-a-release). The numbers below are with the normal build.
+
 With PostgreSQL on three other cores, and the server on one:
 
 | A second | `tsu threads 1` | four threads |
@@ -166,8 +182,6 @@ With PostgreSQL on three other cores, and the server on one:
 | one row added | 13,400 | 10,000 |
 
 The first two lines are the middle of two runs, the others were measured once.
-
-[`tsu functions`](Tsunagi/README.md#a-faster-program-for-what-is-released) makes plain functions of the same text, with a proof that they do the same. It gives a server nothing for now: what is spawned, and so each client, still goes through the graph.
 
 ## What is checked, and what is proved
 
@@ -197,7 +211,7 @@ What Linux answers decides what `conn` is, and so what one may do with it. These
 | `send` again in place of `sendRest` | `'send' needs conn: connection, but 'conn' is unsent` |
 | No `close` when the time is over | `... leaves 'conn' (unsent) open` |
 
-**And the standard library of Lean?** It has TCP and an HTTP server too, over libuv, and they run on more than Linux. But there a socket has the same type before it is connected, while it is open and after it is closed. To send too early or after the end, or to forget the `close`, does build, and shows itself only when the program runs, if at all. In Tsunagi these are errors at their line. Its own calls go to Linux directly, by the table, and not through libuv, though the runtime of Lean still brings libuv along. This was looked at with Lean 4.37.1.
+**And the standard library of Lean?** It has TCP and an HTTP server too, over libuv, and they run on more than Linux. But there a socket has the same type before it is connected, while it is open and after it is closed. To send too early or after the end, or to forget the `close`, does build, and shows itself only when the program runs, if at all. In Tsunagi these are errors at their line. Its own calls go to Linux directly, by the table, and not through libuv, though the runtime of Lean still brings libuv along. In a program [for a release](Tsunagi/README.md#a-faster-program-for-what-is-released) there is no libuv any more. This was looked at with Lean 4.37.1.
 
 A whole program, a web server, is at the top of [`Tsunagi/README.md`](Tsunagi/README.md). All that is not about Linux is plain Lean, so one can prove things about it too.
 
@@ -207,7 +221,7 @@ That the checks are enough is proved, once for all programs. For every program t
 - all that is open belongs to exactly one task, or to the server. Nothing is lost;
 - what it sends reaches Linux once, whole and in its order.
 
-This is about the program as `tsu main` makes it. `tsu functions` writes a proof for each program that its functions do the same, so all of this holds for them too.
+This is about the program as the normal build makes it. For a release it is the same typed program, and each operation is proved to make the same calls. But what makes C of it, and the runtime that it then has, are not proved, only tested.
 
 The proofs use only the three usual axioms of Lean.
 
@@ -223,7 +237,7 @@ The proofs use only the three usual axioms of Lean.
 
 **When it runs.** The types, the table and the proof are no longer needed. The program makes its calls and goes on with the answers. The C code that makes the calls is not proved, but tested, as the table is.
 
-**For a release** there can be one step more. `tsu main` goes through the typed program node by node while it runs. `tsu functions` writes it as plain functions, with a proof that they do the same, and C compiles them. What writes them need not be trusted either: if it had a mistake, Lean would refuse the proof, and there would be no program.
+**For a release** the last step is another one. The normal build goes through the typed program node by node while it runs, with the runtime of Lean. `lake build Main:boost` checks the same things, and then the tsu compiler makes C of the whole program, with a [small runtime](Tsunagi/Boost/README.md) of its own. It finds out beforehand who owns an array, and takes memory in regions, so nothing is counted while the program runs.
 
 ## How to build it
 
@@ -231,8 +245,9 @@ It needs Linux 7.0 or later on x86-64 (6.12 and 6.18 also do, but [without `conf
 
     lake build                          # checks the proofs, and builds the library
     (cd programs && lake build memo)    # makes programs/.lake/build/bin/memo
+    (cd programs && lake build Memo.Main:boost)   # the same for a release, in programs/.lake/build/boost/memo
     ./tests/all.sh                      # all tests, also of the table against the kernel that runs here
-    FUNCTIONS=1 ./tests/all.sh          # the same tests, with all programs made by `tsu functions`; takes far longer, and more memory
+    BOOST=1 ./tests/all.sh              # the same tests, with all programs made as for a release
     ./tests/linux/vm.sh                 # the table against other kernels, in virtual machines; needs KVM and QEMU
 
 ## How it began
@@ -245,4 +260,4 @@ Tsunagi itself was made together with Claude, the AI of Anthropic.
 
 Apache License 2.0, the same as Lean: see `LICENSE`.
 
-Whoever passes on a built program also passes on what `lake` puts into it: the runtime of Lean, and with it OpenSSL (Apache 2.0), GMP (LGPL) and others. The file `LICENSES` of Lean has their terms.
+Whoever passes on a built program also passes on what `lake` puts into it: the runtime of Lean, and with it OpenSSL (Apache 2.0), GMP (LGPL) and others. A program for a release has GMP and some small functions of `lean.h` (Apache 2.0) in it, and OpenSSL if it takes `Tsunagi.TlsInside`. The file `LICENSES` of Lean has their terms.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""actors.py PORT [functions]: actors. Each has an inbox of its own and goes on in whichever thread has time. With `functions` the program is made by `tsu functions`."""
+"""actors.py PORT: actors. Each has an inbox of its own and goes on in whichever thread has time."""
 import atexit, build, os, socket, subprocess, sys, tempfile, time
 PORT = int(sys.argv[1]); failed = 0
 PROGRAM = '''abbrev Ask := Nat × To
@@ -156,7 +156,7 @@ tsu part links (to : answers.to, n : nat) -> ok (to : answers.to)
     link.spawn
     move
 
-/-! Each of these is one thing to try. They are parts, as Lean takes very long to make functions of one that has some hundred lines. -/
+/-! Each of these is one thing to try. They are parts, as one with some hundred lines would be hard to read. -/
 tsu part total -> never
   asks.open inbox=asks to=counter
   counter.spawn inbox=asks total=0
@@ -442,7 +442,6 @@ tsu main
 '''
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:3000])
-if sys.argv[2:] == ["functions"]: build.FUNCTIONS = True
 # Letters with one thread.
 ALONE = '''tsu queue words of text most 2
 tsu main

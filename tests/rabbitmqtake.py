@@ -63,7 +63,9 @@ with tempfile.TemporaryDirectory() as d:
             later("nonsense: " + n, odd, code=4, tenths=50, after=gives(b, then=lambda s: None))
         for n, (want, verdicts, code, (low, high), j) in jobs.items():
             out, c, t, s = j.result()
-            if n in ("from the right queue", "drained"): out = "".join(sorted(out[:-len(END)].splitlines(True))) + out[-len(END):]
+            if n == "from the right queue": out = "".join(sorted(out[:-len(END)].splitlines(True))) + out[-len(END):]
+            # Who has answered a message may come to say so only when another task has already said that all is answered.
+            if n == "drained": l = out.splitlines(True); out = "".join(sorted(x for x in l[:-1] if x != "drained\n")) + "drained\n" * l.count("drained\n") + "".join(l[-1:])
             check(n, (out, c) == (want, code) and low <= t <= high and s.wrong is None and (verdicts is None or (sorted(s.verdicts, key=str) == sorted(verdicts, key=str) if n == "drained" else s.verdicts == verdicts)), (out, c, t, s.wrong, s.verdicts))
         # Many at once: each gets just what it asks for, and just once.
         def chance(seed):

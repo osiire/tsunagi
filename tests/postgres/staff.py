@@ -18,14 +18,14 @@ with tempfile.TemporaryDirectory() as d:
     try:
         r = docker("run", "-d", "--rm", "--pull", "never", "--cpuset-cpus", ",".join(map(str, sorted(os.sched_getaffinity(0)))), "--name", NAME, "-e", "POSTGRES_PASSWORD=secret", "-p", f"127.0.0.1:{PORT + 1}:5432", "postgres:18")
         if r.returncode: print("FAIL no server:", r.stderr); sys.exit(1)
-        r = subprocess.run(["nice", "-n", "19", "lake", "build", "staff"], cwd=build.ROOT + "/programs", env=build.ENV, capture_output=True, text=True); check("the program", r.returncode == 0, r.stdout[-3000:])
+        r = subprocess.run(["nice", "-n", "19", "lake", "build", "Staff.Main:boost" if build.BOOST else "staff"], cwd=build.ROOT + "/programs", env=build.ENV, capture_output=True, text=True); check("the program", r.returncode == 0, r.stdout[-3000:])
         for _ in range(300):
             if docker("exec", NAME, "pg_isready", "-q", "-h", "127.0.0.1").returncode == 0: break
             time.sleep(.1)
         sql("create table staff (oid uuid primary key, name text not null)")
         certificate(d, "good", "IP:127.0.0.1"); entra = Entra(d, PORT + 2, TENANT, CLIENT)
         open(d + "/.staff.conf", "w").write(f"address = 127.0.0.1:{PORT}\nlogin.tenant = {TENANT}\nlogin.client = {CLIENT}\nlogin.secret = s\nlogin.home = https://app.example.com\nlogin.key = {'k' * 32}\nlogin.authority = 127.0.0.1\nlogin.port = {PORT + 2}\nlogin.trust = {d}/good.pem\ndatabase.place = 127.0.0.1:{PORT + 1}\ndatabase.user = postgres\ndatabase.name = postgres\ndatabase.password = secret\n"); os.chmod(d + "/.staff.conf", 0o600)
-        server = subprocess.Popen([build.ROOT + "/programs/.lake/build/bin/staff"], cwd=d, stdout=open(d + "/log", "w"))
+        server = subprocess.Popen([build.ROOT + "/programs/.lake/build/" + ("boost" if build.BOOST else "bin") + "/staff"], cwd=d, stdout=open(d + "/log", "w"))
         for _ in range(200):
             if socket.socket().connect_ex(("127.0.0.1", PORT)) == 0: break
             time.sleep(.02)

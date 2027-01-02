@@ -162,10 +162,14 @@ def madeOp (n : Node) (f : Made) : M Unit := do
     w (if k + 1 == n.sig.outs.length then "default: " else s!"case {k}: ")
     go n o (Δ.zipIdx.map fun ((x, t), j) => let v := (List.range j).foldl (fun e _ => s!"FIELD({e}, 1)") "r"; (x, if isH t then s!"handleOf(FIELD({v}, 0))" else s!"FIELD({v}, 0)"))
   w "} }\n"
+/-- That the time is over is said to the one wait for which it was. That one may have what it wants all the same, and then the next one in the same turn must not hear of it. -/
+def once : String := "int late = why == LATE; (void)late; why = READY; "
 def op (n : Node) : M Unit := do
   let name := n.n.op
   let st ← get
   let kind (x : String) := n.sig.needs.lookup x
+  -- It is for what the program starts too, so it must not be made larger in silence by what is only reserved.
+  if name == "limitMemory" then throw "`limitMemory` cannot be used in a program for a release: it counts addresses, and some GB of them are reserved there without being used. Let systemd or the container limit the memory."
   let waitFd (want : Nat) := do
     w s!"if (!readyNow(a_conn.fd, {want})) \{ int e = watch(a_conn.fd); if (e && e != EPERM) \{ "; go n "err" err; w "}\n if (!e) { "
     keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
@@ -196,9 +200,10 @@ def op (n : Node) : M Unit := do
     | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V y = {out}(FIELD(r, 0)); {f.held s!"UNLOCK({g}); "}if"; w " (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
     | .waits by_ =>
       let fneeds := fneeds.filter (· != "deadline")
+      w once
       w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); UNLOCK({g}); "; results n (outs.filter (· != "late")) "x"; w s!"}\nuint64_t seen = SEEN({bits (f.reads ++ f.writes)}ull); (void)seen; UNLOCK({g}); "
       if reads then w "if (readyNow(a_conn.fd, 1)) { "; go n "ready"; w "} "
-      if by_ then w "if (why == LATE || SAT(f_Tsunagi_Boost_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      if by_ then w "if (late || SAT(f_Tsunagi_Boost_msOf(a_deadline)) <= lastNow) { "; go n "late"; w "}\n"
       if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
       keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
       let k ← pc (label (.node n.i) n.part)
@@ -209,8 +214,9 @@ def op (n : Node) : M Unit := do
   for (q, i) in st.queues.zipIdx do
     let (x, thing) := match q.of with | .val _ => ("data", false) | _ => ("it", true)
     let receive (by_ : Bool) := do
+      w once
       w s!"\{ V v = E; H h; (void)h; if (takeLetter(t, a_inbox.fd, &v, {if thing then "&h" else "0"})) \{ "; go n "got" [(x, if thing then "h" else "v")]; w "} }\n"
-      if by_ then w "if (why == LATE || SAT(f_Tsunagi_Boost_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      if by_ then w "if (late || SAT(f_Tsunagi_Boost_msOf(a_deadline)) <= lastNow) { "; go n "late"; w "}\n"
       keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
       let k ← pc (label (.node n.i) n.part)
       w s!"park(t, {k}, {if by_ then "SAT(f_Tsunagi_Boost_msOf(a_deadline))" else "NEVER"}); parkBox(t, a_inbox.fd); return;\n"

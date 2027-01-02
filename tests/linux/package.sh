@@ -38,16 +38,12 @@ $low lake build hello > hello.log 2>&1; check "a server from the guide" $? hello
 hello, number 2" ]; check "it answers" $? a
 # OpenSSL and a solver are in every program of Lean since 4.37: its runtime names them. The compiler must not be.
 [ "$(stat -c %s .lake/build/bin/hello)" -lt 14000000 ]; check "without Lean in it" $?
-# The same program both ways, with the files that the guide shows. Each begins with its name.
-sed 's/^tsu main$/tsu without main\n&/' Hello.lean > App.lean
-awk '/^```/{f="";next} /^-- (Main|Released|Once)\.lean:/{f=substr($2, 1, length($2) - 1)} f {print > f}' "$root/Tsunagi/README.md"
-printf '[[lean_lib]]\nname = "parts"\nroots = ["App", "Once"]\n[[lean_exe]]\nname = "daily"\nroot = "Main"\n[[lean_exe]]\nname = "released"\nroot = "Released"\n' >> lakefile.toml
-$low lake build daily released > both.log 2>&1; check "both ways from the guide" $? both.log
-for x in daily released; do
-.lake/build/bin/$x & p=$!; sleep .5; curl -s -m 5 http://127.0.0.1:18209/ > a; curl -s -m 5 http://127.0.0.1:18209/ >> a; kill $p
+# The same program as for a release. Nothing of the runtime of Lean is in it.
+$low lake build Hello:boost > boost.log 2>&1; check "for a release" $? boost.log
+.lake/build/boost/hello & p=$!; sleep .5; curl -s -m 5 http://127.0.0.1:18209/ > a; curl -s -m 5 http://127.0.0.1:18209/ >> a; kill $p
 [ "$(cat a)" = "hello, number 1
-hello, number 2" ]; check "it answers: $x" $? a
-done
+hello, number 2" ]; check "it answers" $? a
+[ "$(stat -c %s .lake/build/boost/hello)" -lt 2000000 ]; check "without the runtime of Lean in it" $?
 )
 data() (
 mkdir "$d/data"; awk '/^```lean/{f=1;next} /^```/{f=0} f' "$root/postgres/README.md" > "$d/data/Guest.lean"; cp lean-toolchain "$d/data"; cd "$d/data" || exit 1

@@ -3,7 +3,7 @@
 `tests/calendars.py` asks, and what only a database can do to it. Not part of `tests/all.sh`. PORT and the next eight must be free: 7 and 8 are two programs with the same tables, and the program must be built."""
 import concurrent.futures, http.client, json, os, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlencode
-ROOT = os.path.dirname(os.path.abspath(__file__)) + "/../.."; MADE = os.environ.get("MADE", ROOT + "/programs/.lake/build/bin"); PORT = int(sys.argv[1]); NAME = f"tsunagi-calendars-{os.getpid()}"; failed = 0
+ROOT = os.path.dirname(os.path.abspath(__file__)) + "/../.."; MADE = os.environ.get("MADE", ROOT + "/programs/.lake/build/" + ("boost" if os.environ.get("BOOST") else "bin")); PORT = int(sys.argv[1]); NAME = f"tsunagi-calendars-{os.getpid()}"; failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(got)[:1500], flush=True)
 def docker(*l): return subprocess.run(["docker", *l], capture_output=True, text=True)

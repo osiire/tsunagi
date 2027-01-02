@@ -148,10 +148,6 @@ syntax (name := tsuHelp) "tsu " &"help" (ppSpace ident)? : command
 syntax (name := tsuPart) (docComment)? "tsu " &"part " tsuSig ppLine tsuBlock : command
 /-- How many threads there are. It is 4 if nothing is said, and 1 if nothing is spawned. With `tsu threads 1` tasks take turns only where one waits, so nobody comes in between two steps, and what calculates for long makes all wait. -/
 syntax (name := tsuThreads) (docComment)? "tsu " &"threads " num : command
-/-- `tsu main` of this file, or of one that takes it, writes no `main`, but `tsuMain`. So a file for each way to build can say `tsu graph` or `tsu functions`. -/
-syntax (name := tsuWithout) "tsu " &"without " &"main" : command
-/-- Makes `main` of a program with `tsu without main`: the one that goes through its graph. It looks once more at what is in the program, as this file may take more than the other. -/
-syntax (name := tsuByGraph) "tsu " &"graph" : command
 syntax (name := tsuMain) (docComment)? "tsu " &"main" (ppSpace tsuCtx)? ppLine tsuBlock : command
 
 /-! ## Names and types -/
@@ -823,8 +819,6 @@ def wrapped (cells : Ctx) (sig : Sig) (name lean : String) (reads writes : List 
   s!"({quote name}, (⟨⟨{ctxText sig.needs}, [{", ".intercalate (sig.outs.map fun (o, Γ) => s!"({quote o}, {ctxText Γ})")}]⟩, {
     ctxText ((reads ++ writes).map fun c => (c, (cells.lookup c).getD (.val .nat)))}, fun {tuple' (a ++ vars "_d" (sig.needs.length - a.length))} {tuple' (r ++ w)} => match {call} with{String.join arms}, rfl, {manner.more sig reads writes}⟩ : _root_.Tsunagi.Core.{manner.kind} tsuTypes))"
 
-@[command_elab tsuWithout] def elabWithout : CommandElab := fun _ => do
-  elabCommand (← `(public def $(mkIdent `_root_.tsuWithoutMain) : _root_.Unit := ()))
 /-- What would be in the program, or done by it, without anybody having looked at it. For the file that makes `main`, since only that takes all others. -/
 def onlyChecked (ref : Syntax) : CommandElabM Unit := do
   let env ← getEnv
@@ -834,20 +828,11 @@ def onlyChecked (ref : Syntax) : CommandElabM Unit := do
     unless trusted m do if ← beginsEarly m then throwErrorAt ref "the file {m} has an `initialize`. {early}"
   for a in [regularInitAttr, builtinInitAttr] do
     unless (a.ext.getState env).2.isEmpty do throwErrorAt ref "this file has an `initialize`. {early}"
-/-- The same for a file that comes after `tsu main`. -/
-def canMakeMain (ref : Syntax) : CommandElabM Unit := do
-  onlyChecked ref
-  if (← getEnv).contains `main then throwErrorAt ref "there is a `main` already. Write `tsu without main` before `tsu main`, so that this can make it"
-  unless (← known).any (·.name == "main") do throwErrorAt ref "there is no `tsu main` in the files that this one takes"
 /-- For the file that makes `main`: libuv, which the runtime of Lean has for `Std.Async`, does not begin, see `runtime.c`. If something in the program takes it, all stays as it is.
 What only Lean itself needs while it reads the file is not in the program, and does not count. -/
 def withoutLibuv : CommandElabM Unit := do
   unless (← getEnv).header.modules.any fun m => (`Std.Internal.UV).isPrefixOf m.module && m.irPhases != .comptime do
     elabCommand (← `(@[export $(mkIdent `tsunagi_without_libuv)] public def $(mkIdent `_root_.Tsunagi.Core.noLibuv) (x : _root_.Unit) : _root_.Unit := x))
-@[command_elab tsuByGraph] def elabByGraph : CommandElab := fun stx => do
-  canMakeMain stx
-  elabCommand (← `(public def $(mkIdent `_root_.main) : _root_.IO _root_.UInt32 := $(mkIdent `_root_.tsuMain)))
-  withoutLibuv
 @[command_elab tsuMain] def elabMain : CommandElab := fun stx => do
   let `($[$_:docComment]? tsu main%$x $[$needs]? $b:tsuBlock) := stx | throwUnsupportedSyntax
   onlyChecked x
@@ -877,9 +862,8 @@ def withoutLibuv : CommandElabM Unit := do
   elabCommand (← `(public def $f : _root_.List (_root_.String × _root_.Tsunagi.Core.Fn $t) := [$own,*]))
   let w := mkIdent `tsuWhens
   elabCommand (← `(public def $w : _root_.List (_root_.String × _root_.Tsunagi.Core.When $t) := [$whens,*]))
-  let name := if (← getEnv).contains `tsuWithoutMain then `tsuMain else `main
-  elabCommand (← `(public def $(mkIdent name) : _root_.IO _root_.UInt32 :=
+  elabCommand (← `(public def $(mkIdent `main) : _root_.IO _root_.UInt32 :=
     _root_.Tsunagi.Core.serveText $t $f $w $(← term (ctxText cells)) $init $g))
-  if name == `main then withoutLibuv
+  withoutLibuv
 end Tsunagi.Core
 end

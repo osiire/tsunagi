@@ -51,8 +51,9 @@ with tempfile.TemporaryDirectory() as d:
         later("it comes later", lambda out, c, s, r: 1 <= out.count("broken ") <= 3 and "sent m0" in out and c == 0 and s < 8, Row({}, closed=1.2), count=1, seconds=9)
         # A primary that has become a replica says nothing by itself.
         later("no longer the primary", plain(UP, "missed a", "broken this server is a replica, and not the primary", UP, "missed a", t=(1.4, 5)), Row(dict(role=b"replica", turns=1), {}), beat=1, tenths=24, **A)
+        # One task sends, and another says that the connection is there. Either may be first.
         replica = Row(*[dict(hello=about(b"slave"))] * 3); primary = Row({})
-        later("the next one is the primary", lambda out, c, s, r: out.strip().split("\n") == ["broken this server is a replica, and not the primary", UP, "sent m0", "closed"] and c == 0 and s < 4, primary, port=replica.port, others=str(primary.port), count=1)
+        later("the next one is the primary", lambda out, c, s, r: out.strip().split("\n") in [["broken this server is a replica, and not the primary", *l, "closed"] for l in ([UP, "sent m0"], ["sent m0", UP])] and c == 0 and s < 4, primary, port=replica.port, others=str(primary.port), count=1)
         later("it asks each second", lambda out, c, s, r: c == 0 and out.count("connected") == 1 and "broken" not in out and 3 <= r.servers[0].hellos <= 5, Row({}), beat=1, tenths=34)
         later("silence", plain(UP, "missed a", "broken the server has fallen silent", UP, "missed a", t=(2.4, 7)), Row(dict(silent=True), {}), beat=1, tenths=36, **A)
         # What will never be right ends it at once, and what may be over soon does not.

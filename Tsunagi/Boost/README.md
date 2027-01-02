@@ -29,7 +29,7 @@ The normal build stays on the runtime of Lean. Use it while you write and test, 
 - A function of Lean that there is no C for is an error at the line that calls it: `FloatArray`, `Nat.powMod`, `dbgTrace`, `Task`, `Std.Async` and all of `IO`.
 - For both, only the file with `tsu main` has lines. For a library the error names the function.
 - A function that calls itself elsewhere than at its end keeps all that it makes until it is done.
-- A cell reserves 64 GB of addresses, without using them. So a program does not start under a limit of address space (`ulimit -v`), and can have 64 cells at most. What a cell does not need any more is used again, but not given back to Linux.
+- A cell reserves 64 GB of addresses, without using them. So a program does not start under a limit of address space (`ulimit -v`), cannot use `limitMemory`, and can have 64 cells at most. What a cell does not need any more is used again, but not given back to Linux.
 - Certificates and private keys stay in memory until the program ends, each different one once.
 
 ## Ownership

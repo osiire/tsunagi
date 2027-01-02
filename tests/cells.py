@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""cells.py [functions]: cells that several threads use at once: nothing is lost, and cells that are changed together are never seen apart. With `functions` the program is made by `tsu functions`."""
+"""cells.py: cells that several threads use at once: nothing is lost, and cells that are changed together are never seen apart."""
 import build, subprocess, sys, tempfile, time
-if sys.argv[1:] == ["functions"]: build.FUNCTIONS = True
 failed = 0
 def check(name, good, got=""):
     global failed

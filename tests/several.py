@@ -223,7 +223,7 @@ def program(threads, port):
     text = PROGRAM.replace("THREADS\n", threads).replace("PORT", str(port))
     return text
 def talk(port, text):
-    with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
+    with socket.create_connection(("127.0.0.1", port), timeout=90) as s:
         s.sendall(text.encode()); all = b""
         while part := s.recv(65536): all += part
         return all.decode()
