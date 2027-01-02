@@ -1,13 +1,14 @@
-"""thr.py PORT SECONDS SEED [PROCESSES]: many at once change the same cells, and everything that somebody reads must be whole. Nobody may wait for ever."""
+"""thr.py PORT SECONDS SEED [PROCESSES [STORMS]]: many at once change the same cells, and everything that somebody reads must be whole. Nobody may wait for ever."""
 import multiprocessing, random, socket, sys, time
 port, secs, seed = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]); procs = int(sys.argv[4]) if len(sys.argv) > 4 else 3
+STORMS = (sys.argv[5].split(',') if len(sys.argv) > 5 else ['hear', 'enter', 'back', 'pass', '', '', ''])
 def dial():
     s = socket.create_connection(('127.0.0.1', port)); s.settimeout(8); return s.makefile('rwb', buffering=0)
 def work(k, q):
     r = random.Random(seed * 100 + k); cs = [dial() for _ in range(16)]; end = time.time() + secs; asked = 0; bad = []
     def say(c, l): c.write(l.encode() + b'\n')
     def hear(c): return c.readline().decode().strip()
-    plain = lambda: r.choice((lambda: f'move {r.randrange(64)} {r.randrange(64)} {r.randrange(300)}',) * 4 + (lambda: 'sum',) * 3 + (lambda: 'bank',) * 2 + (lambda: f'put {r.randrange(5000)} {r.randrange(10**6)}',) * 4
+    plain = lambda: r.choice((lambda: f'move {r.randrange(64)} {r.randrange(64)} {r.randrange(300)}',) * 4 + (lambda: 'cross',) * 2 + (lambda: f'crossed {r.choice((0, 1, 20, 300))}',) + (lambda: 'sum',) * 3 + (lambda: 'bank',) * 2 + (lambda: f'put {r.randrange(5000)} {r.randrange(10**6)}',) * 4
         + (lambda: f'get {r.randrange(50)}', lambda: f'add {r.randrange(10**6)}', lambda: f'add {r.randrange(10**6)}', lambda: f'texts {r.choice((1, 20, 300, 2000))}', lambda: f'back {r.choice((1, 20, 300, 2000))}', lambda: f'table {r.choice((1, 20, 300, 2000))}', lambda: f'enter {r.randrange(3)}', lambda: f'mail {r.randrange(9)}', lambda: f'mail {r.randrange(9)}', lambda: f'drop {r.randrange(1, 9)}', 'lend'.__str__, 'lend'.__str__, lambda: f'grow {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'const {r.randrange(3000)}'))()
     try:
         while time.time() < end:
@@ -19,6 +20,46 @@ def work(k, q):
                     for c in cs[:6]:
                         x = hear(c); asked += 1
                         if x != 'ok': bad.append(('race', x[:80]))
+            # The same thing again and again, as each of them is rare in between all others.
+            storm = r.choice(STORMS)
+            if storm == 'hear':
+                # Who begins to wait, and who changes what they wait for, at the same moment.
+                for _ in range(12):
+                    l = cs[:4]
+                    for c in l: say(c, 'news')
+                    n = [hear(c) for c in l]
+                    for c, x in zip(l, n): say(c, f'hear {x}')
+                    say(cs[5], 'tell')
+                    for c in l + [cs[5]]:
+                        x = hear(c); asked += 1
+                        if not x.isdigit(): bad.append(('hear, storm', x[:80]))
+            elif storm == 'enter':
+                # Only three are inside at a time, and all others wait.
+                for _ in range(3):
+                    for c in cs: say(c, f'enter {r.randrange(2)}')
+                    for c in cs:
+                        x = hear(c); asked += 1
+                        if x != 'ok': bad.append(('enter, storm', x[:80]))
+            elif storm == 'back':
+                # What was read long ago comes back, while much else comes in.
+                for _ in range(6):
+                    for c in cs[:5]: say(c, f'back {r.choice((20, 100, 300))}')
+                    for c in cs[5:]: say(c, f'add {r.randrange(10**6)}')
+                    for c in cs:
+                        x = hear(c); asked += 1
+                        if x != 'ok': bad.append(('back, storm', x[:80]))
+                    say(cs[0], 'texts 1'); x = hear(cs[0]); asked += 1
+                    if x != 'ok': bad.append(('texts, storm', x[:80]))
+            elif storm == 'pass':
+                # Many connections go to another task, and the next line comes just then.
+                l = [dial() for _ in range(12)]
+                for c in l: say(c, 'pass')
+                for c in l:
+                    for _ in range(3):
+                        x = hear(c); asked += 1
+                        if x != 'ok': bad.append(('pass, storm', x[:80]))
+                        say(c, 'sum')
+                    x = hear(c); c.close()
             if r.random() < .3:
                 # The time is over just when what one waits for is there.
                 l = cs[:5]; [say(c, 'takeby 1') for c in l]; time.sleep(r.random() * .0015); [say(c, 'send 77') for c in cs[5:10]]

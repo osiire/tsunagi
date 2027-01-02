@@ -26,9 +26,19 @@ What was read out of an array may be changed in its place if the array is not lo
 
 - A thread sits on a seat. A seat has an Epoll, a list of what is ready, and tasks that stay with it. A new task goes to the seat with the fewest. As only one thread is on a seat, nothing of that needs a lock.
 - If a turn of a task takes longer than 2 to 4 ms, a guard gives the seat to another thread, so that the others there go on. There are at most twice as many threads as the program says: only when all of them calculate does everybody wait.
-- All cells have one lock. A function that uses them runs under it, so it should be short.
+- Cells have locks, see below. A function that uses them runs under one, so it should be short.
 - What was read out of a cell is used after the lock is free, without a copy, but for arrays that are changed in their place. So a place in a cell is only used again when each thread has ended the turn in which it may have seen it. Nobody waits for that; the memory comes back later.
 - `ThrProg.lean` is changed by many at once, and `thr.py` looks whether all that they read is whole. `thrmany.sh SEEDS` runs it, also with the thread sanitizer, `thrbroken.py` breaks the runtime in one place at a time, `thrsame.sh CASES LINES` compares with the program of today, and `thrspeed.sh` measures. `-DSHAKE=20` puts short waits where another thread could come in between.
+
+## Locks of the cells
+
+Cells that some function uses together are a group, and each group has one lock. The generator finds the groups (`groupsOf`). So a function needs one lock only, nobody can wait for another in a circle, and all cells that a function sees are of the same moment.
+
+- Who has the lock of one group must not write behind a text of another (`mayGrow`): what was read out of a cell may go anywhere.
+- Who waits is in the list of the group, as all cells that one waits for are in the same.
+- One function that uses many cells makes one group of them all, as in `Store`.
+- `scale.sh` measures `Measured` on one to four cores.
+- `thr.py` has storms: the same thing again and again, without which some mistakes were found now and then only.
 
 ## Inboxes
 
@@ -46,6 +56,7 @@ What was read out of an array may be changed in its place if the array is not lo
 - `realbroken.py` breaks files and signals on purpose. It does not find a race between two that ask for `usageNow`.
 - `realspeed.sh` and `lineload.c` measure the speed, `memstore.sh` whether memory grows.
 - A cell reserves 64 GB of addresses, so a program with cells does not start under a limit of address space (`ulimit -v`). `realtest.py` takes that limit away from the test of `Store`.
+- **A number from 2^62 on stops the program, also if it comes from outside**: `count=99999999999999999999999` ends `Measured`. It is not for use before that is changed.
 - After a turn that needed more than 8 MB a thread gives back what is above its first megabyte.
 
 Missing: TLS, other operations with files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.

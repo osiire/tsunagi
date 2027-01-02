@@ -74,20 +74,21 @@ FNU void leave(void *o) { if (!--staying) { forever = here; here = kept; } ONCE_
 
 /* What the cells own. Each has a place of its own, and all of them lie side by side, so that one look at an address says whose it is. */
 #define SPACE ((size_t)1 << 36)
-static uint8_t *cells0; static size_t cellsSize; static uint64_t touched; static V **slots; static size_t nslots, mslots;
+static uint8_t *cells0; static size_t cellsSize; static OWN uint64_t touched; static OWN V **slots; static OWN size_t nslots, mslots;
 INL int inCells(const void *p) { return (size_t)((const uint8_t *)p - cells0) < cellsSize; }
-static OWN int locked;   // whether this thread has the lock of the cells
+#define WHOSE(p) ((size_t)((const uint8_t *)(p) - cells0) / SPACE)
+// Cells that some function uses together are a group, and each group has one lock. So a function needs one only.
+static uint8_t groupOf[64]; static OWN int locked;   // 0, or 1 + the group whose lock this thread has
 #if THREADS > 1
 // What others may see too is written behind only by who has its lock.
-INL int mayGrow(const void *b) { return inCells(b) ? locked : (size_t)((const uint8_t *)b - forever0) < ((size_t)1 << 32) ? staying : 1; }
+INL int mayGrow(const void *b) { return inCells(b) ? locked == 1 + groupOf[WHOSE(b)] : (size_t)((const uint8_t *)b - forever0) < ((size_t)1 << 32) ? staying : 1; }
 #else
 #define mayGrow(b) 1
 #endif
-#define WHOSE(p) ((size_t)((const uint8_t *)(p) - cells0) / SPACE)
 // Something was written in there. What it points to may lie in the region, and has to move when the function is done.
 FNU __attribute__((noinline)) void wroteCell(V *s) {
 #if defined CHECK && THREADS > 1
-  if (!locked) stop("a cell was changed without its lock");
+  if (locked != 1 + groupOf[WHOSE(s)]) stop("a cell was changed without its lock");
 #endif
   touched |= 1ull << (WHOSE(s) & 63); if (*s & 1) return; if (nslots == mslots) { mslots = mslots ? 2 * mslots : 64; slots = realloc(slots, mslots * sizeof *slots); if (!slots) stop("no memory"); } slots[nslots++] = s; }
 INL void wrote(V *s) { if (__builtin_expect(inCells(s), 0)) wroteCell(s); }

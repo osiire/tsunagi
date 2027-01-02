@@ -46,6 +46,16 @@ tsu function burn (n : nat) -> ok (x : nat) := ok (burnt (n * 1000) n)
 tsu function checkTexts (old : Texts, x : nat) -> ok (text : text) := ok (if old.all isWhole then "ok" else s!"bad texts {x}")
 tsu function checkTable (held : Table, x : nat) -> ok (text : text) := ok (if held.toList.all fun (_, v) => isWhole v then "ok" else s!"bad table {x}")
 /-! A text of a cell has room behind it. Who has read it writes more behind it, and others do the same. -/
+/-- What is read out of one cell goes into another with another lock: a text that is written behind, a list, and an array that is changed. -/
+tsu cell notes : Texts := []
+abbrev Crossed := String × Nums
+tsu cell other : Crossed := ("", #[])
+def Over.good (held : String) (nums : Nums) : Bool := (held.toList.dropWhile (· == '-')).all (· == '+') && (nums.isEmpty || nums.foldl (· + ·) 0 == 64000)
+tsu update cross (held : text, nums : Nums, old : Texts) -> ok (text : text) of notes, other :=
+  let (t, k) := other
+  ok (if notes.all isWhole && Over.good t k then "ok" else "bad over") (old.take 3 ++ notes.take 20) (held ++ "".pushn '+' 10, (nums.set! 3 (nums.getD 9 0)).set! 9 (nums.getD 3 0))
+tsu function crossOut -> ok (held : text, nums : Nums) reads other := ok other.1 other.2
+tsu function crossCheck (held : text, nums : Nums, x : nat) -> ok (text : text) := ok (if Over.good held nums then "ok" else s!"bad over {x}")
 def letter (n : Nat) : Char := Char.ofNat (97 + n % 26)
 tsu update grow (n : nat) -> ok of note := ok (if note.utf8ByteSize > 3000 then "" else note ++ "-")
 tsu function noteOut -> ok (held : text) reads note := ok note
@@ -97,12 +107,12 @@ tsu function constText (n : nat) -> ok (text : text) := ok s!"{much.size} {much.
 tsu function okText -> ok (text : text) := ok "ok"
 tsu function lateText -> ok (text : text) := ok "late"
 
-tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | mail (n : nat) | drop (n : nat) | race (n : nat) | lend | lose (milliseconds : nat) | grow (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | other :=
+tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | mail (n : nat) | drop (n : nat) | race (n : nat) | lend | lose (milliseconds : nat) | grow (n : nat) | cross | crossed (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | other :=
   let words := ((String.fromUTF8? data).getD "").trimAscii.toString.splitOn " "
   match words with
   | ["move", a, b, n] => move (num a) (num b) (num n)
   | ["sum"] => sum | ["bank"] => bank | ["put", k, n] => put (num k) (num n) | ["get", k] => get (num k) | ["add", n] => add (num n)
-  | ["texts", n] => texts (num n) | ["back", n] => back (num n) | ["table", n] => table (num n) | ["burn", n] => burn (num n) | ["mail", n] => mail (num n) | ["drop", n] => drop (num n) | ["race", n] => race (num n) | ["lend"] => lend | ["lose", n] => lose (num n) | ["grow", n] => grow (num n) | ["behind", n] => behind (num n) | ["enter", n] => enter (num n)
+  | ["texts", n] => texts (num n) | ["back", n] => back (num n) | ["table", n] => table (num n) | ["burn", n] => burn (num n) | ["mail", n] => mail (num n) | ["drop", n] => drop (num n) | ["race", n] => race (num n) | ["lend"] => lend | ["lose", n] => lose (num n) | ["grow", n] => grow (num n) | ["cross"] => cross | ["crossed", n] => crossed (num n) | ["behind", n] => behind (num n) | ["enter", n] => enter (num n)
   | ["send", n] => send1 (num n) | ["take"] => take1 | ["takeby", n] => takeBy (num n) | ["tell"] => tell | ["hear", n] => hear (num n) | ["const", n] => const (num n) | ["pass"] => pass | ["news"] => news | ["many", n] => many (num n)
   | _ => other
 tsu function line (text : text) -> ok (data : bytes) := ok (text ++ "\n").toUTF8
@@ -193,6 +203,8 @@ tsu part client (conn : connection) -> never
           | late => conns.close; finish
         conns.close
         okText
+      | cross => noteOut; bankOut; textsOut; cross
+      | crossed => crossOut; burn; crossCheck
       | behind => noteOut; noteMore; burn; noteCheck
       | enter =>
         goIn n=place

@@ -19,10 +19,11 @@ static Task *main_;
 FNU __attribute__((noinline)) void shake(void) { static OWN uint32_t x; if (!x) x = (uint32_t)(uintptr_t)&x | 1; x ^= x << 13; x ^= x >> 17; x ^= x << 5; if (x % SHAKE == 0) usleep(x / 64 % 300); }
 #endif
 
-/* The lock of the cells. */
-static _Alignas(128) int cellLock; static _Alignas(128) Task *waiters; static uint32_t watchers[64];
-INL void lock(void) { lockAt(&cellLock); locked = 1; }
-INL void unlock(void) { locked = 0; unlockAt(&cellLock); }
+/* The locks of the cells. What a function looks at or waits for is all in one group. */
+typedef struct { _Alignas(128) int lock; _Alignas(128) Task *waiters; } Group; static Group groups[NCELLS + 1];
+INL void lock(int g) { lockAt(&groups[g].lock); locked = 1 + g; }
+INL void unlock(int g) { locked = 0; unlockAt(&groups[g].lock); }
+INL int groupFor(uint64_t mask) { return groupOf[__builtin_ctzll(mask)]; }
 
 /* Mail. It may come from any thread, and who sleeps is woken. */
 enum { REST = 100 };
@@ -34,13 +35,13 @@ FNU void post(Task *t, int why) {
 static void hasLetter(Task *t) { post(t, NEWS); }
 // Who waits for one of these cells looks again. They are told when the lock is free.
 FNU void news(uint64_t bits) {
-  int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= watchers[__builtin_ctzll(m)]; if (!any) return;
-  for (Task *t = waiters, *n; t; t = n) { n = t->near; if (!(t->mask & bits)) continue;
-    if (t->far) t->far->near = n; else waiters = n; if (n) n->far = t->far; t->listed = 0; for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]--; t->mail = woken; woken = t; }
+  int any = 0; for (uint64_t m = bits; m; m &= m - 1) any |= C[__builtin_ctzll(m)].watchers; if (!any) return;
+  Group *g = &groups[groupFor(bits)]; for (Task *t = g->waiters, *n; t; t = n) { n = t->near; if (!(t->mask & bits)) continue;
+    if (t->far) t->far->near = n; else g->waiters = n; if (n) n->far = t->far; t->listed = 0; for (uint64_t m = t->mask; m; m &= m - 1) C[__builtin_ctzll(m)].watchers--; t->mail = woken; woken = t; }
 }
 FNU __attribute__((noinline)) void wake(void) { while (woken) { Task *t = woken; woken = t->mail; post(t, NEWS); } }
-#define LOCK lock()
-#define UNLOCK do { unlock(); if (woken) wake(); } while (0)
+#define LOCK(g) lock(g)
+#define UNLOCK(g) do { unlock(g); if (woken) wake(); } while (0)
 INL uint64_t SEEN(uint64_t mask) { uint64_t n = 0; for (uint64_t m = mask; m; m &= m - 1) n += C[__builtin_ctzll(m)].version; return n; }
 
 /* What the steps say. They only write it down in the task, as the seat may be another's by then. */
@@ -67,22 +68,24 @@ static int watch(int fd) {
 
 /* The marks, as with one thread, but under the lock and with one thing more: when all are made, new things still get one,
    until all those who were in a turn have ended it. They may have seen what has none, and may even bring it back into the cell. Then it gets its mark, and they are waited for anew. */
+// One cell, by who has its lock. Whether there is more to do.
+FNU int marks(int i) {
+  Cell *c = &C[i]; if (!c->marking && c->since <= SLACK) return 0;
+  if (!c->marking) { c->marking = 1; c->marked = 0; c->resting = 0; c->step = c->since; shade(c, c->v); }
+  size_t n = c->since; c->step = n - c->step; markSome(c, MARKS); c->step = n;
+  if (c->ntodo) return 1;
+  if (!c->then) { c->then = calloc(MOST, 8); if (!c->then) stop("no memory"); }
+  if (!c->resting) { c->resting = 1; for (int k = 0; k < MOST; k++) c->then[k] = LOOK(minds[k].turn); }
+  int wait = 0; for (int k = 0; k < MOST && !wait; k++) if (c->then[k] & 1) { if (LOOK(minds[k].turn) == c->then[k]) wait = 1; else c->then[k] = 0; }
+  if (wait) return 1; cycleDone(c); return 0;
+}
 FNU void tidy(void) {
   uint64_t more = __atomic_load_n(&dirty, __ATOMIC_RELAXED); if (!more) return;
-  lock(); more = __atomic_exchange_n(&dirty, 0, __ATOMIC_RELAXED);
-  for (uint64_t m = more; m; m &= m - 1) {
-    int i = __builtin_ctzll(m); Cell *c = &C[i]; if (!c->marking && c->since <= SLACK) { more &= ~(1ull << i); continue; }
-    if (!c->marking) { c->marking = 1; c->marked = 0; c->resting = 0; c->step = c->since; shade(c, c->v); }
-    size_t n = c->since; c->step = n - c->step; markSome(c, MARKS); c->step = n;
-    if (c->ntodo) continue;
-    if (!c->then) { c->then = calloc(MOST, 8); if (!c->then) stop("no memory"); }
-    if (!c->resting) { c->resting = 1; for (int k = 0; k < MOST; k++) c->then[k] = LOOK(minds[k].turn); }
-    int wait = 0; for (int k = 0; k < MOST && !wait; k++) if (c->then[k] & 1) { if (LOOK(minds[k].turn) == c->then[k]) wait = 1; else c->then[k] = 0; }
-    if (!wait) { cycleDone(c); more &= ~(1ull << i); }
-  }
+  more = __atomic_exchange_n(&dirty, 0, __ATOMIC_RELAXED);
+  for (uint64_t m = more; m; m &= m - 1) { int i = __builtin_ctzll(m); lock(groupOf[i]); if (!marks(i)) more &= ~(1ull << i); unlock(groupOf[i]); }
   if (more) __atomic_fetch_or(&dirty, more, __ATOMIC_RELAXED);
-  unlock();
 }
+
 
 /* What follows is done by who sits there. */
 INL void later(Seat *s, Task *t, int why) { t->why = why; t->queued = 1; t->next = 0; if (s->last) s->last->next = t; else s->first = t; s->last = t; }
@@ -100,10 +103,10 @@ FNU void rest(Seat *s, Task *t) {
     Box *b = &boxes[t->box]; lockAt(&b->lock); if (b->first) { unlockAt(&b->lock); t->waiting = 0; later(s, t, NEWS); return; }
     b->waiter = t; t->listed = 1; unlockAt(&b->lock);
   } else if (t->waiting) {
-    lock();
-    if (SEEN(t->mask) != t->seen) { t->waiting = 0; unlock(); later(s, t, NEWS); return; }
-    t->listed = 1; t->far = 0; t->near = waiters; if (waiters) waiters->far = t; waiters = t; for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]++;
-    unlock();
+    int g = groupFor(t->mask); Task **waiters = &groups[g].waiters; lock(g);
+    if (SEEN(t->mask) != t->seen) { t->waiting = 0; unlock(g); later(s, t, NEWS); return; }
+    t->listed = 1; t->far = 0; t->near = *waiters; if (*waiters) (*waiters)->far = t; *waiters = t; for (uint64_t m = t->mask; m; m &= m - 1) C[__builtin_ctzll(m)].watchers++;
+    unlock(g);
   }
   if (ready) later(s, t, READY);
 }
@@ -116,9 +119,9 @@ INL int resume(Seat *s, Task *t, int why) {
     t->waiting = 0;
   }
   if (t->waiting) {
-    lock(); int on = t->listed;
-    if (on) { if (t->far) t->far->near = t->near; else waiters = t->near; if (t->near) t->near->far = t->far; t->listed = 0; for (uint64_t m = t->mask; m; m &= m - 1) watchers[__builtin_ctzll(m)]--; }
-    unlock(); if (!on) return 1;   // News of a cell is in the mail already, and with it the task goes on.
+    int g = groupFor(t->mask); lock(g); int on = t->listed;
+    if (on) { if (t->far) t->far->near = t->near; else groups[g].waiters = t->near; if (t->near) t->near->far = t->far; t->listed = 0; for (uint64_t m = t->mask; m; m &= m - 1) C[__builtin_ctzll(m)].watchers--; }
+    unlock(g); if (!on) return 1;   // News of a cell is in the mail already, and with it the task goes on.
     t->waiting = 0;
   }
   t->deadline = NEVER; t->box = -1; rounds = 0; s->running = t;
@@ -190,10 +193,10 @@ static void *mindOf(void *x) {
 }
 #ifdef COUNT
 #include <signal.h>
-static void tell(int x) { uint64_t n = 0; for (int i = 0; i < THREADS; i++) n += LOOK(seats[i].state) / 2; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times, seats given away %lu, threads %d\n", blocks, kept_bytes, n, chunks, copies, unasked, movedIn, cycles, handedOver, nminds); for (int i = 0; i < THREADS; i++) fprintf(stderr, "seat %d: %lu turns, %d tasks\n", i, LOOK(seats[i].state) / 2, LOOK(seats[i].tasks));
+static void tell(int x) { uint64_t n = 0; for (int i = 0; i < THREADS; i++) n += LOOK(seats[i].state) / 2; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times, seats given away %lu, threads %d\n", blocks, kept_bytes, n, chunks, copies, unasked, movedIn(), cycles, handedOver, nminds); for (int i = 0; i < THREADS; i++) fprintf(stderr, "seat %d: %lu turns, %d tasks\n", i, LOOK(seats[i].state) / 2, LOOK(seats[i].tasks));
 #ifdef SHOW
-  fprintf(stderr, "lock %d, guard sleeps %d, minds without a seat %d\n", LOOK(cellLock), LOOK(guardSleeps), idle != 0);
-  for (Task *t = waiters; t; t = t->near) fprintf(stderr, "waits for cells: %p mask %lx seen %lu now %lu\n", (void *)t, t->mask, t->seen, SEEN(t->mask));
+  fprintf(stderr, "guard sleeps %d, minds without a seat %d\n", LOOK(guardSleeps), idle != 0);
+  for (int g = 0; g < NCELLS; g++) for (Task *t = groups[g].waiters; t; t = t->near) fprintf(stderr, "waits for cells: %p mask %lx seen %lu now %lu\n", (void *)t, t->mask, t->seen, SEEN(t->mask));
   for (int i = 0; i < THREADS; i++) { Seat *s = &seats[i]; fprintf(stderr, "seat %d: state %lu asleep %d mail %p first %p bound %ld\n", i, s->state, s->asleep, (void *)s->mail, (void *)s->first, (long)(s->bound - now()));
     for (Task *t = s->all; t; t = t->behind) fprintf(stderr, "  task %p pc %d fd %d want %d waiting %d listed %d queued %d deadline %ld; who is it %d ev %u on %d its seat %ld\n", (void *)t, t->pc, t->fd, t->want, t->waiting, t->listed, t->queued, (long)(t->deadline - lastNow), t->fd < 0 ? -1 : fds[t->fd].who == t, t->fd < 0 ? 0 : fds[t->fd].ev, t->fd < 0 ? 0 : fds[t->fd].on, t->fd < 0 ? -1 : (long)(fds[t->fd].seat - seats)); }
 #endif

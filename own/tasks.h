@@ -86,8 +86,9 @@ enum { NONE = 0xFFFFFFFF, CLASSES = 24 };
 typedef struct { void *p; uint64_t i; } Todo;
 typedef struct { uint32_t at, len; } Run;
 typedef struct { uint32_t first, last, now, place; } Class;
-typedef struct { V v; uint8_t *base; Page *page; uint32_t top, cycle; int marking; Class k[CLASSES]; size_t live, marked, since, step; Todo *todo; size_t ntodo, mtodo; int resting; uint64_t version, *then; Run *run; size_t nrun, mrun, run0; } Cell;
-static Cell C[NCELLS + 1]; static uint64_t dirty, movedIn, cycles, maxPause;
+typedef struct { V v; uint8_t *base; Page *page; uint32_t top, cycle; int marking; Class k[CLASSES]; size_t live, marked, since, step; Todo *todo; size_t ntodo, mtodo; int resting; uint64_t version, *then; Run *run; size_t nrun, mrun, run0; uint64_t movedIn; uint32_t watchers; } Cell;
+static _Alignas(128) Cell C[NCELLS + 1]; static _Alignas(128) uint64_t dirty; static _Alignas(128) uint64_t cycles; static uint64_t maxPause;
+FNU uint64_t movedIn(void) { uint64_t n = 0; for (int i = 0; i < NCELLS; i++) n += C[i].movedIn; return n; }
 static uint16_t sizeOf[CLASSES]; static uint8_t classOf[2048 / 16 + 1];
 INL int inside1(Cell *c, const void *p) { return (size_t)((const uint8_t *)p - c->base) < SPACE; }
 // The first page of `n` free ones in a row.
@@ -156,7 +157,7 @@ FNU void freeRun(Cell *c, uint32_t p, uint32_t n) {
 }
 // All marks are made: pages without one are free, and the others are gone through again from the first.
 FNU void cycleDone(Cell *c) {
-  uint32_t n = ++c->cycle; c->marking = 0; c->resting = 0; c->live = c->marked; c->since = 0; cycles++;
+  uint32_t n = ++c->cycle; c->marking = 0; c->resting = 0; c->live = c->marked; c->since = 0; COUNTED(cycles, 1);
 #ifdef CHECK
   spoil(c);
 #endif
@@ -184,14 +185,14 @@ FNU V bring(Cell *c, V x) {
     if (inside1(c, (void *)x)) { if (c->marking) shade(c, x); *to = x; return first; }
     Obj *o = (Obj *)x;
     switch (o->tag) {
-      case TEXT: { Bytes *n = cellGet(c, sizeof *n); *n = *B(x); *to = (V)n; movedIn += sizeof *n; if (alwaysAt(n->d)) n->b = 0; else if (!inside1(c, n->d)) { textIn(c, n, B(x)); movedIn += n->size; } else if (c->marking) shadeText(c, n); return first; }
-      case LIST: { Arr *a = (Arr *)x, *n = cellGet(c, sizeof *n); *n = *a; *to = (V)n; movedIn += sizeof *n; if (inside1(c, n->d)) { if (c->marking) shadePlaces(c, n->b); return first; }
+      case TEXT: { Bytes *n = cellGet(c, sizeof *n); *n = *B(x); *to = (V)n; c->movedIn += sizeof *n; if (alwaysAt(n->d)) n->b = 0; else if (!inside1(c, n->d)) { textIn(c, n, B(x)); c->movedIn += n->size; } else if (c->marking) shadeText(c, n); return first; }
+      case LIST: { Arr *a = (Arr *)x, *n = cellGet(c, sizeof *n); *n = *a; *to = (V)n; c->movedIn += sizeof *n; if (inside1(c, n->d)) { if (c->marking) shadePlaces(c, n->b); return first; }
         uint64_t k = room(a->size, a->b ? a->b->cap : 0, a->b && a->d == a->b->d && a->b->used == a->size);
-        VBuf *b = cellGet(c, sizeof *b + 8 * k); b->cap = k; b->used = a->size; n->d = b->d; n->b = b; movedIn += 8 * a->size;
+        VBuf *b = cellGet(c, sizeof *b + 8 * k); b->cap = k; b->used = a->size; n->d = b->d; n->b = b; c->movedIn += 8 * a->size;
         for (uint64_t i = 0; i < a->size; i++) b->d[i] = bring(c, a->d[i]); return first; }
-      case FUN: { Clo *f = (Clo *)x, *n = cellGet(c, sizeof *n + 8 * f->have); *n = *f; *to = (V)n; movedIn += sizeof *n; for (uint32_t i = 0; i < f->have; i++) n->a[i] = bring(c, f->a[i]); return first; }
+      case FUN: { Clo *f = (Clo *)x, *n = cellGet(c, sizeof *n + 8 * f->have); *n = *f; *to = (V)n; c->movedIn += sizeof *n; for (uint32_t i = 0; i < f->have; i++) n->a[i] = bring(c, f->a[i]); return first; }
       case 0xF5: stop("an array was used after it was handed over");
-      default: { size_t s = 8 + 8 * o->n + UP(o->extra); Obj *n = cellGet(c, s); memcpy(n, o, s); *to = (V)n; movedIn += s; if (!n->n) return first;
+      default: { size_t s = 8 + 8 * o->n + UP(o->extra); Obj *n = cellGet(c, s); memcpy(n, o, s); *to = (V)n; c->movedIn += s; if (!n->n) return first;
         for (uint32_t i = 0; i + 1 < n->n; i++) n->f[i] = bring(c, n->f[i]); x = n->f[n->n - 1]; to = &n->f[n->n - 1]; continue; }
     }
   }
@@ -248,6 +249,7 @@ FNU void tidy(void) {
 FNU void *space(size_t n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) stop("no memory"); return p; }
 FNU void cellsBegin(void) {
   if (!NCELLS) return;
+  if (NCELLS > 64) stop("more than 64 cells");
   int k = 0; for (int s = 16; k < CLASSES; k++) { sizeOf[k] = s; s += s < 128 ? 16 : s < 256 ? 32 : s < 512 ? 64 : s < 1024 ? 128 : 256; }
   for (int i = 0, q = 0; i <= 2048 / 16; i++) { while (sizeOf[q] < 16 * i) q++; classOf[i] = q; }
   cellsSize = SPACE * NCELLS; cells0 = space(cellsSize);
@@ -336,8 +338,8 @@ FNU void gone(Task *t) { if (!t->behind) exit(0); /* `main` is the oldest. */ le
 #define started(t) later(t, GO)
 #define later0(t) later(t, GO)
 #define over(t) gone(t)
-#define LOCK
-#define UNLOCK
+#define LOCK(g)
+#define UNLOCK(g)
 #define SEEN(mask) 0
 INL void park(Task *t, int pc, uint64_t deadline) { t->pc = pc; t->deadline = deadline; if (deadline < bound) bound = deadline; }
 INL void parkFd(Task *t, int fd, int want) { t->fd = fd; fds[fd].who = t; fds[fd].want = want; }
@@ -360,7 +362,7 @@ INL void resume(Task *t, int why) {
 }
 #ifdef COUNT
 #include <signal.h>
-static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times (at most %lu us), tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, unasked, movedIn, cycles, maxPause / 1000, tasks, loops); }
+static uint64_t loops; static void tell(int x) { (void)x; fprintf(stderr, "blocks %lu, bytes kept %lu, turns %lu, chunks %lu, copied places %lu, copied of cells unasked %lu, moved into cells %lu, gone through %lu times (at most %lu us), tasks %lu, waits of epoll %lu\n", blocks, kept_bytes, turns_all, chunks, copies, unasked, movedIn(), cycles, maxPause / 1000, tasks, loops); }
 #endif
 FNU void loop(void) {
 #ifdef COUNT

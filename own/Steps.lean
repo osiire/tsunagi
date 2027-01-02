@@ -73,6 +73,8 @@ structure World where
   /-- Whether arrays change in their place in this cell. -/
   inPlace : Nat → Bool
   queues : List RawQueue := []
+  /-- Which cells are used together, so that one lock is enough for each function. -/
+  groups : Array Nat := #[]
   slots : List (Nat × String × Bool) := []
   out : String := ""
   /-- Who calls a part: the part and the node. The number is what the task remembers. -/
@@ -136,6 +138,14 @@ def setCells (f : FnOf) (from_ : String) : M Unit := do
   w "if (changed) news(changed); "
 /-- Cells are looked at and changed while nobody else can. -/
 def FnOf.held (f : FnOf) (s : String) : String := if f.reads.isEmpty && f.writes.isEmpty then "" else s
+/-- Cells that some function uses together get the same number. So a function needs one lock, and nobody can wait for another in a circle. -/
+def groupsOf (cells : Nat) (fns : List FnOf) : Array Nat := Id.run do
+  let mut g := (List.range cells).toArray
+  for f in fns do if let c :: l := f.reads ++ f.writes then
+    for d in l do
+      let (a, b) := (g[c]!, g[d]!); let (a, b) := (min a b, max a b)
+      g := g.map fun x => if x == b then a else x
+  return g
 def callFn (f : FnOf) (needs : List String) : String :=
   let l := needs.map (s!"a_{·}") ++ (f.reads ++ f.writes).map (s!"C[{·}].v")
   if l.isEmpty then s!"{Write.fnName f.lean}()" else s!"w{Write.fnName f.lean}((V[])\{{", ".intercalate l}})"
@@ -169,14 +179,15 @@ def op (n : Node) : M Unit := do
   if let some f := st.fns.lookup fname then
     let fneeds := f.sig.needs.map (·.1)
     let outs := f.sig.outs.map (·.1)
-    w ("{ uint64_t changed = 0; (void)changed; " ++ f.held "LOCK; ")
+    let g := ((f.reads ++ f.writes).head?.bind (st.groups[·]?)).getD 0
+    w ("{ uint64_t changed = 0; (void)changed; " ++ f.held s!"LOCK({g}); ")
     let out := if (f.reads ++ f.writes).any st.inPlace then "apart" else ""
     match f.manner with
-    | .plain => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(r, 0)); {f.held "UNLOCK; "}"; results n outs "x"
-    | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V y = {out}(FIELD(r, 0)); {f.held "UNLOCK; "}if"; w " (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
+    | .plain => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(r, 0)); {f.held s!"UNLOCK({g}); "}"; results n outs "x"
+    | .within _ => w s!"V r = {callFn f fneeds}; "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V y = {out}(FIELD(r, 0)); {f.held s!"UNLOCK({g}); "}if"; w " (TAG(y)) { "; go n "tooLong"; w "} V x = FIELD(y, 0); "; results n (outs.filter (· != "tooLong")) "x"
     | .waits by_ =>
       let fneeds := fneeds.filter (· != "deadline")
-      w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); UNLOCK; "; results n (outs.filter (· != "late")) "x"; w s!"}\nuint64_t seen = SEEN({bits (f.reads ++ f.writes)}ull); (void)seen; UNLOCK; "
+      w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); UNLOCK({g}); "; results n (outs.filter (· != "late")) "x"; w s!"}\nuint64_t seen = SEEN({bits (f.reads ++ f.writes)}ull); (void)seen; UNLOCK({g}); "
       if reads then w "if (readyNow(a_conn.fd, 1)) { "; go n "ready"; w "} "
       if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
       if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
@@ -317,7 +328,7 @@ struct Task \{\n  Task *next, *before, *behind; Block *own; uint64_t deadline, m
 static void run(Task *t, int why) \{\n  switch (t->pc) \{\n  case 0: goto {label (.node e) m};\n{s.resumes}  default: __builtin_unreachable(); }
 {code}
 over: over(t);\n}
-int main(int argc, char **argv) \{ given = argv + 1; ngiven = argc - 1; begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := Write.fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later0(fresh()); loop(); }\n"
+int main(int argc, char **argv) \{ given = argv + 1; ngiven = argc - 1; {String.join (s.groups.toList.zipIdx.map fun (g, i) => s!"groupOf[{i}] = {g}; ")}begin(); cellsBegin(); {String.join (cells.zipIdx.map fun ((_, l), i) => let f := Write.fnName (l.toName ++ `init); s!"\{ void *o = stay(); V v = ARITY_{f} ? pap(w{f}, ARITY_{f}, 0, (V[])\{0}) : w{f}(0); leave(o); C[{i}].v = bring(&C[{i}], {s.into .anonymous i}(v)); } ")}later0(fresh()); loop(); }\n"
 
 def isFn : Name → Bool | .str _ "tsuFn" => true | _ => false
 /-- Writes the file again, with the number of its line around each part of a function. Nothing else changes, so what the decision says of it holds for the program. -/
@@ -368,6 +379,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       let some (_, s) := all.find? fun (x, s) => x == n.op && (s.apply (showTy names) n.args Γ).isOk | throwError "{b.name}: {n.op}?"
       return ({ part := k, i, n, sig := s, Γ } : Node)
     return ({ b, nodes, entry := goalOf b b.entry } : Body).flow
+  if cells.length > 64 then throwError "more than 64 cells"
   let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six, ``ipSix, ``ipHigh, ``ipLow, ``ipZone, ``portOf]
   let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
   let owners : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length + f.reads.length; (f.lean, f.writes.zipIdx.map fun (c, j) => (k + j, c))
@@ -405,7 +417,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       if source != "" then marked source "Marked.lean"
       throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
   Write.writeAll roots file worded (cells := owners) (judge := judge) (threads := if p.bodies.any (·.nodes.any (·.op.endsWith ".spawn")) then p.threads else 1) fun strings into inPlace => do
-    match (write' bodies fns cells).run { bodies, fns, cells, queues := p.names.queues, strings, into, inPlace } with
+    match (write' bodies fns cells).run { bodies, fns, cells, groups := groupsOf cells.length (fns.map (·.2)), queues := p.names.queues, strings, into, inPlace } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"
 end Own
