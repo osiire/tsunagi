@@ -23,11 +23,6 @@ INL int always(V x) { uint8_t *p = (uint8_t *)x; return (size_t)(p - forever0) <
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #define futex(p, op, v) syscall(SYS_futex, p, op | FUTEX_PRIVATE_FLAG, v, 0, 0, 0)
-#ifdef SHAKE
-static void shake(void);
-#else
-#define shake()
-#endif
 FNU __attribute__((noinline)) void lockSlow(int *l) {
   for (int i = 0; i < 100; i++) { __builtin_ia32_pause(); int z = 0; if (!__atomic_load_n(l, __ATOMIC_RELAXED) && __atomic_compare_exchange_n(l, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return; }
   while (__atomic_exchange_n(l, 2, __ATOMIC_ACQUIRE)) futex(l, FUTEX_WAIT, 2);
@@ -40,7 +35,6 @@ INL void unlockAt(int *l) { if (__atomic_exchange_n(l, 0, __ATOMIC_RELEASE) == 2
 #define unlockAt(l) ((void)0)
 #define QUIT(n) exit(n)
 #endif
-#define UP(n) (((n) + 7) & ~(size_t)7)
 FNU size_t measure(V x) {
   size_t all = 0;
   for (;;) {
@@ -256,86 +250,16 @@ FNU void cellsBegin(void) {
   for (int i = 0; i < NCELLS; i++) { Cell *c = &C[i]; c->base = cells0 + i * SPACE; c->page = space(SPACE / PAGE * sizeof(Page)); c->cycle = 1; for (int j = 0; j < CLASSES; j++) c->k[j] = (Class){ NONE, NONE, NONE, 0 }; }
 }
 
-/* What is open. Epoll is asked once for each, and only tells changes. So we know what is ready without asking Linux again. */
-typedef struct Seat Seat;
-enum { R = 1, W = 2, HUP = 4, NEW = 8 };   // and above them how often Epoll has told something
-#if THREADS > 1
-// A line of its own for each, as their neighbours may be of other threads.
-typedef struct { _Alignas(64) Task *who; Seat *seat; uint32_t ev; uint8_t want, on, maybe; } Fd;
-#else
-typedef struct { Task *who; uint32_t ev; uint8_t want, on, maybe; } Fd;
-#endif
-static Fd *fds; static uint32_t nfds; static OWN int ep; static OWN uint64_t lastNow;
-// Nothing came: it is not ready any more, unless Epoll has told something since we looked.
-#if THREADS > 1
-INL void dry(Fd *f, uint32_t seen, uint32_t bit) { shake(); shake(); shake(); __atomic_compare_exchange_n(&f->ev, &seen, seen & ~bit, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); }
-INL void told(Fd *f, uint32_t bits) { uint32_t o = LOOK(f->ev); while (!__atomic_compare_exchange_n(&f->ev, &o, (o | bits) + NEW, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)); }
-#else
-INL void dry(Fd *f, uint32_t seen, uint32_t bit) { f->ev &= ~bit; }
-INL void told(Fd *f, uint32_t bits) { f->ev |= bits; }
-#endif
-INL uint32_t bitsOf(uint32_t e) { return (e & (EPOLLRDHUP | EPOLLHUP | EPOLLERR) ? HUP | R : 0) | (e & EPOLLIN ? R : 0) | (e & (EPOLLOUT | EPOLLHUP | EPOLLERR) ? W : 0); }
-INL uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return lastNow = t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
-INL uint64_t clockMs(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
-INL int opened(int fd) {
-  if (fd >= 0) { if ((uint32_t)fd >= nfds) stop("too many open files"); TELL(fds[fd].on, 0); TELL(fds[fd].ev, 0); TELL(fds[fd].maybe, 0);
-#if THREADS == 1
-    fds[fd].who = 0;
-#endif
-  } return fd; }
-static const Bytes none_ = { TEXT, 0, 0, (uint8_t *)"", 0 };
-INL int passing(int e) { return e == EAGAIN || e == EINTR; }
-INL int isReady(int fd, int want) { Fd *f = &fds[fd]; return LOOK(f->on) && LOOK(f->ev) & want; }
-// Nothing to get there, as we know without asking.
-INL int isDry(int fd) { return LOOK(fds[fd].on) && !(LOOK(fds[fd].ev) & R); }
-// `maybe`: we took as much as we asked for, and do not know whether there is more. Who waits is to be told only of what is there, so Linux is asked then.
-INL int readyNow(int fd, int want) {
-  Fd *f = &fds[fd]; if (!isReady(fd, want)) return 0; if (!(want & R) || !LOOK(f->maybe)) return 1;
-  uint32_t seen = LOOK(f->ev); struct pollfd p = { fd, POLLIN | POLLRDHUP, 0 }; if (poll(&p, 1, 0) == 0) dry(f, seen, R); TELL(f->maybe, 0); return isReady(fd, want);
-}
-INL int acceptOne(int fd) { uint32_t seen = LOOK(fds[fd].ev); int c = accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC); if (c >= 0) TELL(fds[fd].maybe, 1); else if (errno == EAGAIN) dry(&fds[fd], seen, R); return c; }
 // 0, or the error. EPERM is a file: always ready.
 #if THREADS > 1
 static int watch(int fd);
 #else
 INL int watch(int fd) { Fd *f = &fds[fd]; if (f->on) return 0; struct epoll_event e = { .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, .data.fd = fd }; if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e)) return errno; f->on = 1; return 0; }
 #endif
-// A piece: 0 data, 1 the end, 2 nothing yet, 3 an error.
-INL int pull(int fd, V most, V *data, int *e) {
-  Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); if (LOOK(f->on) && !(seen & R)) return 2;
-  uint64_t n = SAT(most); n = n > 65536 ? 65536 : n ? n : 1; Buf *b = buffer(n); ssize_t k = recv(fd, b->d, n, 0);
-  if (k < 0) { *e = errno; here.at = (uint8_t *)b; if (passing(*e)) { if (*e == EAGAIN) dry(f, seen, R); return 2; } return 3; }
-  // Less than asked for: there was no more. Epoll tells if something comes.
-  if ((uint64_t)k < n && !(seen & HUP)) dry(f, seen, R); else TELL(f->maybe, 1);
-  here.at = b->d + UP(k); b->cap = UP(k); b->used = k; if (!k) return 1; *data = view(b->d, k, b); return 0;
-}
-// 0 all, 1 a part, 2 an error. What is left is in the handle.
-INL int push(H *h, V data, uint64_t from, int *e) {
-  Fd *f = &fds[h->fd]; uint32_t seen = LOOK(f->ev); uint64_t s = B(data)->size;
-  if (LOOK(f->on) && !(seen & W) && from) { h->rest = data; h->from = from; return 1; }
-  ssize_t n = send(h->fd, B(data)->d + from, s - from, MSG_NOSIGNAL);
-  if (n < 0) { *e = errno; if (!passing(*e)) return 2; n = 0; if (*e == EAGAIN) dry(f, seen, W); }
-  if (from + n >= s) { h->rest = E; h->from = 0; return 0; }
-  h->rest = data; h->from = from + n; return 1;
-}
-// For operations that are made from what `perform` says: a handle as Lean has it, and single calls. They may say EAGAIN without asking Linux, if that is known.
+// A handle as Lean has it.
+static const Bytes none_ = { TEXT, 0, 0, (uint8_t *)"", 0 };
 INL V handle(const H *h) { V o = ctor(0, 3, 8, (V[]){ h->from || h->rest != E ? h->rest : (V)&none_, N(h->from), N(0) }); SCALAR(uint32_t, o, 3, 0) = h->fd; SCALAR(uint32_t, o, 3, 4) = 0; return o; }
 INL H handleOf(V o) { return (H){ .fd = SCALAR(uint32_t, o, 3, 0), .rest = FIELD(o, 0), .val = E, .from = U(FIELD(o, 1)) }; }
-INL V ok(V x) { return ctor(1, 1, 0, (V[]){ x }); }
-INL V fails(int e) { return ctor(0, 1, 0, (V[]){ N(e) }); }
-INL V p_Tsunagi_Linux_Sys_send(uint32_t fd, V data, uint64_t sent, V w) {
-  Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); uint64_t s = B(data)->size; if (sent > s) sent = s;
-  if (sent && LOOK(f->on) && !(seen & W)) return fails(EAGAIN);
-  ssize_t n = send(fd, B(data)->d + sent, s - sent, MSG_NOSIGNAL); if (n >= 0) return ok(N(n)); int e = errno; if (e == EAGAIN) dry(f, seen, W); return fails(e);
-}
-INL V p_Tsunagi_Linux_Sys_recv(uint32_t fd, uint32_t most, V w) { V d = E; int e = 0; switch (pull(fd, N(most), &d, &e)) { case 0: return ok(d); case 1: return ok((V)&none_); case 2: return fails(e ? e : EAGAIN); default: return fails(e); } }
-INL void shut(int fd) {
-#if THREADS == 1
-  fds[fd].who = 0;
-#endif
-  TELL(fds[fd].on, 0); close(fd); }
-
-#include "files.h"
 #include "inbox.h"
 #if THREADS > 1
 #include "threads.h"
@@ -403,8 +327,6 @@ FNU void loop(void) {
 }
 #endif
 // What the program was called with. 0 if it is not text.
-static char **given; static int ngiven;
-FNU int wordsGiven(V *l) { *l = N(0); for (int i = ngiven; i-- > 0;) { uint64_t n = strlen(given[i]); Buf *b = buffer(n); memcpy(b->d, given[i], n); b->used = n; V x = view(b->d, n, b); if (!p_ByteArray_validateUTF8(x)) return 0; *l = ctor(1, 2, 0, (V[]){x, *l}); } return 1; }
 FNU void begin(void) {
   struct rlimit r; getrlimit(RLIMIT_NOFILE, &r); nfds = r.rlim_cur > 1 << 20 ? 1 << 20 : r.rlim_cur;
   fds = mmap(0, nfds * sizeof *fds, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); ep = epoll_create1(EPOLL_CLOEXEC); if (fds == MAP_FAILED || ep < 0) stop("epoll");

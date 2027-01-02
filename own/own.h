@@ -108,8 +108,6 @@ FNU V app(V g, uint32_t n, const V *a) {
 INL V view(uint8_t *d, uint64_t n, Buf *b) { Bytes *o = get(sizeof *o); o->tag = TEXT; o->size = n; o->d = d; o->b = b; return (V)o; }
 FNU Buf *buffer(uint64_t cap) { Buf *b = get(sizeof *b + cap); b->cap = cap; b->used = 0; return b; }
 #include "num.h"
-// Single calls to Linux, in `tasks.h`.
-static V p_Tsunagi_Linux_Sys_send(uint32_t fd, V data, uint64_t sent, V w), p_Tsunagi_Linux_Sys_recv(uint32_t fd, uint32_t most, V w);
 INL uint32_t p_UInt32_add(uint32_t a, uint32_t b) { return a + b; }
 INL uint32_t p_UInt32_sub(uint32_t a, uint32_t b) { return a - b; }
 INL uint8_t p_UInt32_decLt(uint32_t a, uint32_t b) { return a < b; }
@@ -123,6 +121,7 @@ INL uint8_t p_UInt32_decLe(uint32_t a, uint32_t b) { return a <= b; }
 INL uint32_t p_UInt32_ofBitVec(V a) { return (uint32_t)U(a); }
 INL V p_UInt32_toNat(uint32_t a) { return N(a); }
 INL uint8_t p_UInt8_decEq(uint8_t a, uint8_t b) { return a == b; }
+INL uint8_t p_UInt16_decEq(uint16_t a, uint16_t b) { return a == b; }
 INL uint8_t p_UInt8_decLe(uint8_t a, uint8_t b) { return a <= b; }
 INL uint8_t p_UInt8_land(uint8_t a, uint8_t b) { return a & b; }
 INL V p_UInt8_toNat(uint8_t a) { return N(a); }
@@ -183,6 +182,8 @@ INL int putChar(uint8_t *p, uint32_t c) {
   p[0] = 0xF0 | c >> 18; p[1] = 0x80 | (c >> 12 & 63); p[2] = 0x80 | (c >> 6 & 63); p[3] = 0x80 | (c & 63); return 4;
 }
 INL V p_String_push(V s, uint32_t c) { uint8_t d[4]; int n = putChar(d, c); return behind(B(s), d, n); }
+INL uint8_t p_String_Internal_isEmpty(V s) { return !B(s)->size; }
+FNU V p_String_Internal_foldl(V f, V x, V s) { Bytes *b = B(s); int n; for (uint64_t i = 0; i < b->size; i += n) { uint32_t c = charAt(b->d + i, &n); x = app(f, 2, (V[]){ x, N(c) }); } return x; }
 INL uint32_t p_String_decodeChar(V s, V i, V h) { int n; return charAt(B(s)->d + U(i), &n); }
 // A place that is inside, and where a character begins.
 INL int inside(V s, V i) { return U(i) < B(s)->size && (B(s)->d[U(i)] & 0xC0) != 0x80; }
@@ -244,6 +245,8 @@ INL uint64_t p_UInt64_ofNat(V a) { return LOW(a); }
 INL uint8_t p_UInt8_ofNat(V a) { return (uint8_t)LOW(a); }
 INL V p_UInt16_toNat(uint16_t a) { return N(a); }
 INL V p_UInt64_toNat(uint64_t a) { return big(a); }
+INL uint16_t p_UInt16_ofNat(V a) { return (uint16_t)LOW(a); }
+INL uint16_t p_UInt32_toUInt16(uint32_t a) { return (uint16_t)a; }
 INL uint8_t p_UInt32_toUInt8(uint32_t a) { return (uint8_t)a; }
 INL uint8_t p_UInt64_toUInt8(uint64_t a) { return (uint8_t)a; }
 INL uint32_t p_UInt8_toUInt32(uint8_t a) { return a; }
@@ -329,3 +332,4 @@ FNU V copyOf(V x) {
 FNU V copyMeant(V x) { asked++; x = copyOf(x); asked--; return x; }
 #define p_Tsunagi_copy(t, x) copyMeant(x)
 #define p_Tsunagi_copy__redArg(x) copyMeant(x)
+#include "calls.h"

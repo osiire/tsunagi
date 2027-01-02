@@ -11,9 +11,11 @@ Makes C of a `tsu` program, with a runtime of its own in place of the one of Lea
 | `own.h` | Memory, texts, arrays, numbers |
 | `tasks.h` | Tasks, the event loop, time limits, what a task keeps while it waits. The memory of cells: what is still of use gets a mark, a little after each task |
 | `threads.h` | The same with several threads, for a program that spawns something and does not say `tsu threads 1` |
-| `files.h` | Files, signals, `bindTo`, and what the program uses |
+| `calls.h` | The single calls to Linux. They are those of `Tsunagi/Linux/sys.c` itself; here is only what is known without asking, and which numbers are new |
+| `lean/lean.h` | In place of the one of Lean: the few things that `sys.c` needs, for the values of `own.h` |
+| `Straight.lean` | All operations as `perform` has them, with the calls where they stand, and the proofs that they are the same |
 | `inbox.h` | Inboxes: `tsu queue`, with one thread and with several |
-| `OwnStd.lean` | Small functions of Lean that the steps need |
+| `OwnStd.lean` | Two small functions of Lean that the steps need |
 | `Owners.lean` | The first trial of `Give.lean`, for counting only |
 
 The rest are programs to try it with, tests that compare with the same program made by Lean, and measurements. `step.sh NAME MODULE` makes a program, `pair.sh`, `try.sh`, `gzcheck.sh` and `cells.sh` compare. `rands.sh FROM TO` compares functions that `rand.py` makes at random, and seed 0 is `OwnNest.lean`, with one example for each mistake that we could think of. `cellbroken.py` breaks the memory of cells on purpose and `randbroken.py` the decision of `Give.lean`, to see that the tests find it. They run in `~/.cache/tsunagi-ownership/spike`, a copy of this directory, and `lakefile.toml` has the path of the library on one computer.
@@ -32,11 +34,14 @@ What was read out of an array may be changed in its place if the array is not lo
 
 ## Operations out of `perform`
 
-With `STRAIGHT=1`, `send`, `sendRest` and `receive` are not written by hand in `Steps.lean`. `Straight.lean` takes what `perform` says, which `perform_safe` is about, works it out to straight code with each call where it stands, and proves that it is the same (`sendStraight_same`). That code becomes C like every other function. What is left to believe is the C of each single call (`p_Tsunagi_Linux_Sys_send` in `tasks.h`) and the way from Lean to C.
+No operation is written by hand. `Straight.lean` takes what `perform` says, which `perform_safe` is about, works it out to straight code with each call where it stands, and proves that it is the same (`Acts.a0_same` and so on, for 140 of the 184 entries of `acts`). What goes round, such as reading to the end of a file, is written once more there, with a proof by induction. That code becomes C like every other function. This is done once, when the library is built (about 15 seconds), and not for each program. The other 44 entries wait or end the task (`waitRead`, `waitWrite`, `waitEither`, `sleepUntil`, `finish`, `exit`), and that is the runtime.
 
-- A call may say EAGAIN without asking Linux, if epoll has told that nothing can be done. That answer is in the table.
-- `StraightAll.lean` tries all 116 operations: 83 come out, all of TLS among them. 31 have loops or open a folder on the way, and two wait.
-- `straight.sh` makes the programs like this (`x-*.c`), `viaspeed.sh` compares the speed, and `slow.sh` has readers so slow that Linux takes only a part.
+- Each call is the C of `Tsunagi/Linux/sys.c`, as it is for Lean, so the comparison with the kernel is about it too. What is left to believe is `lean/lean.h`, `calls.h`, the generator and the runtime.
+- A call may say EAGAIN without asking Linux, if Epoll has told that nothing can be done. That answer is in the table.
+- `AxAll.lean` counts the proofs and says which axioms they use.
+- `allc.sh` makes the large programs. `tools.sh` and `toolsrun.sh` make seven small ones and run `tests/tools.py` with them: files, directories, other programs, pipes, UDP, the terminal. In all programs together, 81 of the 140 have run. TLS is proved like the others, but there is no C for its calls yet.
+- `slow.sh` has readers so slow that Linux takes only a part, and sends more at once than one call takes. `callbroken.sh` breaks `calls.h` on purpose, `realbroken.py` breaks `sys.c`.
+- `viaspeed.sh` and `storespeed.sh` compare the speed with a folder `r12` that has the last version with operations written by hand.
 
 ## Locks of the cells
 
@@ -67,4 +72,4 @@ Cells that some function uses together are a group, and each group has one lock.
 - Numbers have any size (`num.h`). One from 2^62 on is bytes, like a text, and is calculated with the GMP that Lean has; `cc` is gcc with that. A number that no memory can hold stops the program. `nums.sh` compares calculations with Lean, `numbroken.py` and `keepbroken.py` make mistakes on purpose.
 - After a turn that needed more than 8 MB a thread gives back what is above its first megabyte.
 
-Missing: TLS, other operations with files and most other operations, and floats. The memory of a cell is used again, but never given back to Linux.
+Missing: TLS, and floats. The memory of a cell is used again, but never given back to Linux.

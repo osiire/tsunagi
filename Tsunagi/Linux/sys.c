@@ -549,6 +549,9 @@ lean_obj_res tsunagi_linux_watch_dir(uint32_t fd, uint32_t dir) {
   return number(inotify_add_watch(fd, name, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO));
 }
 
+// Another runtime has threads of its own, and takes only the calls above (`own/lean/lean.h`).
+#ifndef TSUNAGI_CALLS_ONLY
+
 // Threads. Jobs and letters are Lean values that nobody changes. `lean_mark_mt` makes Lean count with atomic instructions who uses
 // them, from before the moment at which another thread can see them.
 void lean_initialize_thread(void);
@@ -1131,3 +1134,4 @@ TLS(end, (b_lean_obj_arg a), (a))
 TLS(take, (b_lean_obj_arg a), (a))
 TLS(read, (b_lean_obj_arg a), (a))
 TLS(write, (b_lean_obj_arg a, b_lean_obj_arg b), (a, b))
+#endif

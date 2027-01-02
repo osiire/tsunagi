@@ -1,3 +1,3 @@
 #!/bin/sh
 # gcc with GMP, which the numbers need. It is the one that Lean has.
-exec gcc "$@" -L"$HOME/projs/tsunagi-ownership/.toolchain/lean-4.37.1-linux/lib" -l:libgmp.a
+exec gcc "$@" -I"$HOME/.cache/tsunagi-ownership/spike" -I"$HOME/projs/tsunagi-ownership/Tsunagi/Linux" -L"$HOME/projs/tsunagi-ownership/.toolchain/lean-4.37.1-linux/lib" -l:libgmp.a

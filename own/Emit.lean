@@ -89,7 +89,7 @@ def plainOf (n : Name) : CoreM (Array Bool × Bool) := do
   return (l, ← one t)
 
 /-- What `own.h` has itself. -/
-def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.reprFast, ``Nat.repr].contains n || Give.isCopy n
+def bottom (n : Name) : CoreM Bool := return isExtern (← getEnv) n || [``Nat.reprFast, ``Nat.repr, `Tsunagi.Linux.Sys.arguments].contains n || Give.isCopy n
 
 def cType (e : Expr) : String := match e with
   | ImpureType.uint8 => "uint8_t" | ImpureType.uint16 => "uint16_t" | ImpureType.uint32 => "uint32_t" | ImpureType.uint64 => "uint64_t"
@@ -259,6 +259,11 @@ def plainsOf (decls : Array (Decl .impure)) (prims : Array Name) : CoreM (Std.Ha
   let mut m := {}
   for n in decls.map (·.name) ++ prims do m := m.insert n (← plainOf n)
   return m
+/-- The same for a function at the bottom, whose types are those of Lean. -/
+def cOf (e : Expr) : String := match e with
+  | .const ``Bool _ | .const ``UInt8 _ => "uint8_t" | .const ``UInt16 _ => "uint16_t" | .const ``UInt32 _ | .const ``Char _ => "uint32_t" | .const ``UInt64 _ => "uint64_t" | .const ``USize _ => "size_t" | _ => cType e
+/-- What a function gives, as a word. -/
+def give (type call : String) : String := match type with | "V" => call | "uint64_t" | "size_t" => s!"box64({call})" | _ => s!"N({call})"
 /-- `worded`: these take and give words, so that what is written by hand can call them. `rest`: what comes after the functions. `own`: with changes in their place. -/
 def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name := []) (rest : Array String → (Name → Nat → String) → (Nat → Bool) → CoreM (Array String × String) := fun s _ _ => return (s, "")) (own : Bool := true) (cells : Give.Cells := []) (judge : Give.G → CoreM Unit := fun _ => pure ()) (threads : Nat := 1) : CoreM Unit := do
   let (decls, prims) ← gather roots
@@ -289,10 +294,24 @@ def writeAll (roots : List Name) (file : System.FilePath) (worded : List Name :=
   let (all, rest) ← rest st.strings (fun n j => (into[(n, j)]?).getD "") (fun c => !((g.cells[c]?).getD []).isEmpty)
   st := { st with strings := all }
   let mut wraps := ""
+  -- The calls to Linux, by their names in C. They get one input more, which says only what comes after what.
+  for n in prims do
+    let c := (getExternNameFor (← getEnv) `c n).getD ""
+    let linux := c.startsWith "tsunagi_linux_" || c == "lean_io_mono_ms_now" || c == "lean_io_getenv"
+    unless linux || st.papped.contains n do continue
+    if c.startsWith "tsunagi_linux_tls_" then throwError "{n}: there is no TLS yet"
+    let t ← CompilerM.run (toDecl n)
+    let types := t.params.toList.map fun p => cOf p.type
+    let i := types.length - 1
+    -- As a value: it takes what it gets out of its boxes.
+    if st.papped.contains n then
+      let un := types.zipIdx.map fun (t, k) => match t with | "V" => s!"a[{k}]" | "uint64_t" | "size_t" => s!"unbox64(a[{k}])" | t => s!"({t})(a[{k}] >> 1)"
+      wraps := wraps ++ s!"enum \{ ARITY_{fnName n} = {types.length} };\nstatic V w{fnName n}(const V *a) \{ return {give (cOf t.type) s!"{simple n}({", ".intercalate un})"}; }\n"
+    if linux then
+      protos := protos ++ s!"INL V {simple n}({", ".intercalate (types.zipIdx.map fun (t, k) => s!"{t} x{k}")}) \{ return (V){c}({", ".intercalate ((types.take i).zipIdx.map fun (t, k) => if t == "V" then s!"O(x{k})" else s!"x{k}")}); }\n"
   for n in st.papped do
     let some d := decls.find? (·.name == n) | do
-      -- One of those at the bottom.
-      wraps := wraps ++ s!"PRIM_{simple n}\n"; continue
+      continue -- One of those at the bottom. It has its own already.
     let wants := ((g.info[n]?).getD {}).want
     let mut un : List String := []
     for (p, i) in d.params.zipIdx do

@@ -1,7 +1,7 @@
 """Breaks what has to do with threads, in one place at a time. Does thr.py see it, or the checks in the program? Three at a time, each on cores of its own."""
 import os, re, subprocess, sys, queue
 from concurrent.futures import ThreadPoolExecutor
-c=open('thr1.c').read(); h=open('tasks.h').read(); o=open('own.h').read(); t=open('threads.h').read(); x=open('inbox.h').read(); act=open('act.c').read(); BOX=x
+c=open('thr1.c').read(); h=open('calls.h').read()+'\0'+open('tasks.h').read(); o=open('own.h').read(); t=open('threads.h').read(); x=open('inbox.h').read(); act=open('act.c').read(); BOX=x
 def one(s,a,b,n=-1):
     assert a in s,a; return s.replace(a,b,n)
 cases=[('as it is',c,h,o,t),
@@ -60,7 +60,7 @@ def storms(d): i=int(re.match(r'mut(\d+)p',d).group(1)); return STORM.get(i,'hea
 def run(i):
     name,c1,h1,o1,t1,x1=(*cases[i],BOX)[:6]; p,(a,b)=free.get(); d=f"mut{i}p{p}"; os.makedirs(d,exist_ok=True); ACT[d]=name.startswith('ACTORS')
     try:
-        for f,x in (('files.h',open('files.h').read()),('tasks.h',h1),('own.h',o1),('threads.h',t1),('inbox.h',x1),('num.h',open('num.h').read()),('c.c',c1)): open(f'{d}/{f}','w').write(x)
+        for f,x in (('calls.h',h1.split('\0')[0]),('tasks.h',h1.split('\0')[1]),('own.h',o1),('threads.h',t1),('inbox.h',x1),('num.h',open('num.h').read()),('c.c',c1)): open(f'{d}/{f}','w').write(x)
         with ThreadPoolExecutor(2) as e:
             said=[e.submit(try_,d,'plain',['-O2','-DCHECK','-DSHAKE=6','-DSLACK=2000','-DMARKS=30'],p,a),e.submit(try_,d,'tsan',['-O1','-g','-DCHECK','-DSHAKE=50','-DSLACK=4000','-DMARKS=60','-fsanitize=thread'],p+3,b)]
             return name,'; '.join(x.result() for x in said)
