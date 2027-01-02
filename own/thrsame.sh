@@ -1,5 +1,5 @@
 # HTTP and the program with cells, with four threads: the same as today's. 1 CASES LINES
-cd ~/.cache/tsunagi-ownership/spike && mkdir -p thr; G="gcc -fno-strict-aliasing -w -I. -pthread -DTHREADS=4"
+cd ~/.cache/tsunagi-ownership/spike && mkdir -p thr; G="./cc -fno-strict-aliasing -w -I. -pthread -DTHREADS=4"
 for p in 94 95; do sed "s/N(18391ull)/N(183${p}ull)/" http.c > thr/h$p.c; done; for p in 96 97; do sed "s/N(18392ull)/N(183${p}ull)/; s/N(18391ull)/N(183${p}ull)/" cell.c > thr/c$p.c; done
 $G -O1 -g -DCHECK -DSHAKE=40 -fsanitize=address,undefined -o thr/h94 thr/h94.c & $G -O1 -g -DCHECK -DSHAKE=200 -fsanitize=thread -o thr/h95 thr/h95.c & $G -O1 -g -DCHECK -DSLACK=0 -DMARKS=2 -DSHAKE=40 -fsanitize=address,undefined -o thr/c96 thr/c96.c & $G -O1 -g -DCHECK -DSLACK=4000 -DMARKS=200 -DSHAKE=200 -fsanitize=thread -o thr/c97 thr/c97.c & wait
 taskset -c 24 .lake/build/bin/httptoday 2>/dev/null & a=$!

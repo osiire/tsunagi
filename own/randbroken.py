@@ -40,7 +40,7 @@ def run(i):
         if os.path.exists(d+'/r.c'): os.remove(d+'/r.c')
         subprocess.run(['lean',d+'/Go.lean'],env=env,capture_output=True)
         if not os.path.exists(d+'/r.c'): return f'{name}: no C for seed {s}'
-        open(d+'/main.c','w').write(open('main.rand.c').read()); subprocess.run(['gcc','-O1','-DCHECK','-fno-strict-aliasing','-w','-I'+d,'-o',d+'/own',d+'/main.c'],check=True)
+        open(d+'/main.c','w').write(open('main.rand.c').read()); subprocess.run(['./cc','-O1','-DCHECK','-fno-strict-aliasing','-w','-I'+d,'-o',d+'/own',d+'/main.c'],check=True)
         p=subprocess.run([d+'/own'],capture_output=True)
         if p.stdout!=open(r+'/a.txt','rb').read(): return f'{name}: FOUND with seed {s} ({"stopped" if p.returncode else "other answers"})'
     return f'{name}: not seen in {len(SEEDS)} seeds'

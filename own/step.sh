@@ -8,4 +8,4 @@ if grep -q 'cells are copied' Go$1.out; then
   printf 'import Steps\nimport Marked\n#eval Own.steps "" "%s.lean" (tell := true)\n' $2 > GoMarked.lean; lake env lean GoMarked.lean 2>&1 | head -40; exit 1
 fi
 head -400 Go$1.out | cut -c1-900
-gcc -O2 -fno-strict-aliasing -Wall -Wno-unused -Wno-comment -Wno-misleading-indentation -o $1-own $1.c 2>&1 | grep -E 'error|warning' | head -20; ls -la $1-own $1.c
+./cc -O2 -fno-strict-aliasing -Wall -Wno-unused -Wno-comment -Wno-misleading-indentation -o $1-own $1.c 2>&1 | grep -E 'error|warning' | head -20; ls -la $1-own $1.c

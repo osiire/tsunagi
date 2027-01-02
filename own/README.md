@@ -56,7 +56,7 @@ Cells that some function uses together are a group, and each group has one lock.
 - `realbroken.py` breaks files and signals on purpose. It does not find a race between two that ask for `usageNow`.
 - `realspeed.sh` and `lineload.c` measure the speed, `memstore.sh` whether memory grows.
 - A cell reserves 64 GB of addresses, so a program with cells does not start under a limit of address space (`ulimit -v`). `realtest.py` takes that limit away from the test of `Store`.
-- **A number from 2^62 on stops the program, also if it comes from outside**: `count=99999999999999999999999` ends `Measured`. It is not for use before that is changed.
+- Numbers have any size (`num.h`). One from 2^62 on is bytes, like a text, and is calculated with the GMP that Lean has; `cc` is gcc with that. A number that no memory can hold stops the program. `nums.sh` compares calculations with Lean, `numbroken.py` and `keepbroken.py` make mistakes on purpose.
 - After a turn that needed more than 8 MB a thread gives back what is above its first megabyte.
 
-Missing: TLS, other operations with files and most other operations, floats, and numbers from 2^62 on, which stop the program. The memory of a cell is used again, but never given back to Linux.
+Missing: TLS, other operations with files and most other operations, and floats. The memory of a cell is used again, but never given back to Linux.

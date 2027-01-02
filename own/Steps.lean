@@ -107,7 +107,7 @@ def go (n : Node) (o : String) (vals : List (String × String) := []) : M Unit :
 def load (n : Node) : M Unit := do
   for (x, t) in n.sig.needs do
     let e ← match n.n.args.lookup x with
-      | some (.nat k) => pure s!"N({k}ull)"
+      | some (.nat k) => pure (Write.natLit k)
       | some (.text s) => textOf s
       | some (.var y) => slot n.part y t
       | none => slot n.part x t
@@ -115,7 +115,7 @@ def load (n : Node) : M Unit := do
 /-- What the task owns while it waits at this node. -/
 def keep (p : Nat) (names : List String) (Γ : Ctx) : M Unit := do
   for x in names do if let some t := Γ.lookup x then
-    if isH t then w s!"holdH(t, &{← slot p x t}); " else if t != .val .nat && t != .val .time then w s!"hold(t, &{← slot p x t}); "
+    if isH t then w s!"holdH(t, &{← slot p x t}); " else w s!"hold(t, &{← slot p x t}); "
   w s!"keep{p}(t); letGo(t); "
 def pc (l : String) : M Nat := do let k := (← get).pcs + 1; modify fun t => { t with pcs := k, resumes := t.resumes ++ s!"case {k}: goto {l};\n" }; return k
 
@@ -161,7 +161,7 @@ def op (n : Node) : M Unit := do
     w s!"if (!readyNow(a_conn.fd, {want})) \{ int e = watch(a_conn.fd); if (e && e != EPERM) \{ "; go n "err" err; w "}\n if (!e) { "
     keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
     let k ← pc s!"r{n.part}_{n.i}"
-    w s!"park(t, {k}, U(f_Own_msOf(a_deadline))); parkFd(t, a_conn.fd, {want}); return;\n r{n.part}_{n.i}: "; load n; w "if (why == LATE) { why = READY; "; go n "timeout"; w "} } }\n"; go n "ready"
+    w s!"park(t, {k}, SAT(f_Own_msOf(a_deadline))); parkFd(t, a_conn.fd, {want}); return;\n r{n.part}_{n.i}: "; load n; w "if (why == LATE) { why = READY; "; go n "timeout"; w "} } }\n"; go n "ready"
   -- A part.
   if let some p ← part? name then
     let b := st.bodies[p]!
@@ -189,11 +189,11 @@ def op (n : Node) : M Unit := do
       let fneeds := fneeds.filter (· != "deadline")
       w s!"V r = {callFn f fneeds}; V y = FIELD(r, 0); if (TAG(y)) \{ "; setCells f "FIELD(FIELD(r, 1), 0)"; w s!"settle(); V x = {out}(FIELD(y, 0)); UNLOCK({g}); "; results n (outs.filter (· != "late")) "x"; w s!"}\nuint64_t seen = SEEN({bits (f.reads ++ f.writes)}ull); (void)seen; UNLOCK({g}); "
       if reads then w "if (readyNow(a_conn.fd, 1)) { "; go n "ready"; w "} "
-      if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      if by_ then w "if (why == LATE || SAT(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
       if reads then w "{ int e = watch(a_conn.fd); if (e && e != EPERM) { "; go n "err" err; w "} if (e) { "; go n "ready"; w "} }\n"
       keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
       let k ← pc (label (.node n.i) n.part)
-      w s!"park(t, {k}, {if by_ then "U(f_Own_msOf(a_deadline))" else "NEVER"}); parkCells(t, {bits (f.reads ++ f.writes)}ull, seen); "; if reads then w "parkFd(t, a_conn.fd, 1); "
+      w s!"park(t, {k}, {if by_ then "SAT(f_Own_msOf(a_deadline))" else "NEVER"}); parkCells(t, {bits (f.reads ++ f.writes)}ull, seen); "; if reads then w "parkFd(t, a_conn.fd, 1); "
       w "return; "
     w "}\n"; return
   -- Inboxes. What is sent is a value, `data`, or something open, `it`.
@@ -201,10 +201,10 @@ def op (n : Node) : M Unit := do
     let (x, thing) := match q.of with | .val _ => ("data", false) | _ => ("it", true)
     let receive (by_ : Bool) := do
       w s!"\{ V v = E; H h; (void)h; if (takeLetter(t, a_inbox.fd, &v, {if thing then "&h" else "0"})) \{ "; go n "got" [(x, if thing then "h" else "v")]; w "} }\n"
-      if by_ then w "if (why == LATE || U(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
+      if by_ then w "if (why == LATE || SAT(f_Own_msOf(a_deadline)) <= lastNow) { why = READY; "; go n "late"; w "}\n"
       keep n.part st.bodies[n.part]!.live[n.i]! n.Γ
       let k ← pc (label (.node n.i) n.part)
-      w s!"park(t, {k}, {if by_ then "U(f_Own_msOf(a_deadline))" else "NEVER"}); parkBox(t, a_inbox.fd); return;\n"
+      w s!"park(t, {k}, {if by_ then "SAT(f_Own_msOf(a_deadline))" else "NEVER"}); parkBox(t, a_inbox.fd); return;\n"
     if name == q.name ++ ".open" then
       w s!"\{ H b = \{ openBox({i}, {q.most}), 0, E, E }; V to = ctor(0, 2, 0, (V[])\{N({i}), N(TO(b.fd))}); "; go n "ok" [("inbox", "b"), ("to", "to")]; w "}\n"; return
     if name == q.name ++ ".close" then w "closeBox(a_inbox.fd); "; go n "ok"; return
@@ -228,8 +228,8 @@ def op (n : Node) : M Unit := do
   match name with
   | "socket" => w "{ H a_socket = { opened(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), 0, E, E }; "; calls "a_socket.fd < 0"; go n "ok" [("socket", "a_socket")]; w "}\n"
   | "reuse" => w "{ int one = 1, size = 131072; "; calls "setsockopt(a_socket.fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) | setsockopt(a_socket.fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size)"; go n "ok"; w "}\n"
-  | "bind" => w "if (U(a_port) >= 65536) { "; go n "err" [("why", "f_Own_impossible(N(0))")]; w "}\n{ struct sockaddr_in s = { .sin_family = AF_INET, .sin_port = htons((uint16_t)U(a_port)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }; "; calls "bind(a_socket.fd, (void *)&s, sizeof s)"; go n "ok"; w "}\n"
-  | "listen" => calls "fcntl(a_socket.fd, F_SETFL, O_NONBLOCK) || listen(a_socket.fd, U(a_queue) > 65535 ? 65535 : (int)U(a_queue))"; go n "ok"
+  | "bind" => w "if (SAT(a_port) >= 65536) { "; go n "err" [("why", "f_Own_impossible(N(0))")]; w "}\n{ struct sockaddr_in s = { .sin_family = AF_INET, .sin_port = htons((uint16_t)SAT(a_port)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }; "; calls "bind(a_socket.fd, (void *)&s, sizeof s)"; go n "ok"; w "}\n"
+  | "listen" => calls "fcntl(a_socket.fd, F_SETFL, O_NONBLOCK) || listen(a_socket.fd, SAT(a_queue) > 65535 ? 65535 : (int)SAT(a_queue))"; go n "ok"
   | "accept" => w "if (isDry(a_socket.fd)) { "; go n "again"; w "}\n{ H c = { opened(acceptOne(a_socket.fd)), 0, E, E }; if (c.fd < 0) { int e = errno; if (f_Own_acceptAgain(e)) { "; go n "again"; w "} "; go n "err" err; w "} "; go n "ok" [("conn", "c")]; w "}\n"
   | "receive" =>
     w "{ V d = E; int e = 0; switch (pull(a_conn.fd, a_most, &d, &e)) { case 0: "; go n "got" [("data", "d")]; w "case 1: "; go n "eof"; w "case 2: "; go n "again"; w "default: "; go n "err" err; w "} }\n"
@@ -239,13 +239,13 @@ def op (n : Node) : M Unit := do
   | "waitWrite" => waitFd 2
   | "waitEither" => waitFd 3
   | "sleepUntil" =>
-    w "{ uint64_t until = U(f_Own_msOf(a_deadline)); "; keep n.part st.bodies[n.part]!.live[n.i]! n.Γ; let k ← pc s!"r{n.part}_{n.i}"
+    w "{ uint64_t until = SAT(f_Own_msOf(a_deadline)); "; keep n.part st.bodies[n.part]!.live[n.i]! n.Γ; let k ← pc s!"r{n.part}_{n.i}"
     w s!"if (until <= lastNow) \{ t->pc = {k}; yield(t, LATE); } else park(t, {k}, until); return; }\n r{n.part}_{n.i}: why = READY; "; go n "ok"
   | "after" => go n "ok" [("deadline", "f_Own_time(p_Nat_add(N(now()), p_Nat_mul(N(1000), a_seconds)))")]
   | "afterMilliseconds" => go n "ok" [("deadline", "f_Own_time(p_Nat_add(N(now()), a_milliseconds))")]
   | "now" => go n "ok" [("began", "f_Own_time(N(now()))")]
   | "elapsed" => w "{ V o = N(now()); "; go n "ok" [(((n.sig.outs.lookup "ok").getD []).head!.1, "p_Nat_sub(o, f_Own_msOf(a_began))")]; w "}\n"
-  | "isOver" => w "if (U(f_Own_msOf(a_deadline)) <= now()) { "; go n "yes"; w "} "; go n "no"
+  | "isOver" => w "if (SAT(f_Own_msOf(a_deadline)) <= now()) { "; go n "yes"; w "} "; go n "no"
   | "clock" => go n "ok" [("seconds", "N(clockMs() / 1000)")]
   | "clockMilliseconds" => go n "ok" [("milliseconds", "N(clockMs())")]
   | "moment" => go n "ok" [("began", "f_Own_time(N(now()))"), ("milliseconds", "N(clockMs())")]
@@ -258,19 +258,19 @@ def op (n : Node) : M Unit := do
   | "close" => w "shut(a_it.fd); "; go n "closed"
   | "join" => go n "ok" [("data", "p_String_append(a_first, a_second)")]
   | "size" => go n "ok" [("size", "N(B(a_data)->size)")]
-  | "atMost" => w "if (a_number <= a_most) { "; go n "yes"; w "} "; go n "no"
+  | "atMost" => w "if (p_Nat_decLe(a_number, a_most)) { "; go n "yes"; w "} "; go n "no"
   | "reasonText" => go n "ok" [("text", "f_Own_reasonText(a_why)")]
   | "print" => w "{ ssize_t k = write(2, B(a_text)->d, B(a_text)->size); (void)k; } "; go n "ok"
   | "finish" => w "goto over;\n"
-  | "exit" => w "QUIT(U(a_status) > 255 ? 255 : (int)U(a_status));\n"
+  | "exit" => w "QUIT(SAT(a_status) > 255 ? 255 : (int)SAT(a_status));\n"
   | "arguments" => w "{ V l; if (wordsGiven(&l)) { "; go n "ok" [(((n.sig.outs.lookup "ok").getD []).head!.1, "l")]; w "} "; go n "err" [("why", "f_Own_reason(84)")]; w "}\n"
   | "loadFile" => w "{ V d = E; int e = load(a_name, &d); if (!e) { "; go n "ok" [("data", "d")]; w "} if (e == ENOENT) { "; go n "missing"; w "} "; go n "err" err; w "}\n"
   | "saveToDisk" => w "{ int e = saveToDisk(a_name, a_data); if (e) { "; go n "err" err; w "} "; go n "ok"; w "}\n"
   | "openData" => w "{ H h = { openData(a_name), 0, E, E }; "; calls "h.fd < 0"; go n "ok" [("data", "h")]; w "}\n"
   | "lock" => w "if (flock(a_data.fd, LOCK_EX | LOCK_NB)) { int e = errno; if (e == EAGAIN) { "; go n "taken"; w "} "; go n "err" err; w "} "; go n "ok"
   | "dataSize" => w "{ struct stat s; "; calls "fstat(a_data.fd, &s)"; go n "ok" [("size", "N(s.st_size)")]; w "}\n"
-  | "writeAt" => w "{ int e = writeAt(a_data.fd, U(a_place), a_bytes); if (e) { "; go n "err" err; w "} "; go n "ok"; w "}\n"
-  | "resize" => calls "ftruncate(a_data.fd, U(a_size))"; go n "ok"
+  | "writeAt" => w "{ int e = writeAt(a_data.fd, LOW(a_place), a_bytes); if (e) { "; go n "err" err; w "} "; go n "ok"; w "}\n"
+  | "resize" => calls "ftruncate(a_data.fd, LOW(a_size))"; go n "ok"
   | "dataToDisk" => calls "fsync(a_data.fd)"; go n "ok"
   | "openSignals" => w "{ H h = { openSignals(), 0, E, E }; "; calls "h.fd < 0"; go n "ok" [("signals", "h")]; w "}\n"
   | "nextSignal" => w "{ int e = 0; switch (nextSignal(a_signals.fd, &e)) { case 0: "; go n "stop"; w "case 1: "; go n "reload"; w "case 2: "; go n "again"; w "case 3: "; go n "err" err; w "default: "; go n "err" [("why", "f_Own_impossible(N(0))")]; w "} }\n"
@@ -311,7 +311,7 @@ def write' (bodies : Array Body) (fns : List (String × FnOf)) (cells : List (St
       let b := bodies[q]!; let n := b.nodes[i]!
       w s!"case {k + 1}: "
       for x in b.after b.live n do if let some t := n.Γ.lookup x then
-        if isH t then w s!"holdH(t, &{← slot q x t}); " else if t != .val .nat && t != .val .time then w s!"hold(t, &{← slot q x t}); "
+        if isH t then w s!"holdH(t, &{← slot q x t}); " else w s!"hold(t, &{← slot q x t}); "
       w s!"keep{q}(t); break;\n"
     w "} }\n"
   let keeps := (← get).out; let s ← get

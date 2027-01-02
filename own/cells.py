@@ -17,13 +17,13 @@ def line(s):
 cs = [(dial(b),) if old or into else (dial(int(a)), dial(b)) for _ in range(CONNS)]
 word = lambda: ''.join(r.choice('abcdefgh') for _ in range(r.choice((1, 2, 3, 12, 200))))
 def nest():
-    i=r.choice((0,1,1,2,r.randrange(9))); v=str(r.choice((0,1,7,2**40,r.randrange(10**6)))); g=r.choice('abcdefgh')
+    i=r.choice((0,1,1,2,r.randrange(9))); v=str(r.choice((0,1,7,2**40, 2**62-1, 2**62, 2**64+5, 3**r.randrange(200), r.randrange(10**6)))); g=r.choice('abcdefgh')
     return r.choice((f'nset {i} {r.randrange(5)} {v}', f'nset {i} {r.randrange(5)} {v}', f'npush {i} {v}', f'npush {i} {v}', f'nadd {v}', f'nlong {i}', f'nswap {r.randrange(9)}', f'ntwin {r.randrange(4)}', 'ncut' if r.random() < .3 else 'nall',
         f'ghit {g} {word()} {v}', f'ghit {g} {r.choice("xyz")} {v}', f'ghit {g} {r.choice("xyz")} {v}', f'gdel {g}', f'gtake {g} {r.randrange(4)}', f'ggive {g}'))
 def change():
     if r.random() < .35: return nest()
     if r.random() < .3: return r.choice((f'wpush {word()}', f'wpush {word()}', f'wpush {word()}', f'wset {r.randrange(60)} {word()}', f'wset {r.randrange(60)} {word()}', 'wpop', 'wgrow', f'wadd {r.randrange(900)} {word()}', f'wadd {r.choice((1, 290, 291, 292))} {word()[:3]}', f'wadd {r.choice((1, 290, 291, 292))} {word()[:3]}', f'wset {r.randrange(2000)} {word()}', f'wswap {r.randrange(60)}'))
-    k = r.random(); v = str(r.choice((0, 1, 7, 2**40, r.randrange(10**6))))
+    k = r.random(); v = str(r.choice((0, 1, 7, 2**40, 2**62-1, 2**62, 2**64+5, 3**r.randrange(200), r.randrange(10**6))))
     if k < .30: return f'set {word()[:r.choice((1, 2, 3))]} {word()}'
     if k < .38: return f'del {word()[:2]}'
     if k < .50: return f'row {r.randrange(99)} {v}'
@@ -49,7 +49,7 @@ for i in range(n):
     c = r.randrange(CONNS); k = r.random()
     if k < .02:
         # Meanwhile another one changes the same cells.
-        l = f'{r.choice(("old", "oldrow"))} {r.randrange(1000)}'; both(c, l); time.sleep(.0007); olds += 1
+        l = f'{r.choice(("old", "oldrow"))} {r.choice((r.randrange(1000), 2**64, 7**90))}'; both(c, l); time.sleep(.0007); olds += 1
         for _ in range(r.randrange(4)):
             d = (c + 1 + r.randrange(CONNS - 1)) % CONNS; m = change(); both(d, m); check(d, m)
         check(c, l)

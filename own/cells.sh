@@ -1,7 +1,7 @@
 # cells.sh: the program with cells, as it is today and made anew, get the same lines
 cd ~/.cache/tsunagi-ownership/spike
 for p in 94 95 96; do sed "s/N(18391ull)/N(183${p}ull)/" cell.c > cell$p.c; grep -q 183$p cell$p.c || exit 1; done
-gcc -O2 -fno-strict-aliasing -w -o cell94 cell94.c & gcc -O1 -g -DCHECK -DCOUNT -DSLACK=0 -DMARKS=2 -fsanitize=address,undefined -fno-strict-aliasing -w -o cell95 cell95.c & gcc -O1 -g -DCHECK -DSLACK=4000 -DMARKS=200 -fsanitize=address,undefined -fno-strict-aliasing -w -o cell96 cell96.c & wait
+./cc -O2 -fno-strict-aliasing -w -o cell94 cell94.c & ./cc -O1 -g -DCHECK -DCOUNT -DSLACK=0 -DMARKS=2 -fsanitize=address,undefined -fno-strict-aliasing -w -o cell95 cell95.c & ./cc -O1 -g -DCHECK -DSLACK=4000 -DMARKS=200 -fsanitize=address,undefined -fno-strict-aliasing -w -o cell96 cell96.c & wait
 # Each has a server of today to itself, as both keep what they were told.
 for s in 1 2; do for p in 94 95 96; do
   taskset -c 24 .lake/build/bin/celltoday 2> celltoday.err & t=$!; taskset -c 25 ./cell$p 2> cell$p.err & o=$!; sleep .4

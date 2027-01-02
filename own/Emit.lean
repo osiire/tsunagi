@@ -139,13 +139,17 @@ def fresh (ps : List Give.Path) (x : String) : W String := do
     | some k => pure k
     | none => let k := (← get).copiers.size; modify fun t => { t with copiers := t.copiers.push ps }; pure k
   return s!"fresh{k}({x})"
+/-- A number as it stands in the program. A large one is there before all requests. -/
+def natLit (n : Nat) : String := if n < 2 ^ 62 then s!"N({n}ull)" else
+  let l := (List.range (n.log2 / 64 + 1)).map fun i => s!"{n >>> (64 * i) % 2 ^ 64}ull"
+  s!"(\{ static const uint64_t l_[] = \{{", ".intercalate l}}; static const Bytes b_ = \{TEXT, 0, {8 * l.length}, (uint8_t *)l_, 0}; (V)&b_; })"
 /-- The inputs of a call, with what must be copied before. -/
 def given (d : LetDecl .impure) (l : Array (Arg .impure)) : W (List String) := do
   let c := (match (← get).choices[d.fvarId]? with | some (.copies c) => c | _ => []) ++ ((← get).also[d.fvarId]?).getD []
   l.toList.zipIdx.mapM fun (a, i) => do fresh (c.filterMap fun (j, p) => if i == j then some p else none) (← arg a)
 def value (d : LetDecl .impure) : W String := do match d.value with
   | .lit l => match l with
-    | .nat n => if n < 2^62 then return s!"N({n}ull)" else throwError "a number too large"
+    | .nat n => return natLit n
     | .str s => str s
     | .uint8 n => return toString n | .uint16 n => return toString n | .uint32 n => return s!"{n}u" | .uint64 n | .usize n => return s!"{n}ull"
   | .erased => return "E"

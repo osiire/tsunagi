@@ -18,9 +18,9 @@ for i in [int(x) for x in sys.argv[1:]] or range(len(cases)):
     name, a, b, test, san = cases[i]; d = f'thr/broken{i}'; os.makedirs(d, exist_ok=True); o = own; g = f
     if a in own and a: assert own.count(a) == 1; o = own.replace(a, b)
     elif a: assert f.count(a) == 1, name; g = f.replace(a, b)
-    for n, x in (('files.h', g), ('own.h', o), ('tasks.h', t), ('inbox.h', open('inbox.h').read()), ('threads.h', open('threads.h').read())): open(f'{d}/{n}', 'w').write(x)
+    for n, x in (('files.h', g), ('own.h', o), ('tasks.h', t), ('inbox.h', open('inbox.h').read()), ('num.h', open('num.h').read()), ('threads.h', open('threads.h').read())): open(f'{d}/{n}', 'w').write(x)
     prog = 'store' if test == 'store' else 'measured'; open(f'{d}/p.c', 'w').write(open(prog + '.c').read())
-    c = subprocess.run(f'gcc -fno-strict-aliasing -w -I{d} -pthread -O1 -g -DCHECK -DTHREADS=4 {F[san]} -o {d}/p {d}/p.c', shell=True, capture_output=True, text=True)
+    c = subprocess.run(f'./cc -fno-strict-aliasing -w -I{d} -pthread -O1 -g -DCHECK -DTHREADS=4 {F[san]} -o {d}/p {d}/p.c', shell=True, capture_output=True, text=True)
     if c.returncode: print(i, name, 'does not build', c.stderr[:300]); continue
     log = os.path.abspath(d + '/log'); [os.remove(f'{d}/{x}') for x in os.listdir(d) if x.startswith('log')]
     e = dict(os.environ, ASAN_OPTIONS=f'detect_leaks=0:log_path={log}', UBSAN_OPTIONS=f'log_path={log}', TSAN_OPTIONS=f'log_path={log}')

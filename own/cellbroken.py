@@ -24,12 +24,12 @@ for n,l in enumerate(lines):
 fresh=[m for m in re.finditer(r'fresh\d+\((x\d+|a\[\d+\]|t\w+)\)',c) if not c[max(0,m.start()-9):m.start()].endswith('static V ')]
 for m in []: cases.append((f'no copy: {c[m.start()-30:m.end()]!r}',c[:m.start()]+m.group(1)+c[m.end():],h,o))
 def run(i):
-    name,c1,h1,o1=cases[i]; p,q=18400+2*i,18401+2*i; d=f'mut{i}'; subprocess.run(['mkdir','-p',d]); open(d+'/tasks.h','w').write(h1); open(d+'/own.h','w').write(o1); open(d+'/inbox.h','w').write(open('inbox.h').read()); open(d+'/files.h','w').write(open('files.h').read())
+    name,c1,h1,o1=cases[i]; p,q=18400+2*i,18401+2*i; d=f'mut{i}'; subprocess.run(['mkdir','-p',d]); open(d+'/tasks.h','w').write(h1); open(d+'/own.h','w').write(o1); open(d+'/inbox.h','w').write(open('inbox.h').read()); open(d+'/num.h','w').write(open('num.h').read()); open(d+'/files.h','w').write(open('files.h').read())
     for f in re.findall(r'#include "([^"]+)"',c1):
         if f not in ('own.h','tasks.h'): open(f'{d}/{f}','w').write(open(f).read())
     open(d+'/c.c','w').write(c1.replace('N(18391ull)',f'N({q}ull)'))
     # Marks in very small steps, in middle ones, and all at once: each finds other mistakes.
-    gs=[subprocess.Popen(['gcc','-O1','-DCHECK','-DSLACK=0',f'-DMARKS={m}','-fno-strict-aliasing','-w','-o',f'{d}/c{m}',d+'/c.c']) for m in (2,40,100000)]
+    gs=[subprocess.Popen(['./cc','-O1','-DCHECK','-DSLACK=0',f'-DMARKS={m}','-fno-strict-aliasing','-w','-o',f'{d}/c{m}',d+'/c.c']) for m in (2,40,100000)]
     for g in gs: g.wait()
     said=[]
     for m in (2,40,100000):

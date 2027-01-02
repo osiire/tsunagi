@@ -1,14 +1,14 @@
 """thr.py PORT SECONDS SEED [PROCESSES [STORMS]]: many at once change the same cells, and everything that somebody reads must be whole. Nobody may wait for ever."""
 import multiprocessing, random, socket, sys, time
 port, secs, seed = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]); procs = int(sys.argv[4]) if len(sys.argv) > 4 else 3
-STORMS = (sys.argv[5].split(',') if len(sys.argv) > 5 else ['hear', 'enter', 'back', 'pass', '', '', ''])
+STORMS = (sys.argv[5].split(',') if len(sys.argv) > 5 else ['hear', 'enter', 'back', 'pass', 'huge', '', '', ''])
 def dial():
     s = socket.create_connection(('127.0.0.1', port)); s.settimeout(8); return s.makefile('rwb', buffering=0)
 def work(k, q):
     r = random.Random(seed * 100 + k); cs = [dial() for _ in range(16)]; end = time.time() + secs; asked = 0; bad = []
     def say(c, l): c.write(l.encode() + b'\n')
     def hear(c): return c.readline().decode().strip()
-    plain = lambda: r.choice((lambda: f'move {r.randrange(64)} {r.randrange(64)} {r.randrange(300)}',) * 4 + (lambda: 'cross',) * 2 + (lambda: f'crossed {r.choice((0, 1, 20, 300))}',) + (lambda: 'sum',) * 3 + (lambda: 'bank',) * 2 + (lambda: f'put {r.randrange(5000)} {r.randrange(10**6)}',) * 4
+    plain = lambda: r.choice((lambda: f'move {r.randrange(64)} {r.randrange(64)} {r.randrange(300)}',) * 4 + (lambda: 'cross',) * 2 + (lambda: f'huge {r.randrange(16)} {r.choice((0, 1, 5, 10**9, 10**30, r.randrange(10**60)))}',) * 2 + (lambda: f'crossed {r.choice((0, 1, 20, 300))}',) + (lambda: 'sum',) * 3 + (lambda: 'bank',) * 2 + (lambda: f'put {r.randrange(5000)} {r.randrange(10**6)}',) * 4
         + (lambda: f'get {r.randrange(50)}', lambda: f'add {r.randrange(10**6)}', lambda: f'add {r.randrange(10**6)}', lambda: f'texts {r.choice((1, 20, 300, 2000))}', lambda: f'back {r.choice((1, 20, 300, 2000))}', lambda: f'table {r.choice((1, 20, 300, 2000))}', lambda: f'enter {r.randrange(3)}', lambda: f'mail {r.randrange(9)}', lambda: f'mail {r.randrange(9)}', lambda: f'drop {r.randrange(1, 9)}', 'lend'.__str__, 'lend'.__str__, lambda: f'grow {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'behind {r.randrange(99)}', lambda: f'const {r.randrange(3000)}'))()
     try:
         while time.time() < end:
@@ -50,6 +50,13 @@ def work(k, q):
                         if x != 'ok': bad.append(('back, storm', x[:80]))
                     say(cs[0], 'texts 1'); x = hear(cs[0]); asked += 1
                     if x != 'ok': bad.append(('texts, storm', x[:80]))
+            elif storm == 'huge':
+                # Numbers that do not fit into a word come and go in the same places.
+                for _ in range(6):
+                    for c in cs: say(c, f'huge {r.randrange(3)} {r.randrange(10**r.choice((1, 20, 90)))}')
+                    for c in cs:
+                        x = hear(c); asked += 1
+                        if x != 'ok': bad.append(('huge, storm', x[:80]))
             elif storm == 'pass':
                 # Many connections go to another task, and the next line comes just then.
                 l = [dial() for _ in range(12)]

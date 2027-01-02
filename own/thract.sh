@@ -1,3 +1,3 @@
 # the test of today's actors, for the program made anew: plain, with the address sanitizer, with the thread sanitizer
-cd ~/.cache/tsunagi-ownership/spike; mkdir -p thr; G="gcc -fno-strict-aliasing -w -I. -pthread"
+cd ~/.cache/tsunagi-ownership/spike; mkdir -p thr; G="./cc -fno-strict-aliasing -w -I. -pthread"
 k=0; for f in "-O2" "-O1 -g -DCHECK -DSHAKE=20 -fsanitize=address,undefined -fno-sanitize=alignment" "-O1 -g -DCHECK -DSHAKE=40 -fsanitize=thread"; do k=$((k+1)); (sed "s/N(18391ull)/N(1839${k}ull)/g" act.c > thr/a$k.c; $G $f -o thr/a$k thr/a$k.c && taskset -c $((22+2*k)),$((23+2*k)) python3 actors.py thr/a$k 1839$k > thr/act$k 2>&1; echo "== $f: $(grep -c '^ok' thr/act$k) ok"; grep -v "^ok\|only the large" thr/act$k | cut -c1-${W:-700}) & done; wait

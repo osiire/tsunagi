@@ -46,7 +46,7 @@ cases=[('as it is',c,h,o,t),
 want=sys.argv[1:]; free=queue.Queue(); [free.put(x) for x in ((18391,'24 25'.split()),(18392,'26 27'.split()),(18393,'28 29'.split()))]
 def try_(d,kind,flags,p,core):
     open(f'{d}/{kind}.c','w').write(open(f'{d}/c.c').read().replace('N(18391ull)',f'N({p}ull)'))
-    g=subprocess.run(['taskset','-c',core,'gcc',*flags,'-fno-strict-aliasing','-w','-pthread','-o',f'{d}/{kind}',f'{d}/{kind}.c'],capture_output=True,text=True)
+    g=subprocess.run(['taskset','-c',core,'./cc',*flags,'-fno-strict-aliasing','-w','-pthread','-o',f'{d}/{kind}',f'{d}/{kind}.c'],capture_output=True,text=True)
     if g.returncode: return 'NOT MADE '+g.stderr[:200]
     if ACT[d]:
         y=subprocess.run(['taskset','-c',core+',30,31','timeout','60','python3','actors.py',f'{d}/{kind}',str(p)],capture_output=True,text=True).stdout; return f"{kind}: "+('same' if sum(l.startswith('ok') for l in y.splitlines())==32 else 'FOUND ('+'; '.join(l[:40] for l in y.splitlines() if 'FAIL' in l and 'only the' not in l)[:90]+')')
@@ -60,7 +60,7 @@ def storms(d): i=int(re.match(r'mut(\d+)p',d).group(1)); return STORM.get(i,'hea
 def run(i):
     name,c1,h1,o1,t1,x1=(*cases[i],BOX)[:6]; p,(a,b)=free.get(); d=f"mut{i}p{p}"; os.makedirs(d,exist_ok=True); ACT[d]=name.startswith('ACTORS')
     try:
-        for f,x in (('files.h',open('files.h').read()),('tasks.h',h1),('own.h',o1),('threads.h',t1),('inbox.h',x1),('c.c',c1)): open(f'{d}/{f}','w').write(x)
+        for f,x in (('files.h',open('files.h').read()),('tasks.h',h1),('own.h',o1),('threads.h',t1),('inbox.h',x1),('num.h',open('num.h').read()),('c.c',c1)): open(f'{d}/{f}','w').write(x)
         with ThreadPoolExecutor(2) as e:
             said=[e.submit(try_,d,'plain',['-O2','-DCHECK','-DSHAKE=6','-DSLACK=2000','-DMARKS=30'],p,a),e.submit(try_,d,'tsan',['-O1','-g','-DCHECK','-DSHAKE=50','-DSLACK=4000','-DMARKS=60','-fsanitize=thread'],p+3,b)]
             return name,'; '.join(x.result() for x in said)

@@ -302,7 +302,7 @@ INL int watch(int fd) { Fd *f = &fds[fd]; if (f->on) return 0; struct epoll_even
 // A piece: 0 data, 1 the end, 2 nothing yet, 3 an error.
 INL int pull(int fd, V most, V *data, int *e) {
   Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); if (LOOK(f->on) && !(seen & R)) return 2;
-  uint64_t n = U(most); n = n > 65536 ? 65536 : n ? n : 1; Buf *b = buffer(n); ssize_t k = recv(fd, b->d, n, 0);
+  uint64_t n = SAT(most); n = n > 65536 ? 65536 : n ? n : 1; Buf *b = buffer(n); ssize_t k = recv(fd, b->d, n, 0);
   if (k < 0) { *e = errno; here.at = (uint8_t *)b; if (passing(*e)) { if (*e == EAGAIN) dry(f, seen, R); return 2; } return 3; }
   // Less than asked for: there was no more. Epoll tells if something comes.
   if ((uint64_t)k < n && !(seen & HUP)) dry(f, seen, R); else TELL(f->maybe, 1);

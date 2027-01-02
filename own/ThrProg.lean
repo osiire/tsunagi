@@ -56,6 +56,21 @@ tsu update cross (held : text, nums : Nums, old : Texts) -> ok (text : text) of 
   ok (if notes.all isWhole && Over.good t k then "ok" else "bad over") (old.take 3 ++ notes.take 20) (held ++ "".pushn '+' 10, (nums.set! 3 (nums.getD 9 0)).set! 9 (nums.getD 3 0))
 tsu function crossOut -> ok (held : text, nums : Nums) reads other := ok other.1 other.2
 tsu function crossCheck (held : text, nums : Nums, x : nat) -> ok (text : text) := ok (if Over.good held nums then "ok" else s!"bad over {x}")
+/-! Numbers that do not fit into a word: in an array, as a cell, in a letter, for a new task, and while one waits. All are this many times something. -/
+def unit : Nat := 2 ^ 200 + 1
+tsu cell huge : Nums := Array.replicate 16 0
+tsu cell total : nat := 0
+tsu update hugePut (k : nat, n : nat) -> ok (now : nat) of huge, total :=
+  let x := (n + 1) ^ 5 * unit
+  ok (total - huge.getD (k % 16) 0 + x) (huge.set! (k % 16) x) (total - huge.getD (k % 16) 0 + x)
+tsu function hugeOut -> ok (nums : Nums, all : nat) reads huge, total := ok huge total
+tsu function hugeCheck (nums : Nums, all : nat, now : nat, back : nat, x : nat) -> ok (text : text) :=
+  ok (if nums.foldl (· + ·) 0 == all && all % unit == 0 && now % unit == 0 && back == now && all ≥ unit then "ok" else s!"bad number {all} {now} {back} {x}")
+tsu queue numbers of nat most 1
+tsu part teller (to : numbers.to, n : nat) -> never
+  burn n=3
+  numbers.send data=n
+    | ok | full | gone => finish
 def letter (n : Nat) : Char := Char.ofNat (97 + n % 26)
 tsu update grow (n : nat) -> ok of note := ok (if note.utf8ByteSize > 3000 then "" else note ++ "-")
 tsu function noteOut -> ok (held : text) reads note := ok note
@@ -107,13 +122,14 @@ tsu function constText (n : nat) -> ok (text : text) := ok s!"{much.size} {much.
 tsu function okText -> ok (text : text) := ok "ok"
 tsu function lateText -> ok (text : text) := ok "late"
 
-tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | mail (n : nat) | drop (n : nat) | race (n : nat) | lend | lose (milliseconds : nat) | grow (n : nat) | cross | crossed (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | other :=
+tsu function kind (data : bytes) -> move (a : nat, b : nat, n : nat) | sum | bank | put (k : nat, n : nat) | get (k : nat) | add (n : nat) | texts (n : nat) | back (n : nat) | table (n : nat) | burn (n : nat) | mail (n : nat) | drop (n : nat) | race (n : nat) | lend | lose (milliseconds : nat) | grow (n : nat) | cross | crossed (n : nat) | behind (n : nat) | enter (n : nat) | send1 (n : nat) | take1 | takeBy (milliseconds : nat) | tell | hear (seen : nat) | const (n : nat) | pass | news | many (n : nat) | huge (k : nat, n : nat) | other :=
   let words := ((String.fromUTF8? data).getD "").trimAscii.toString.splitOn " "
   match words with
   | ["move", a, b, n] => move (num a) (num b) (num n)
   | ["sum"] => sum | ["bank"] => bank | ["put", k, n] => put (num k) (num n) | ["get", k] => get (num k) | ["add", n] => add (num n)
   | ["texts", n] => texts (num n) | ["back", n] => back (num n) | ["table", n] => table (num n) | ["burn", n] => burn (num n) | ["mail", n] => mail (num n) | ["drop", n] => drop (num n) | ["race", n] => race (num n) | ["lend"] => lend | ["lose", n] => lose (num n) | ["grow", n] => grow (num n) | ["cross"] => cross | ["crossed", n] => crossed (num n) | ["behind", n] => behind (num n) | ["enter", n] => enter (num n)
   | ["send", n] => send1 (num n) | ["take"] => take1 | ["takeby", n] => takeBy (num n) | ["tell"] => tell | ["hear", n] => hear (num n) | ["const", n] => const (num n) | ["pass"] => pass | ["news"] => news | ["many", n] => many (num n)
+  | ["huge", k, n] => huge (num k) (num n)
   | _ => other
 tsu function line (text : text) -> ok (data : bytes) := ok (text ++ "\n").toUTF8
 tsu function oneLess (n : nat) -> go (n : nat) | over := if n > 0 then go (n - 1) else over
@@ -205,6 +221,15 @@ tsu part client (conn : connection) -> never
         okText
       | cross => noteOut; bankOut; textsOut; cross
       | crossed => crossOut; burn; crossCheck
+      | huge =>
+        hugePut
+        hugeOut
+        numbers.open
+        teller.spawn n=now
+        burn n=5
+        numbers.receive data=back
+        numbers.close
+        hugeCheck
       | behind => noteOut; noteMore; burn; noteCheck
       | enter =>
         goIn n=place

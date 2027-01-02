@@ -1,5 +1,5 @@
 # the answers of today's, of the new one, on one core and on more; and who waits while others calculate
-cd ~/.cache/tsunagi-ownership/spike && mkdir -p thr; G="gcc -O2 -fno-strict-aliasing -w -I. -pthread"; sed 's/N(18391ull)/N(18397ull)/' http.c > thr/h.c
+cd ~/.cache/tsunagi-ownership/spike && mkdir -p thr; G="./cc -O2 -fno-strict-aliasing -w -I. -pthread"; sed 's/N(18391ull)/N(18397ull)/' http.c > thr/h.c
 $G -o thr/h1 thr/h.c & $G -DTHREADS=2 -o thr/h2 thr/h.c & $G -DTHREADS=3 -o thr/h3 thr/h.c & $G -DTHREADS=4 -o thr/h4 thr/h.c & $G -o thr/l4 thr1.c & wait
 for i in 1 2 3; do for p in /plain /long; do for x in "h1 24" "h2 24,25" "h3 24-26" "h4 24-27"; do set -- $x; taskset -c $2 thr/$1 2>/dev/null & o=$!; sleep .3; a=$(awk '{print $14+$15}' /proc/$o/stat); r=$(timeout 20 taskset -c 28-31 ~/.cache/tsunagi-steps/load 18397 $p 64 1.5 4); b=$(awk '{print $14+$15}' /proc/$o/stat); echo "$p $1 $(echo "$r" | sed 's/ bad.*25,50,75,99: / p /; s/ answers.*//') cpu $(( (b-a)*10 )) ms"; kill $o; wait $o 2>/dev/null; done; done; done | sort
 for n in 0 2 4 8 12; do taskset -c 24-27 thr/l4 2>/dev/null & o=$!; sleep .3; taskset -c 30 python3 late2.py 18391 $n; kill $o; wait $o 2>/dev/null; done

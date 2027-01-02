@@ -105,33 +105,9 @@ FNU V app(V g, uint32_t n, const V *a) {
   V r = c->f(l); return t < n ? app(r, n - t, a + t) : r;
 }
 
-/* Numbers. Those of 2^62 and more are not there, and who makes one is stopped. */
-#define LIM ((uint64_t)1 << 62)
-INL V big(uint64_t n) { if (__builtin_expect(n >= LIM, 0)) stop("a number too large"); return N(n); }
-INL V p_Nat_add(V a, V b) { return big(U(a) + U(b)); }
-INL V p_Nat_sub(V a, V b) { return a > b ? a - b + 1 : N(0); }
-INL V p_Nat_mul(V a, V b) { uint64_t r; if (__builtin_mul_overflow(U(a), U(b), &r)) stop("a number too large"); return big(r); }
-INL V p_Nat_div(V a, V b) { return U(b) ? N(U(a) / U(b)) : N(0); }
-INL V p_Nat_mod(V a, V b) { return U(b) ? N(U(a) % U(b)) : a; }
-FNU V p_Nat_pow(V a, V b) { V r = N(1); for (uint64_t i = U(b); i; i--) r = p_Nat_mul(r, a); return r; }
-INL uint8_t p_Nat_decEq(V a, V b) { return a == b; }
-INL uint8_t p_Nat_decLt(V a, V b) { return a < b; }
-INL uint8_t p_Nat_decLe(V a, V b) { return a <= b; }
-#define p_Nat_ble p_Nat_decLe
-#define I(v) ((int64_t)(v) >> 1)
-INL V mkI(int64_t n) { if (n >= (int64_t)LIM || n < -(int64_t)LIM) stop("a number too large"); return ((V)n << 1) | 1; }
-INL V p_Int_ofNat(V a) { return a; }
-INL V p_Int_add(V a, V b) { return mkI(I(a) + I(b)); }
-INL V p_Int_sub(V a, V b) { return mkI(I(a) - I(b)); }
-INL V p_Int_mul(V a, V b) { int64_t r; if (__builtin_mul_overflow(I(a), I(b), &r)) stop("a number too large"); return mkI(r); }
-INL V p_Int_neg(V a) { return mkI(-I(a)); }
-INL V p_Int_natAbs(V a) { int64_t n = I(a); return big(n < 0 ? -n : n); }
-INL V p_Int_tdiv(V a, V b) { return I(b) ? mkI(I(a) / I(b)) : N(0); }
-INL V p_Int_tmod(V a, V b) { return I(b) ? mkI(I(a) % I(b)) : a; }
-INL V p_Int_emod(V a, V b) { int64_t d = I(b), r; if (!d) return a; r = I(a) % d; if (r < 0) r += d < 0 ? -d : d; return mkI(r); }
-INL uint8_t p_Int_decEq(V a, V b) { return a == b; }
-INL uint8_t p_Int_decLt(V a, V b) { return I(a) < I(b); }
-INL uint8_t p_Int_decLe(V a, V b) { return I(a) <= I(b); }
+INL V view(uint8_t *d, uint64_t n, Buf *b) { Bytes *o = get(sizeof *o); o->tag = TEXT; o->size = n; o->d = d; o->b = b; return (V)o; }
+FNU Buf *buffer(uint64_t cap) { Buf *b = get(sizeof *b + cap); b->cap = cap; b->used = 0; return b; }
+#include "num.h"
 INL uint32_t p_UInt32_add(uint32_t a, uint32_t b) { return a + b; }
 INL uint32_t p_UInt32_sub(uint32_t a, uint32_t b) { return a - b; }
 INL uint8_t p_UInt32_decLt(uint32_t a, uint32_t b) { return a < b; }
@@ -148,16 +124,14 @@ INL uint8_t p_UInt8_decEq(uint8_t a, uint8_t b) { return a == b; }
 INL uint8_t p_UInt8_decLe(uint8_t a, uint8_t b) { return a <= b; }
 INL uint8_t p_UInt8_land(uint8_t a, uint8_t b) { return a & b; }
 INL V p_UInt8_toNat(uint8_t a) { return N(a); }
-INL size_t p_USize_ofNat(V a) { return U(a); }
-INL size_t p_USize_ofNatLT(V a, V h) { return U(a); }
+INL size_t p_USize_ofNat(V a) { return LOW(a); }
+INL size_t p_USize_ofNatLT(V a, V h) { return LOW(a); }
 INL uint32_t p_Char_ofNatAux(V a, V h) { return (uint32_t)U(a); }
 INL V p_System_Platform_getNumBits(V u) { return N(64); }
 FNU V p_panicCore(V t, V d, V s) { Bytes *b = (Bytes *)s; fprintf(stderr, "%.*s\n", (int)b->size, b->d); return d; }
 
 /* Bytes and texts are the same: a text is bytes that are valid UTF-8. */
 #define B(v) ((Bytes *)(v))
-INL V view(uint8_t *d, uint64_t n, Buf *b) { Bytes *o = get(sizeof *o); o->tag = TEXT; o->size = n; o->d = d; o->b = b; return (V)o; }
-FNU Buf *buffer(uint64_t cap) { Buf *b = get(sizeof *b + cap); b->cap = cap; b->used = 0; return b; }
 // Behind `o`. If `o` ends where its buffer is used up, nobody else can see what is behind, so it is written there.
 INL V behind(Bytes *o, const uint8_t *d, uint64_t n) {
   Buf *b = o->b; uint64_t s = o->size;
@@ -211,7 +185,7 @@ INL uint32_t p_String_decodeChar(V s, V i, V h) { int n; return charAt(B(s)->d +
 // A place that is inside, and where a character begins.
 INL int inside(V s, V i) { return U(i) < B(s)->size && (B(s)->d[U(i)] & 0xC0) != 0x80; }
 INL uint32_t p_String_Pos_Raw_get(V s, V i) { int n; return inside(s, i) ? charAt(B(s)->d + U(i), &n) : 'A'; }
-INL V p_String_Pos_Raw_next(V s, V i) { int n = 1; if (inside(s, i)) charAt(B(s)->d + U(i), &n); return big(U(i) + n); }
+INL V p_String_Pos_Raw_next(V s, V i) { int n = 1; if (inside(s, i)) charAt(B(s)->d + U(i), &n); return p_Nat_add(i, N(n)); }
 INL V p_String_Pos_next(V s, V i, V h) { int n; charAt(B(s)->d + U(i), &n); return N(U(i) + n); }
 INL uint8_t p_String_Pos_Raw_atEnd(V s, V i) { return U(i) >= B(s)->size; }
 INL V p_String_extract(V s, V i, V j) { return U(i) < U(j) ? view(B(s)->d + U(i), U(j) - U(i), B(s)->b) : view((uint8_t *)"", 0, 0); }
@@ -223,9 +197,6 @@ FNU V p_String_Pos_set(V s, V i, uint32_t c, V h) {
 FNU V p_String_length(V s) { uint64_t n = 0; for (uint64_t i = 0; i < B(s)->size; i++) n += (B(s)->d[i] & 0xC0) != 0x80; return N(n); }
 FNU V p_String_ofList(V l) { Buf *b = buffer(64); Bytes o = { TEXT, 0, 0, b->d, b }; for (; !(l & 1); l = FIELD(l, 1)) { uint8_t d[4]; int n = putChar(d, (uint32_t)U(FIELD(l, 0))); o = *B(behind(&o, d, n)); } return view(o.d, o.size, o.b); }
 INL uint8_t p_String_Slice_Pattern_Internal_memcmpStr(V a, V b, V i, V j, V n, V h, V k) { return !memcmp(B(a)->d + U(i), B(b)->d + U(j), U(n)); }
-FNU V p_USize_repr(size_t n) { uint8_t d[20]; int i = 20; do d[--i] = '0' + n % 10; while (n /= 10); Buf *b = buffer(24); memcpy(b->d, d + i, 20 - i); b->used = 20 - i; return view(b->d, 20 - i, b); }
-#define p_Nat_reprFast(n) p_USize_repr(U(n))
-#define p_Nat_repr p_Nat_reprFast
 
 /* Arrays, in the same way. */
 #ifdef CHECK
@@ -266,18 +237,14 @@ OP(USize, size_t, add, a + b) OP(USize, size_t, sub, a - b)
 INL uint8_t p_UInt8_decLt(uint8_t a, uint8_t b) { return a < b; }
 INL uint8_t p_USize_decEq(size_t a, size_t b) { return a == b; }
 INL uint8_t p_USize_decLt(size_t a, size_t b) { return a < b; }
-INL uint32_t p_UInt32_ofNat(V a) { return (uint32_t)U(a); }
-INL uint64_t p_UInt64_ofNat(V a) { return U(a); }
-INL uint8_t p_UInt8_ofNat(V a) { return (uint8_t)U(a); }
+INL uint32_t p_UInt32_ofNat(V a) { return (uint32_t)LOW(a); }
+INL uint64_t p_UInt64_ofNat(V a) { return LOW(a); }
+INL uint8_t p_UInt8_ofNat(V a) { return (uint8_t)LOW(a); }
 INL V p_UInt16_toNat(uint16_t a) { return N(a); }
 INL V p_UInt64_toNat(uint64_t a) { return big(a); }
 INL uint8_t p_UInt32_toUInt8(uint32_t a) { return (uint8_t)a; }
 INL uint8_t p_UInt64_toUInt8(uint64_t a) { return (uint8_t)a; }
 INL uint32_t p_UInt8_toUInt32(uint8_t a) { return a; }
-INL V p_Nat_land(V a, V b) { return a & b; }
-INL V p_Nat_shiftRight(V a, V b) { return U(b) > 63 ? N(0) : N(U(a) >> U(b)); }
-INL V p_Nat_log2(V a) { return U(a) ? N(63 - __builtin_clzll(U(a))) : N(0); }
-INL V p_Int_ediv(V a, V b) { int64_t x = I(a), d = I(b); if (!d) return N(0); int64_t q = x / d; if (x % d < 0) q += d > 0 ? -1 : 1; return mkI(q); }
 INL V p_getObjTagNat(V t, V x) { return N(tagV(x)); }
 INL uint8_t p_ByteArray_uget(V a, size_t i, V h) { return B(a)->d[i]; }
 INL V p_ByteArray_push(V a, uint8_t c) { return behind(B(a), &c, 1); }
