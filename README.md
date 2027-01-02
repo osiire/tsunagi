@@ -131,7 +131,7 @@ Each has a directory of its own, which begins at `Main.lean`:
 - `Ledger/`: accounts in PostgreSQL. `Store/`: a small database of its own.
 - `Mirror/`: a copy of a directory. `Meter/`: load in the terminal. `Fetch/`: `https` pages. And more.
 
-[`LIMITS.md`](LIMITS.md) says what is missing, and what was not tried yet.
+[`LIMITS.md`](LIMITS.md) says what is missing, and what was not tried yet. [`CHANGELOG.md`](CHANGELOG.md) says what to change in a program that takes a newer version.
 
 ## Is it fast enough?
 

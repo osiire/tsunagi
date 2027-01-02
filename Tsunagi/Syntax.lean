@@ -68,6 +68,20 @@ def namesOf (l : List Item) : Except String Names := do
 def before (words : List String) (s : String) : Option String := words.findSome? fun w => if s.endsWith ("." ++ w) then some (s.dropEnd (w.length + 1)).toString else none
 /-- Why something has no `orRead`, for who has asked for one. -/
 def noReads (n : Name) : String := if (before ["orRead"] n.toString).isSome then ". Only what `tsu updateWhen` or `updateWhenBy` declares has an `orRead`, and only if it has nothing with the name `conn` and no outcome `ready` or `err` itself" else ""
+/-- What takes the place of a name that there was in `v0.4.0`. More about each is in `CHANGELOG.md`. Only for a name that nothing else has. -/
+def nowCalled (n : Name) : String :=
+  let last := match n with | .str _ s => s | _ => ""
+  let says : Option String := match last with
+    | "tell" => some "whoever waits for a cell with `tsu updateWhen` is woken by each change of it, or send a letter to an inbox"
+    | "waitTold" => some "wait with the `orRead` of a `tsu updateWhen`, and at `ready` take `http.heard`"
+    | "waitReadOrTold" | "receiveOrTold" => some "wait with the `orRead` of a `tsu updateWhen`, and at `ready` take `receiveNow`"
+    | "serve" | "serveOrTold" => some "take `door.next`, and `spawn` a part for each connection"
+    | "serving" => some "`door.count`"
+    | "split" => some "put it into a part, and begin that with `spawn`"
+    | "packApart" | "pieceApart" | "unpackApart" | "agreeApart" => some s!"`{last.dropEnd 5}`, as every task goes on in any thread"
+    | "await" | "forget" => some "`spawn` the part, and let it send its outcome to an inbox"
+    | _ => none
+  match says with | some s => s!". It is gone since `v0.4.0`. Now: {s}. See `CHANGELOG.md`" | none => ""
 def fnSigs (names : Names) (l : List Item) : Except String Sigs := (·.flatten) <$> l.mapM fun
   | .fn n _ needs outs _ _ manner => do
     let outs ← outs.mapM fun (o, Γ) => return (o, ← readCtx names Γ)
@@ -573,7 +587,7 @@ partial def op (w : Where) (s : TSyntax `tsuStmt) (after : Option String) (loop 
   let some name := (← meanings x.getId).find? fun n => !(w.outs n).isEmpty
     | -- What is wrong was said there.
       if ← (← meanings x.getId).anyM fun n => isBroken n then throwAbortCommand
-      throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}"
+      throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}{nowCalled x.getId}"
   if (name == "trustIn" || name == "identityIn") && !(← getEnv).header.moduleNames.contains `Tsunagi.Tls then
     throwErrorAt x "TLS is not in this program. Write `public import Tsunagi.Tls` at the beginning"
   -- Which form is meant depends on types, which are looked at later. It has the outcomes that are written here.
@@ -736,7 +750,7 @@ def Item.copy (lean own : List String) (old new : String) (instead : List (Strin
     | none => pure sigs
     | some x => do
       let sigs := match (← meanings x.getId).find? fun n => sigs.any (·.1 == n) with | some n => sigs.filter (·.1 == n) | none => []
-      if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}"
+      if sigs.isEmpty then throwErrorAt x "there is no operation, function or part '{x.getId}'{noReads x.getId}{nowCalled x.getId}"
       pure sigs
   let vars (Γ : Ctx) := if Γ.isEmpty then "" else s!" ({showCtx names Γ})"
   logInfoAt h (unmarked ("\n".intercalate (sigs.map fun (n, s) => s!"{n}{vars s.needs} -> {" | ".intercalate (s.outs.map fun (o, Γ) => o ++ vars Γ)}")))
