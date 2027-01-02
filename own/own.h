@@ -108,6 +108,8 @@ FNU V app(V g, uint32_t n, const V *a) {
 INL V view(uint8_t *d, uint64_t n, Buf *b) { Bytes *o = get(sizeof *o); o->tag = TEXT; o->size = n; o->d = d; o->b = b; return (V)o; }
 FNU Buf *buffer(uint64_t cap) { Buf *b = get(sizeof *b + cap); b->cap = cap; b->used = 0; return b; }
 #include "num.h"
+// Single calls to Linux, in `tasks.h`.
+static V p_Tsunagi_Linux_Sys_send(uint32_t fd, V data, uint64_t sent, V w), p_Tsunagi_Linux_Sys_recv(uint32_t fd, uint32_t most, V w);
 INL uint32_t p_UInt32_add(uint32_t a, uint32_t b) { return a + b; }
 INL uint32_t p_UInt32_sub(uint32_t a, uint32_t b) { return a - b; }
 INL uint8_t p_UInt32_decLt(uint32_t a, uint32_t b) { return a < b; }

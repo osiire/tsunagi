@@ -283,6 +283,7 @@ INL int opened(int fd) {
     fds[fd].who = 0;
 #endif
   } return fd; }
+static const Bytes none_ = { TEXT, 0, 0, (uint8_t *)"", 0 };
 INL int passing(int e) { return e == EAGAIN || e == EINTR; }
 INL int isReady(int fd, int want) { Fd *f = &fds[fd]; return LOOK(f->on) && LOOK(f->ev) & want; }
 // Nothing to get there, as we know without asking.
@@ -317,6 +318,17 @@ INL int push(H *h, V data, uint64_t from, int *e) {
   if (from + n >= s) { h->rest = E; h->from = 0; return 0; }
   h->rest = data; h->from = from + n; return 1;
 }
+// For operations that are made from what `perform` says: a handle as Lean has it, and single calls. They may say EAGAIN without asking Linux, if that is known.
+INL V handle(const H *h) { V o = ctor(0, 3, 8, (V[]){ h->from || h->rest != E ? h->rest : (V)&none_, N(h->from), N(0) }); SCALAR(uint32_t, o, 3, 0) = h->fd; SCALAR(uint32_t, o, 3, 4) = 0; return o; }
+INL H handleOf(V o) { return (H){ .fd = SCALAR(uint32_t, o, 3, 0), .rest = FIELD(o, 0), .val = E, .from = U(FIELD(o, 1)) }; }
+INL V ok(V x) { return ctor(1, 1, 0, (V[]){ x }); }
+INL V fails(int e) { return ctor(0, 1, 0, (V[]){ N(e) }); }
+INL V p_Tsunagi_Linux_Sys_send(uint32_t fd, V data, uint64_t sent, V w) {
+  Fd *f = &fds[fd]; uint32_t seen = LOOK(f->ev); uint64_t s = B(data)->size; if (sent > s) sent = s;
+  if (sent && LOOK(f->on) && !(seen & W)) return fails(EAGAIN);
+  ssize_t n = send(fd, B(data)->d + sent, s - sent, MSG_NOSIGNAL); if (n >= 0) return ok(N(n)); int e = errno; if (e == EAGAIN) dry(f, seen, W); return fails(e);
+}
+INL V p_Tsunagi_Linux_Sys_recv(uint32_t fd, uint32_t most, V w) { V d = E; int e = 0; switch (pull(fd, N(most), &d, &e)) { case 0: return ok(d); case 1: return ok((V)&none_); case 2: return fails(e ? e : EAGAIN); default: return fails(e); } }
 INL void shut(int fd) {
 #if THREADS == 1
   fds[fd].who = 0;

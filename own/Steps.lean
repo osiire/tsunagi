@@ -1,5 +1,6 @@
 import Emit
 import OwnStd
+import Straight
 import Tsunagi.Syntax
 open Lean Tsunagi Core
 /-! Writes the steps of a `tsu` program as C: one function with a label for each node, and one struct for a task. Parts cannot call themselves, so each has one place for what it holds. What is alive at each node is known here, and only that is kept while a task waits. -/
@@ -72,6 +73,8 @@ structure World where
   into : Name → Nat → String
   /-- Whether arrays change in their place in this cell. -/
   inPlace : Nat → Bool
+  /-- The operations that are made from what `perform` says. -/
+  straight : List (String × Name) := []
   queues : List RawQueue := []
   /-- Which cells are used together, so that one lock is enough for each function. -/
   groups : Array Nat := #[]
@@ -151,9 +154,18 @@ def callFn (f : FnOf) (needs : List String) : String :=
   if l.isEmpty then s!"{Write.fnName f.lean}()" else s!"w{Write.fnName f.lean}((V[])\{{", ".intercalate l}})"
 
 def err : List (String × String) := [("why", "f_Own_reason(e)")]
+/-- An operation as `perform` has it: what it gives is a number for the outcome, and the values in a row. -/
+def straightOp (n : Node) (f : Name) : M Unit := do
+  let args := n.sig.needs.map fun (x, t) => if isH t then s!"handle(&a_{x})" else s!"a_{x}"
+  w s!"\{ V d = FIELD({Write.fnName f}({", ".intercalate (args ++ ["E"])}), 0), r = FIELD(d, 1); (void)r; switch (U(FIELD(d, 0))) \{ "
+  for ((o, Δ), k) in n.sig.outs.zipIdx do
+    w (if k + 1 == n.sig.outs.length then "default: " else s!"case {k}: ")
+    go n o (Δ.zipIdx.map fun ((x, t), j) => let v := (List.range j).foldl (fun e _ => s!"FIELD({e}, 1)") "r"; (x, if isH t then s!"handleOf(FIELD({v}, 0))" else s!"FIELD({v}, 0)"))
+  w "} }\n"
 def op (n : Node) : M Unit := do
   let name := n.n.op
   let st ← get
+  if let some f := st.straight.lookup name then return ← straightOp n f
   let has (x : String) := n.sig.needs.any (·.1 == x)
   let kind (x : String) := n.sig.needs.lookup x
   let calls (c : String) := do w s!"if ({c}) \{ int e = errno; (void)e; "; go n "err" err; w "} "
@@ -381,6 +393,9 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
     return ({ b, nodes, entry := goalOf b b.entry } : Body).flow
   if cells.length > 64 then throwError "more than 64 cells"
   let roots := fns.map (·.2.lean) ++ cells.map (fun (_, l) => l.toName ++ `init) ++ [``time, ``msOf, ``reason, ``impossible, ``reasonText, ``acceptAgain, ``four, ``six, ``ipSix, ``ipHigh, ``ipLow, ``ipZone, ``portOf]
+  let straight : List (String × Name) := if (← IO.getEnv "STRAIGHT").isSome then [("send", ``sendStraight), ("sendRest", ``sendRestStraight), ("receive", ``recvStraight)] else []
+  let straight := straight.filter fun (o, _) => bodies.any fun b => b.nodes.any (·.n.op == o)
+  let roots := roots ++ straight.map (·.2)
   let worded := (fns.filter fun (_, f) => !(f.sig.needs.filter (·.1 != "deadline")).isEmpty || !f.reads.isEmpty || !f.writes.isEmpty).map (·.2.lean) ++ cells.map fun (_, l) => l.toName ++ `init
   let owners : Give.Cells := (fns.filter fun (_, f) => !f.writes.isEmpty).map fun (_, f) => let k := (f.sig.needs.filter (·.1 != "deadline")).length + f.reads.length; (f.lean, f.writes.zipIdx.map fun (c, j) => (k + j, c))
   -- Those that a function only reads count too: it cannot put them into another cell without a copy.
@@ -417,7 +432,7 @@ def steps (file : System.FilePath) (source : String := "") (tell : Bool := false
       if source != "" then marked source "Marked.lean"
       throwError "cells are copied: {(l.map fun c => s!"{name ((c.way.head?.map (·.1)).getD default)}: {words c}").eraseDups}"
   Write.writeAll roots file worded (cells := owners) (judge := judge) (threads := if p.bodies.any (·.nodes.any (·.op.endsWith ".spawn")) then p.threads else 1) fun strings into inPlace => do
-    match (write' bodies fns cells).run { bodies, fns, cells, groups := groupsOf cells.length (fns.map (·.2)), queues := p.names.queues, strings, into, inPlace } with
+    match (write' bodies fns cells).run { bodies, fns, cells, groups := groupsOf cells.length (fns.map (·.2)), queues := p.names.queues, strings, into, inPlace, straight } with
     | .ok (s, w) => IO.println s!"{bodies.size} parts, {w.calls.size} calls, {w.pcs} places to go on, {w.slots.length} slots"; return (w.strings, s)
     | .error e => throwError "{e}"
 end Own

@@ -30,6 +30,14 @@ What was read out of an array may be changed in its place if the array is not lo
 - What was read out of a cell is used after the lock is free, without a copy, but for arrays that are changed in their place. So a place in a cell is only used again when each thread has ended the turn in which it may have seen it. Nobody waits for that; the memory comes back later.
 - `ThrProg.lean` is changed by many at once, and `thr.py` looks whether all that they read is whole. `thrmany.sh SEEDS` runs it, also with the thread sanitizer, `thrbroken.py` breaks the runtime in one place at a time, `thrsame.sh CASES LINES` compares with the program of today, and `thrspeed.sh` measures. `-DSHAKE=20` puts short waits where another thread could come in between.
 
+## Operations out of `perform`
+
+With `STRAIGHT=1`, `send`, `sendRest` and `receive` are not written by hand in `Steps.lean`. `Straight.lean` takes what `perform` says, which `perform_safe` is about, works it out to straight code with each call where it stands, and proves that it is the same (`sendStraight_same`). That code becomes C like every other function. What is left to believe is the C of each single call (`p_Tsunagi_Linux_Sys_send` in `tasks.h`) and the way from Lean to C.
+
+- A call may say EAGAIN without asking Linux, if epoll has told that nothing can be done. That answer is in the table.
+- `StraightAll.lean` tries all 116 operations: 83 come out, all of TLS among them. 31 have loops or open a folder on the way, and two wait.
+- `straight.sh` makes the programs like this (`x-*.c`), `viaspeed.sh` compares the speed, and `slow.sh` has readers so slow that Linux takes only a part.
+
 ## Locks of the cells
 
 Cells that some function uses together are a group, and each group has one lock. The generator finds the groups (`groupsOf`). So a function needs one lock only, nobody can wait for another in a circle, and all cells that a function sees are of the same moment.

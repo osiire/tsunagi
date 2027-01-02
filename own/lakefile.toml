@@ -16,6 +16,8 @@ name = "HttpProg"
 [[lean_lib]]
 name = "OwnStd"
 [[lean_lib]]
+name = "Straight"
+[[lean_lib]]
 name = "Steps"
 [[lean_exe]]
 name = "resttoday"
