@@ -30,6 +30,6 @@
   <path d="M84 493H1196" stroke="#56657D" stroke-width="2"/>
   <g font-size="30">
     <text x="84" y="553" fill="#A9B5C8">Packages</text><text x="252" y="553" fill="#F3F0E9">HTTP · gRPC · PostgreSQL · RabbitMQ · Redis · OIDC · PDF</text>
-    <text x="84" y="605" fill="#A9B5C8">Built in</text><text x="252" y="605" fill="#F3F0E9">TCP · DNS · TLS · log · metrics · config · schedule · command</text>
+    <text x="84" y="605" fill="#A9B5C8">Built in</text><text x="252" y="605" fill="#F3F0E9">TCP · DNS · TLS · log · metrics · config · schedule · command · actors</text>
   </g>
 </svg>

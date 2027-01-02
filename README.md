@@ -1,4 +1,4 @@
-![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, metrics, config, schedule and command, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, Redis, OIDC and PDF, and on top your application.](assets/banner.png)
+![Tsunagi: strict types, from system calls to the application. On Linux system calls stand TCP, DNS, TLS, log, metrics, config, schedule, command and actors, on these the packages HTTP, gRPC, PostgreSQL, RabbitMQ, Redis, OIDC and PDF, and on top your application.](assets/banner.png)
 
 **Lean 4 as an application language.** Lean is best known for proofs, but it also makes native programs. For applications it needs a way to the outside: files, the network, TLS, HTTP, gRPC, login, a database, messages, a log, numbers for monitoring, settings, jobs at their times. Tsunagi has these for Linux, with types that are strict from the system calls up.
 
@@ -135,28 +135,9 @@ Each has a directory of its own, which begins at `Main.lean`:
 
 ## Is it fast enough?
 
-On efficiency cores of an i9-13900KF, with programs made by `tsu main` and 64 connections that ask again and again, beside `net/http` of Go 1.25 and Spring Boot 4.2 (Tomcat, virtual threads, Java 25) with the same load:
+For a release, `lake build Main:boost` takes the runtime of Lean out and puts one of Tsunagi's own in its place, which is made for how such programs use memory. The runtime of Lean counts who still refers to a value, and asks for memory for each one. Here the compiler finds out beforehand who owns an array, so that it can be changed in its place, and each turn of a task takes its memory from a region, which is free again as a whole when the turn is over. So nothing is counted while the program runs, and values need no `malloc` ([how it works](Tsunagi/Boost/README.md)).
 
-| On one core | Tsunagi, `tsu threads 1` | Tsunagi, four threads | Go | Spring Boot |
-|---|---|---|---|---|
-| short texts a second | 40,300 | 34,500 | 72,400 | 32,400 |
-| 99% within | 3.1 ms | 4.8 ms | 1.8 ms | 2.6 ms |
-| ten objects as JSON, a second | 37,300 | 32,300 | 61,300 | 29,900 |
-| 99% within | 2.1 ms | 7.8 ms | 2.1 ms | 2.8 ms |
-| memory | 12 MB | 16 to 18 MB | 11 MB | about 220 MB |
-
-| On four cores | Tsunagi, four threads | Tsunagi, four processes | Go |
-|---|---|---|---|
-| short texts a second | 96,700 | 157,000 | 264,800 |
-| 99% within | 0.7 ms | 0.8 ms | 0.9 ms |
-| ten objects as JSON, a second | 93,900 | 144,900 | 219,000 |
-| 99% within | 0.7 ms | 1.0 ms | 1.2 ms |
-
-Each number is the median of three runs. The load came from four other cores of the same kind, so on four cores it may have been the limit for Go. So with one thread this is 55 to 60% as fast as Go. Four threads is what a server has if nothing is said: nobody waits there for what takes long in one of them, but they wait for each other where they take a task or use a cell, and so they do less than four processes with `tsu threads 1` on the same port ([how](http/README.md#more-than-one-process)). With 512 connections, one thread on one core gives 39,700 short texts a second, 99% of them within 19 ms, and four threads on four cores 96,600, within 5.5 ms.
-
-Spring Boot was warmed up for 12 seconds before each run, may use 512 MB for its heap, and does not close connections after 100 requests, as it would by itself. Java compiles and collects its garbage on that one core too, and Spring does more for each request than the other two. On four cores it was not measured.
-
-The same program made for a release, with `lake build Main:boost`, and the others once more beside it on the same day (64 connections, the median of three runs):
+The same server with both, beside `net/http` of Go 1.25:
 
 | A second | Tsunagi, normal build | Tsunagi, for a release | Go |
 |---|---|---|---|
@@ -170,18 +151,9 @@ The same program made for a release, with `lake build Main:boost`, and the other
 | 99% within | 0.7 ms | 0.3 ms | 1.2 ms |
 | memory | 12 to 18 MB | 2 MB | 11 to 12 MB |
 
-On one core Tsunagi ran with `tsu threads 1`, and on four with four threads. With four threads on one core the program for a release gave 124,500 short texts a second, but 99% came only within 9.4 ms. On four cores the load, which had four cores too, may again have been the limit. These answers need little work: where a program calculates for long or waits for a database, the difference is another one, and with PostgreSQL it was not measured. What you give up for it: the compiler and the runtime of a release [are not proved](LIMITS.md#programs-for-a-release). The numbers below are with the normal build.
+This was on efficiency cores of an i9-13900KF, with 64 connections that ask again and again. Each number is the median of three runs. Tsunagi had one thread on one core (`tsu threads 1`), and four on four. The load came from four other cores of the same kind, so on four cores it may have been the limit. These answers need little work: where a program calculates for long or waits for a database, the difference is another one, and that was not measured for a release.
 
-With PostgreSQL on three other cores, and the server on one:
-
-| A second | `tsu threads 1` | four threads |
-|---|---|---|
-| one row as JSON, 64 clients for the 10 connections of the pool | 12,800 | 10,500 |
-| one row added | 10,700 | 9,400 |
-| one row as JSON, 64 connections in the pool | 14,000 | 10,600 |
-| one row added | 13,400 | 10,000 |
-
-The first two lines are the middle of two runs, the others were measured once.
+What you give up for it: this runtime and the compiler that goes with it are tested, but [not proved](LIMITS.md#programs-for-a-release). While you write, take the normal build.
 
 ## What is checked, and what is proved
 
