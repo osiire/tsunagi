@@ -12,10 +12,10 @@ tsu updateWhen takeOne (queue : text) -> got (ref : Ref, received : Received) | 
   if all.stopped then ended all else
   match all.link.bind fun l => (l.first queue).map (l.key, ·) with
   | .none => wait
-  | .some (key, m) =>
+  | .some (key, m, rest) =>
     let { link, working, .. } := all
     let a := { all with link := .none }
-    got ⟨key, m.tag⟩ m { a with link := link.map (·.drop queue), working := working + 1 }
+    got ⟨key, m.tag⟩ m { a with link := link.map (·.keep queue rest), working := working + 1 }
 
 /-- the next message of a queue, which must be in `Server.queues`. It waits until there is one, also while there is no connection. So this belongs into a task that does nothing else, or into several, if several messages are to be worked on at once. `ended`: somebody has said `drain`, and no more will come -/
 tsu part receive (queue : text) -> got (delivery : delivery, received : Received) | ended
@@ -30,8 +30,8 @@ tsu function judge (ref : Ref, verdict : Verdict) -> ok | gone writes all :=
   match link with
   | .none => gone a
   | .some l => match l.judge ref verdict with
-    | .some l => ok { a with link := .some l }
-    | .none => gone { a with link := link }
+    | (true, l) => ok { a with link := .some l }
+    | (false, l) => gone { a with link := .some l }
 tsu function done -> ok (verdict : Verdict) := ok .done
 tsu function toOthers -> ok (verdict : Verdict) := ok .again
 tsu function toDead -> ok (verdict : Verdict) := ok .dead

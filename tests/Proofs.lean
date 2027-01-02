@@ -8,6 +8,7 @@ import TsunagiPostgres.TlsSettings
 import TsunagiRabbitmq
 import TsunagiRabbitmqPostgres
 import TsunagiRedis
+import Tsunagi.Boost.Straight
 import Tsunagi.Data
 import Tsunagi.Log
 import Tsunagi.Schedule
@@ -92,3 +93,12 @@ def ownFields : List (String × Tsunagi.json.Value) := [("status", .int 200), ("
 -- Where a database is, for `postgresTlsSettings`: what is read, and written again.
 #guard ["db.example.com:5432", "10.0.0.7:1", "[2001:db8::1]:5432"].all fun s => (postgresTlsSettings.Where.read s).toOption.map (·.text) == some s
 #guard ["", "db", "db:", ":5432", "db:0", "db:65536", "db:1_0", "2001:db8::1:5432", "[]:5432", "/run/x:1", "a b:1", "[a:1", "postgresql://db:5432"].all fun s => (postgresTlsSettings.Where.read s).toOption.isNone
+
+-- The operations as the runtime for releases does them, `Tsunagi/Boost`: each is the same as in `perform`.
+open Lean Elab Command in
+run_cmd do
+  let mut n : Nat := 0
+  for (_, k) in Tsunagi.Core.acts.zipIdx do
+    let c := `Tsunagi.Boost.Acts ++ .mkSimple s!"a{k}_same"
+    if (← getEnv).contains c then n := n + 1; elabCommand (← `(#print axioms $(mkIdent c)))
+  unless n ≥ 140 do throwError "only {n} operations have a proof"

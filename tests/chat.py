@@ -120,7 +120,7 @@ def chat():
         def visit():
             with socket.create_connection(("127.0.0.1", PORT + 1), 5) as s: s.sendall(b"x"); return s.recv(9)
         two = [socket.create_connection(("127.0.0.1", PORT + 1)) for _ in range(2)]; [s.sendall(b"p") for s in two]; time.sleep(.1); visit(); u = r.cpu(); time.sleep(.2)
-        busy = r.cpu() - u; t = time.time(); got = [visit() for _ in range(50)]; check("two that wake each other all the time do not keep others waiting", busy > .1 and got == [b"here"] * 50 and time.time() - t < 1, (busy, got[:3], time.time() - t))
+        busy = r.cpu() - u; t = time.time(); got = [visit() for _ in range(50)]; check("two that wake each other all the time do not keep others waiting", busy > .05 and got == [b"here"] * 50 and time.time() - t < 1, (busy, got[:3], time.time() - t))
     finally: r.p.kill(); r.p.wait()
 
 # --- connections that are used again

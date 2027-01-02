@@ -139,6 +139,14 @@ def unwilling(d, port):
         h = lambda *l: b"".join(b"\0" + text(n) + text(v) for n, v in l); c.send(frame(1, 4, 3, h((":status", "200"), ("content-type", "application/grpc"))) + frame(0, 0, 3, message(b"\x0a\x06hello ")) + frame(1, 5, 3, h(("grpc-status", "0")))); c.frames(seconds=2)
     t = threading.Thread(target=serve, daemon=True); t.start(); r = subprocess.run([d + "/client", str(port), "one"], capture_output=True, text=True, timeout=30); t.join(5); l.close()
     check("a call that the server has not taken is made again, and none before it speaks", r.returncode == 0 and seen == [True] * 4, (r.stdout, seen))
+def early(d, port):
+    """A server that answers with a status alone, and says in the same breath that it wants no more of the call. The status counts."""
+    l = socket.create_server(("127.0.0.1", port))
+    def serve():
+        c = Raw.__new__(Raw); c.s, _ = l.accept(); c.rest = b""; c.s.recv(24, socket.MSG_WAITALL); c.send(frame(4, 0, 0)); c.frames(lambda k, *_: k == 1)
+        c.send(frame(1, 5, 1, b"".join(b"\0" + text(n) + text(v) for n, v in ((":status", "200"), ("content-type", "application/grpc"), ("grpc-status", "12")))) + frame(3, 0, 1, bytes(4))); c.frames(seconds=2)
+    t = threading.Thread(target=serve, daemon=True); t.start(); r = subprocess.run([d + "/client", str(port), "one"], capture_output=True, text=True, timeout=30); t.join(5); l.close()
+    check("a status counts, also if the call is broken off right after it", r.returncode == 1 and "12 UNIMPLEMENTED" in r.stdout and "HTTP/2 error" not in r.stdout, r.stdout)
 def again(d, port):
     """A new server takes the place of the old one, four times, while a client asks all the time."""
     p = server(d, port + 4); f = Front(port, port + 4); c = subprocess.Popen([d + "/client", str(port), "steady"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); codes = []
@@ -164,7 +172,7 @@ with tempfile.TemporaryDirectory() as d:
             p = server(d, port, *(tls and (d + "/c.pem", d + "/k.pem"))); r = subprocess.run([d + "/client", str(port), *(tls and (d + "/ca.pem",))], capture_output=True, text=True, timeout=90)
             for l in r.stdout.splitlines(): check(("TLS: " if tls else "") + l[5:], l.startswith("ok"), l)
             check("all was asked", r.returncode == 0 and r.stdout.count("\n") == 13, r); check("the server ends well", stop(p) == 0)
-        def both(): whole(PORT); again(d, PORT); unwilling(d, PORT)
+        def both(): whole(PORT); again(d, PORT); unwilling(d, PORT); early(d, PORT)
         def tls(): whole(PORT + 1, True); alpn(d, PORT + 1)
         jobs = [pool.submit(both), pool.submit(tls), pool.submit(nuisance, d, PORT + 2)]
         try:

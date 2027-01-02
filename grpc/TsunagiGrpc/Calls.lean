@@ -85,9 +85,8 @@ def hand : (fuel : Nat) → All → Bool × All
   | fuel + 1, a => match a.front with
     | [] => if a.back.isEmpty then (false, a) else hand fuel { a with front := a.back.reverse, back := [] }
     | (r, q) :: front =>
-      let a := { a with front }
-      if (a.stream r).any (·.broken.isNone) then (true, { a with handed := a.handed ++ [(r, q)] })
-      else hand fuel (a.on r.key () fun l => ((), l.leave r.id)).2
+      if (a.stream r).any (·.broken.isNone) then (true, { a with front, handed := a.handed ++ [(r, q)] })
+      else hand fuel ({ a with front }.on r.key () fun l => ((), l.leave r.id)).2
 end All
 
 tsu cell all : All := {}
@@ -454,7 +453,7 @@ tsu function noHeaders -> ok (headers : Headers) := ok []
 
 /-- How it ended, if it did. -/
 def statusOf (s : Stream) : Status := match s.broken with
-  | some n => if s.heard && s.ended then (Status.of s.trailers).getD (ofFault n) else ofFault n
+  | some n => if s.heard && s.ended then (Status.of (if s.trailers.isEmpty then s.headers else s.trailers)).getD (ofFault n) else ofFault n
   | none =>
     let code := (s.headers.lookup ":status").getD ""
     -- Without any message all is in the first headers.
@@ -489,13 +488,18 @@ tsu updateWhenBy answerNext (ref : Ref) -> got (data : bytes) | over (status : S
   match answerIn all ref with
   | (.got data, a) => got data a
   | (.over st, a) => over st a
+/-- The server knows our deadline too, and may break the call off for it just before our own clock says so. Then it is the time that was over. -/
+def timely (ref : Ref) (now : Nat) (s : Status) : Status := if s.code == 1 && ref.deadline ≤ now then .deadlineExceeded else s
+private example : (timely ⟨0, 1, 1000⟩ 1000 (ofFault 8)).code = 4 := rfl
+private example : (timely ⟨0, 1, 1000⟩ 999 (ofFault 8)).code = 1 := rfl
+tsu function inTime (ref : Ref, now : time, status : Status) -> ok (status : Status) := ok (timely ref now.ms status)
 /-- the next message of the server. `over`: there is no other, and this is how it ended. Look at `status.code`, 0 is good -/
 tsu part nextAnswer (call : asked) -> got (call : asked, data : bytes) | over (status : Status)
   asked.open it=call
   timeOf
   answerNext
     | got => asked.make it=call; return got
-    | over => return over
+    | over => after seconds=0 deadline=now; inTime; return over
     | late => abandon; tooLate; return over
 tsu function putAsk (ref : Ref, data : bytes) -> ok writes all := ok (all.on ref.key () fun l => ((), l.say ref.id (framed data))).2
 tsu function putEnd (ref : Ref) -> ok writes all := ok (all.on ref.key () fun l => ((), l.finish ref.id .none)).2

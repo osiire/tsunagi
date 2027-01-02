@@ -48,12 +48,14 @@ tsu function enter (server : Server, now : time) -> ok | busy (why : text) | lef
   if all.link.isSome then busy "there is a connection already; tsu use makes a copy of rmq, for one more" all else ok { all with next := all.next + 1, link := some { Link.start server all.next now.ms with stopped := all.stopped } }
 tsu function took (data : bytes, now : time) -> ok writes all := ok (all.on (·.feed data now.ms))
 tsu function toDo (now : time) -> some (data : bytes) | nothing (deadline : time) | over writes all :=
-  match all.link with
-  | .none => over all
+  let { link, .. } := all
+  let a := { all with link := .none }
+  match link with
+  | .none => over a
   | .some l => match l.next now.ms with
-    | (.send data, l) => some data { all with link := .some l }
-    | (.wait t, l) => nothing ⟨t⟩ { all with link := .some l }
-    | (.over, l) => over { all with link := .some l }
+    | (.send data, l) => some data { a with link := .some l }
+    | (.wait t, l) => nothing ⟨t⟩ { a with link := .some l }
+    | (.over, l) => over { a with link := .some l }
 /-- until when something has to come while we send -/
 tsu function patience -> ok (deadline : time) reads all := ok ⟨match all.link with | some l => l.last | none => 0⟩
 tsu function lost (why : text) -> ok writes all := ok (all.on (·.fail why))

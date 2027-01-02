@@ -33,7 +33,7 @@ tsu function nothing -> ok (head : bytes) := ok .empty
 
 /-- Where the lines before the page end. -/
 def headEnd (b : ByteArray) (i : Nat) : Option Nat :=
-  (List.range' i (b.size - 3 - i)).find? fun i => b.data[i]? == some 13 && b.data[i + 1]? == some 10 && b.data[i + 2]? == some 13 && b.data[i + 3]? == some 10
+  (List.range' i (b.size - 3 - i)).find? fun i => b[i]? == some 13 && b[i + 1]? == some 10 && b[i + 2]? == some 13 && b[i + 3]? == some 10
 /-- `good`: the status begins with 2. A page in pieces ("chunked") is not for who asks with HTTP/1.0. -/
 def readHead (b : ByteArray) : Option (Bool × Left) := do
   let first :: lines := (← String.fromUTF8? b).splitOn "\r\n" | none

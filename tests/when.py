@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""when.py [PORT [functions]]: tasks that sleep until a cell allows what they want to do. Nobody sleeps on when it does, in whichever thread they are, and nobody takes what is not there.
-With `functions` the programs are made by `tsu functions`."""
+"""when.py [PORT]: tasks that sleep until a cell allows what they want to do. Nobody sleeps on when it does, in whichever thread they are, and nobody takes what is not there."""
 import build, os, resource, socket, subprocess, sys, tempfile, threading, time
 PORT = int(sys.argv[1]) if sys.argv[1:] else 18308
-if sys.argv[2:] == ["functions"]: build.FUNCTIONS = True
 failed = 0
 def check(name, good, got=""):
     global failed
@@ -370,10 +368,79 @@ tsu main
       | over | failed => exit status=4
     guest.spawn
 '''
+# The time is over, and at the same moment what was waited for is there: a long calculation keeps the only thread until both have happened. Who gives begins before or after the ones who wait, as either may have its turn first.
+BOTH = '''
+tsu threads 1
+tsu cell gift : nat := 0
+tsu cell next : nat := 0
+tsu cell sum : nat := 0
+tsu queue post of nat most 9
+tsu updateWhenBy takeGift -> ok of gift := if gift > 0 then ok 0 else wait
+tsu updateWhenBy takeNext -> ok of next := if next > 0 then ok 0 else wait
+tsu update giveGift -> ok of gift := ok 1
+tsu update giveNext -> ok of next := ok 1
+tsu function one -> ok (data : nat) := ok 1
+tsu update calculate -> ok of sum := ok ((List.range 8000000).foldl (fun n i => (n * 7 + i) % 1000003) sum)
+tsu part giver (to : post.to) -> done
+  afterMilliseconds milliseconds=15
+  sleepUntil
+  giveGift
+  one
+  post.send
+    | full | gone => return done
+  afterMilliseconds milliseconds=100
+  sleepUntil
+  giveNext
+  one
+  post.send
+    | full | gone => return done
+  return done
+tsu part cells -> done
+  afterMilliseconds milliseconds=20
+  takeGift
+    | late => print text="nothing"; return done
+  print text="got"
+  after seconds=5
+  takeNext
+    | late => print text="late at once"; return done
+  print text="got"
+  return done
+tsu part letters (inbox : post) -> done
+  afterMilliseconds milliseconds=20
+  post.receiveBy
+    | late => print text="nothing"; post.close; return done
+  print text="got"
+  after seconds=5
+  post.receiveBy
+    | late => print text="late at once"; post.close; return done
+  print text="got"
+  post.close
+  return done
+tsu function first (arguments : texts) -> before | after_ := if arguments.head? = some "before" then before else after_
+tsu main
+  arguments
+    | err => exit status=3
+  post.open
+  first
+    | before =>
+      giver.spawn
+      cells.spawn
+      letters.spawn
+    | after_ =>
+      cells.spawn
+      letters.spawn
+      giver.spawn
+  afterMilliseconds milliseconds=5
+  sleepUntil
+  calculate
+  after seconds=1
+  sleepUntil
+  exit status=0
+'''
 with tempfile.TemporaryDirectory() as d:
     made = {}
     def make(name, text): made[name] = build.build(d, name, text)
-    l = [threading.Thread(target=make, args=a) for a in (("four", FOUR), ("alone", ALONE), ("reads", READS.replace("PORT", str(PORT))))]; [t.start() for t in l]; [t.join() for t in l]
+    l = [threading.Thread(target=make, args=a) for a in (("four", FOUR), ("alone", ALONE), ("both", BOTH), ("reads", READS.replace("PORT", str(PORT))))]; [t.start() for t in l]; [t.join() for t in l]
     for name, (ok, out) in sorted(made.items()): check(f"builds: {name}", ok and "warning" not in out, out[-3000:])
     if failed: sys.exit(1)
     def run(name, mode, n=0):
@@ -396,6 +463,8 @@ with tempfile.TemporaryDirectory() as d:
     short = run("four", "other", 0)[2]; c, out, t = run("four", "other", 300); check("another cell wakes nobody", c == 0 and t < short + 2, (c, out, short, t))
     c, out, _ = run("alone", "turns", 5000); check("one after the other, in one thread", (c, out) == (0, "3 0 0 3\n"), (c, out))
     c, out, _ = run("alone", "permits", 50); check("three at a time, in one thread", (c, out) == (0, "3 0 0 40\n"), (c, out))
+    # Whoever has its turn after the time was over and before the gift came is late, and that is right. So it is either, but nobody is late at once. With the runtime of a release both must have met here once.
+    seen = [run("both", how)[:2] for how in ("before", "after")]; check("what comes at the last moment counts, and the next wait has all its time", all(c == 0 and "at once" not in o and o.count("nothing") * 2 + o.count("got") == 4 for c, o in seen) and (any(o.count("got") == 4 for _, o in seen) or not build.BOOST), seen)
     p = subprocess.Popen([f"{d}/reads"]); build.listens(PORT, p)
     def client(away=False):
         c = socket.create_connection(("127.0.0.1", PORT), 5); f = c.makefile("rb"); f.say = lambda b: c.sendall(b); f.end = lambda: (f.close(), c.close())

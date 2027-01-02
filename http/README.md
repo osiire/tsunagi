@@ -10,7 +10,7 @@ subDir = "http"
 rev = "v0.4.0"
 ```
 
-This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program, and begins with a server. It also says how to make [a faster one for what is released](../Tsunagi/README.md#a-faster-program-for-what-is-released), with `tsu functions`. The speeds below are with `tsu main`.
+This brings `tsunagi` along, in the version that belongs to it. `../Tsunagi/README.md` says how to write a program, and begins with a server. It also says how to make [a faster one for what is released](../Tsunagi/README.md#a-faster-program-for-what-is-released), with `lake build Hello:boost`. The speeds below are with the normal build.
 
 | Take | For |
 |---|---|

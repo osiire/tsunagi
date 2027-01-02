@@ -15,8 +15,8 @@ def make(d, port):
     for f in ("Shared", "Memo"): shutil.copytree(f"{build.ROOT}/programs/{f}", f"{p}/{f}")
     s = open(p + "/Memo/Pages.lean").read(); open(p + "/Memo/Pages.lean", "w").write(s.replace("18088", str(port))); shutil.copy(build.ROOT + "/lean-toolchain", p)
     open(p + "/lakefile.toml", "w").write('name = "t"\n' + "".join(f'[[require]]\nname = "tsunagi-{n}"\npath = "{build.ROOT}/{n}"\n' for n in ("http", "postgres")) + '[[lean_lib]]\nname = "shared"\nroots = ["Shared.Texts", "Memo.Pages", "Memo.File", "Memo.App"]\n[[lean_exe]]\nname = "memopostgres"\nroot = "Memo.Postgres"\n')
-    r = subprocess.run(["nice", "-n", "19", "lake", "build", "memopostgres"], cwd=p, env=build.ENV, capture_output=True, text=True)
-    return p + "/.lake/build/bin", r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run(["nice", "-n", "19", "lake", "build", "Memo.Postgres:boost" if build.BOOST else "memopostgres"], cwd=p, env=build.ENV, capture_output=True, text=True)
+    return p + ("/.lake/build/boost" if build.BOOST else "/.lake/build/bin"), r.returncode == 0, r.stdout + r.stderr
 def wait(name):
     for _ in range(300):
         if docker("exec", name, "pg_isready", "-q", "-h", "127.0.0.1").returncode == 0: return True
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(7
         check("what is saved is there, once", len(set(kept)) == len(kept) and set(yes) <= set(kept)); check("what is not saved is not there", not set(no) & set(kept)); check("if it does not know, it gives the text back", all(f"\n{t}</textarea>" in said[t][1] for t in no + maybe))
         check("then all is well", add("after")[0] == 303 and texts(ask("GET", "/")[1])[0] == "after")
         # No memory is lost with the connections.
-        n = len(os.listdir(f"/proc/{servers[-1].pid}/fd")); check("nothing stays open", n <= 21, n)  # five are for the other threads: an epoll for each, and the bell
+        n = len(os.listdir(f"/proc/{servers[-1].pid}/fd")); check("nothing stays open", n <= (24 if build.BOOST else 21), n)  # five are for the other threads: an epoll for each, and the bell. In a release eight are for the four: an epoll and a bell for each
         # The database stops, and comes back.
         docker("stop", "-t", "5", NAMES[1]); s, page = add("while it is away"); check("it is away: writing", s == 500 and "could not be saved" in page and "while it is away</textarea>" in page, (s, page[-600:]))
         s, page = ask("GET", "/"); check("it is away: reading", s == 503 and "does not answer" in page, (s, page[-600:])); check("the rest goes on", ask("GET", "/style.css")[0] == 200)

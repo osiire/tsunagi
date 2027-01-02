@@ -549,6 +549,9 @@ lean_obj_res tsunagi_linux_watch_dir(uint32_t fd, uint32_t dir) {
   return number(inotify_add_watch(fd, name, IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO));
 }
 
+// Another runtime has threads of its own, and takes only the calls above (`own/lean/lean.h`).
+#ifndef TSUNAGI_CALLS_ONLY
+
 // Threads. Jobs and letters are Lean values that nobody changes. `lean_mark_mt` makes Lean count with atomic instructions who uses
 // them, from before the moment at which another thread can see them.
 void lean_initialize_thread(void);
@@ -1107,6 +1110,7 @@ lean_obj_res tsunagi_linux_next_job(b_lean_obj_arg o, uint8_t wait) {
   return option(what);
 }
 
+#endif
 // Most programs have no use for TLS. So here it is only named: `tls.c` is linked if the program has
 // `Tsunagi.Tls`, which asks for it. Without that, there is no such thing.
 #define TLS(name, takes, gives)                        \

@@ -17,6 +17,19 @@
 - That `Decimal.div` and `round` do as each way to round says. It is proved how near they are for whole numbers (`Decimal.divide_near`, `divide_half`); the rest `tests/exact.py` compares with Python.
 - That OpenSSL is right, and that it is used rightly. That a `secure` connection has shown a good certificate is how it is made, not a theorem.
 
+## Programs for a release
+
+These are about `lake build Some.Main:boost` ([`Tsunagi/Boost`](Tsunagi/Boost/README.md)).
+
+- The tsu compiler and its runtime are not proved. Proved is that each operation makes the same calls as in `perform` (140 of 184; the others wait or end a task). So that nothing is done twice, lost or done by two at once holds for the normal build by proof, and here by tests: those for all programs, functions at random that are compared with Lean, and the sanitizers of `cc`. Nothing looks at the calls while the program runs.
+- It is new, and no program in use was made with it yet.
+- `FloatArray`, `Nat.powMod`, `dbgTrace`, `Task`, `Std.Async` and `IO` are missing. What is missing is an error when the program is built.
+- Errors about copies and missing functions have a line only in the file with `tsu main`. For other files they name the function. And a function that only reads cells may copy an array without an error.
+- Each cell reserves 64 GB of addresses. So there can be 64 at most, the program does not start under a limit of address space (`ulimit -v`), and `limitMemory` is an error. What a cell does not need any more is used again, but never given back to Linux.
+- A turn of a task gives nothing back before it ends. A function that calls itself at its end is tidied in between; one that does so elsewhere keeps all that it makes until it is done.
+- Certificates and private keys stay in memory until the program ends, each different one once.
+- A number that no memory can hold ends the program.
+
 ## Linux
 
 - Only 7.0 and later, and 6.12 and 6.18 without `confine`, which always fails there. Other kernels before 7.0 were not tried. Only x86-64 is tried.
@@ -39,8 +52,6 @@
 - `command.run` keeps all that the program writes in memory, and says nothing of it if the program is `late` or writes `tooMuch`. If the program has begun others that still hold its output, `command.run` waits for them too, until the time is over.
 - What was tried in a container is little: `tests/docker.py` starts programs and asks for names there, with the usual filter of Docker. It was not tried in Kubernetes itself.
 - After `kill -9` the terminal stays as it was changed.
-- With `tsu functions` a `repeat` that calls another part in each round, or that has another `repeat` in it, uses between 30 and 200 bytes of the stack for a round, as long as it neither waits nor asks Linux for anything. The stack of the program has 1 GB, so after some millions of such rounds in a row the program breaks down. The proof does not see this, as it knows nothing of memory. A loop that waits or asks in each round gives all back, and one that only calls functions uses nothing. `tsu main` has no such limit. A long calculation is better a Lean function.
-- Programs made by `tsu functions` pass the same tests as the others on one computer, and with a real PostgreSQL the memos, the calendars and `Staff` were tried too. Not tried that way: gRPC with grpc-go, and RabbitMQ, Redis and Prometheus as real servers. Only `main` runs as functions there, and only with one thread: what is spawned goes through the graph, as does all with several threads. So servers gain nothing: 1 to 6% fewer answers a second. When each client was still a part of `main`, it was 15 to 19% more. How long it takes to build a large one only with `programs/Calendar/Postgres.lean`.
 - All tasks go on in any of the threads (four, if nothing else is said). If as many calculations as there are threads take long at the same time, all others wait for them, `main` too. Each agreement of a TLS connection with `agree` is such a calculation: with an RSA key of 2048 bits about half a millisecond, of 4096 bits 2.5. Nobody can keep a thread free for something. A `handle` cannot go to another thread, so nobody can wait with one open, unless the program has one thread.
 - A spawned task cannot be stopped from outside. How many wait for a thread is not limited: whoever uses `spawn` again and again can fill the memory. A part that waits for a client has no thread meanwhile, but one that calculates or waits for a disk keeps it. Each thread has a stack of 1 GB. Only what is used of it takes memory, but `limitMemory` counts all of it, so with four threads take more than 6 GB there, or the program soon gets no more.
 - A task moves to another thread only where it waits. All that rest there are in one list with one lock, which is C and tested (`tests/rest.py`, `tests/linux/races.sh`), and not proved: that each goes on when it should, and not before. In a small server that only reads and answers, one wait costs about 3 microseconds more than with one thread (14.5 in place of 11.4 for a request, on one efficiency core), and with four threads on four cores about 5 (16.2 in place of 11.5), as they also wait for that lock. A server over `http` on one core answers about 15% fewer requests with four threads than with one (34,500 in place of 40,300 a second for a short text, 64 connections). On four cores four threads give 96,700, and four processes with one thread each 157,000. More than four were not measured. `log.keep` writes from any thread: then each line costs more, as its values go through a shared cell. It writes at most once in a millisecond, so a line can be that late, and what was logged in the last millisecond before a plain `exit` is lost.

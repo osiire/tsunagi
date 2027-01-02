@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools.py DIRECTORY-OF-EXECUTABLES NAME PORT: the small programs. NAME is sizes, limited, names, watch, status, meter or mirror."""
 import build, ctypes, fcntl, os, pty, random, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, threading, time
-resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))  # a mistake here must not take all memory of the computer
+# A mistake here must not take all memory of the computer. In a release each cell reserves 64 GB of addresses, without using them.
+if not os.environ.get("BOOST"): resource.setrlimit(resource.RLIMIT_AS, (12 << 30, resource.RLIM_INFINITY))
 made, which, PORT = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3]); exe = f"{made}/{which}"; failed = 0
 def check(n, ok, got=""):
     global failed; failed += not ok; print("ok  " if ok else "FAIL", n, "" if ok else repr(got)[:600])

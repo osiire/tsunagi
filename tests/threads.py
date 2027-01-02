@@ -18,13 +18,8 @@ with tempfile.TemporaryDirectory() as d:
         try: return len(os.listdir(f"/proc/{p.pid}/task")), sorted(os.readlink(f"/proc/{p.pid}/fd/{f}") for f in os.listdir(f"/proc/{p.pid}/fd") if int(f) > 2)
         finally: check(f"{name} ends", p.wait(10) == 0, p.returncode)
     if make("plain", WAIT):
-        n, fds = seen("plain"); check("one thread, and the first one, which waits for it", n == 2, n); check("only its own epoll is open", fds == ["anon_inode:[eventpoll]"], fds)
-    # The other two ways to make `main`.
-    os.makedirs(d + "/graph.project"); open(d + "/graph.project/Parts.lean", "w").write(build.functions("Parts", build.HEAD + WAIT)[0])
-    made = make("graph", "tsu graph\n", "module\npublic import Parts\n"); build.FUNCTIONS = True; made = make("functions", WAIT) and made; build.FUNCTIONS = False
-    if made:
-        for name in ("graph", "functions"): n, fds = seen(name); check(f"`tsu {name}` does the same", (n, len(fds)) == (2, 1), (n, fds))
-    if make("both", WAIT, HEAD): n, fds = seen("both"); check("with `Std.Async`, one more for libuv", n == 3 and len(fds) > 1, (n, fds))
+        n, fds = seen("plain"); check("one thread, and the first one, which waits for it. In a release only the first one", n == (1 if build.BOOST else 2), n); check("only its own epoll is open", fds == ["anon_inode:[eventpoll]"], fds)
+    if make("both", WAIT, HEAD): n, fds = seen("both"); check("with `Std.Async`, one more for libuv, which is not in a release", (n, len(fds)) == (1, 1) if build.BOOST else n == 3 and len(fds) > 1, (n, fds))
     if make("async", SLEEP + "def main : IO Unit := do IO.println (← slept)\n", HEAD):
         r = subprocess.run([d + "/async"], capture_output=True, text=True, timeout=20); check("a program of Lean alone waits with libuv", (r.returncode, r.stdout) == (0, "slept\n"), r)
 print("FAILED" if failed else "pass"); sys.exit(failed > 0)

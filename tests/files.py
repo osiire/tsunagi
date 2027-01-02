@@ -57,6 +57,8 @@ with tempfile.TemporaryDirectory() as top:
         for _ in range(20):
             s = socket.create_connection(ADDRESS); s.sendall(b"GET /big.bin HTTP/1.1\r\n\r\n"); s.recv(10); s.close()
         ok(b"/a.txt", files["a.txt"], b"text/plain")
+        end = time.time() + 5  # it may not have noticed yet that they are gone
+        while time.time() < end and descriptors(p) != before: time.sleep(0.05)
         check("descriptors", descriptors(p) == before, descriptors(p)); check("alive", p.poll() is None)
         # A client that does not read is dropped. Each send waits 2 s, and the first ones may still send a part.
         s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096); s.connect(ADDRESS)

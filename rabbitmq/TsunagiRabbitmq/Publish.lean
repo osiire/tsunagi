@@ -27,16 +27,17 @@ tsu function unsent_ (messages : Messages, sofar : Sofar) -> ok (refused : Messa
 tsu updateWhenBy settled (ticket : nat) -> ok reads all := if all.groups[ticket]?.all (·.left == 0) then ok else wait
 /-- what has become of them. What has no answer yet gets none any more. `again`: the connection has broken, but there will be another one -/
 tsu function fates (ticket : nat, messages : Messages, sofar : Sofar) -> accepted | left (refused : Messages, unknown : Messages, why : text) | again (messages : Messages, sofar : Sofar) writes all :=
-  let a := { all with groups := all.groups.erase ticket }
-  match all.groups[ticket]? with
-  | .none => accepted a
-  | .some g =>
-    let (refused, unknown, why) := g.rest messages
+  match all.groups[ticket]?.map fun g => (g.rest messages, g.broke && g.left == 0) with
+  | .none => accepted all
+  | .some ((refused, unknown, why), broke) =>
+    let { groups, .. } := all
+    let a := { all with groups := ∅ }
+    let a := { a with groups := groups.erase ticket }
     let why := if sofar.refused.isEmpty then why else sofar.why
     let refused := sofar.refused ++ refused
     if refused.isEmpty && unknown.isEmpty then accepted a else
     -- If one of them has no answer at all, the time is over.
-    if !unknown.isEmpty && g.broke && g.left == 0 && all.staying && !all.left then again unknown { refused, why, sent := true } a else
+    if !unknown.isEmpty && broke && a.staying && !a.left then again unknown { refused, why, sent := true } a else
     left refused unknown why a
 
 /-- sends messages, and waits until RabbitMQ has said of each that it has it. If there is no connection, it waits for one. If the connection breaks before the answer and `stay` makes a new one, it sends them again, with the same `id`, so they may be there twice. All that within `seconds`.
